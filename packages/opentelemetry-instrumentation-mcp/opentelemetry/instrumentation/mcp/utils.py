@@ -7,7 +7,10 @@ from contextlib import contextmanager
 from typing import Optional
 
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai.utils import should_send_prompts as should_send_prompts
+from opentelemetry.semconv_ai.utils import (
+    TRACELOOP_TRACE_CONTENT as TRACELOOP_TRACE_CONTENT,
+    should_send_prompts as should_send_prompts,
+)
 from opentelemetry.trace import INVALID_SPAN, Status, StatusCode
 
 

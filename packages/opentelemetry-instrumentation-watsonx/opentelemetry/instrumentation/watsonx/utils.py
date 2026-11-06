@@ -2,7 +2,10 @@ import logging
 import traceback
 
 from opentelemetry.instrumentation.watsonx.config import Config
-from opentelemetry.semconv_ai.utils import should_send_prompts as should_send_prompts
+from opentelemetry.semconv_ai.utils import (
+    TRACELOOP_TRACE_CONTENT as TRACELOOP_TRACE_CONTENT,
+    should_send_prompts as should_send_prompts,
+)
 
 
 def dont_throw(func):

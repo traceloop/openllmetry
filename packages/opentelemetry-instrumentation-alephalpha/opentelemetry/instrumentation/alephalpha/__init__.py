@@ -30,7 +30,10 @@ from opentelemetry.semconv_ai import (
     LLMRequestTypeValues,
     SpanAttributes,
 )
-from opentelemetry.semconv_ai.utils import should_send_prompts as should_send_prompts
+from opentelemetry.semconv_ai.utils import (
+    TRACELOOP_TRACE_CONTENT as TRACELOOP_TRACE_CONTENT,
+    should_send_prompts as should_send_prompts,
+)
 from opentelemetry.trace import SpanKind, Tracer, get_tracer
 from opentelemetry.trace.span import Span
 from opentelemetry.trace.status import Status, StatusCode
