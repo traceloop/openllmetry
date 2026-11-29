@@ -1,12 +1,9 @@
 import json
-import logging
 
 from opentelemetry.instrumentation.bedrock.utils import (
     dont_throw,
 )
 from wrapt import ObjectProxy
-
-logger = logging.getLogger(__name__)
 
 
 class AsyncStreamingWrapper(ObjectProxy):
@@ -178,7 +175,6 @@ class StreamingWrapper(ObjectProxy):
             )
 
     def _accumulate_events(self, event):
-        logger.debug("Accumulating body: %s", self._accumulating_body)
         for key in event:
             if key == "contentBlockDelta":
                 delta = event.get(key).get("delta", {})

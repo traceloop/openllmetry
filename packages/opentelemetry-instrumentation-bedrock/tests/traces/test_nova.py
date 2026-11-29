@@ -1,7 +1,10 @@
 import io
 import json
+import logging
+from unittest.mock import MagicMock
 
 import pytest
+from opentelemetry.instrumentation.bedrock.streaming_wrapper import StreamingWrapper
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -12,6 +15,28 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
 from opentelemetry.semconv_ai import SpanAttributes
 
 from tests.traces import assert_message_in_logs
+
+
+def test_nova_invoke_stream_tool_arguments_are_not_logged_with_content_disabled(
+    monkeypatch, caplog
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+    tool_input = '{"city": "Paris"}'
+    events = [
+        {"contentBlockStart": {"start": {"toolUse": {"name": "get_weather", "toolUseId": "tooluse_1"}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": tool_input}}}},
+        {"messageStop": {"stopReason": "tool_use"}},
+    ]
+    chunks = [{"chunk": {"bytes": json.dumps(event).encode()}} for event in events]
+    stream = MagicMock()
+    stream.__iter__.return_value = iter(chunks)
+    bodies = []
+
+    with caplog.at_level(logging.DEBUG, logger=StreamingWrapper.__module__):
+        assert list(StreamingWrapper(stream, bodies.append)) == chunks
+
+    assert bodies[0]["tool_blocks"][0]["input"] == tool_input
+    assert tool_input not in caplog.text
 
 
 @pytest.mark.vcr
