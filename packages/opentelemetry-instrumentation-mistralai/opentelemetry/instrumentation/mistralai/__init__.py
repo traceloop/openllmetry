@@ -172,6 +172,12 @@ def _set_response_attributes(span, llm_request_type, response):
                 f"{prefix}.role",
                 choice.message.role,
             )
+            for call_index, tool_call in enumerate(_parse_tool_calls(choice.message.tool_calls) or []):
+                call_prefix = f"{prefix}.tool_calls.{call_index}"
+                function = tool_call["function"]
+                _set_span_attribute(span, f"{call_prefix}.id", tool_call["id"])
+                _set_span_attribute(span, f"{call_prefix}.name", function["name"])
+                _set_span_attribute(span, f"{call_prefix}.arguments", function["arguments"])
 
 
 @dont_throw
@@ -277,6 +283,28 @@ def _merge_delta_content(current, delta):
     return chunks
 
 
+def _merge_streaming_tool_calls(current, delta_calls):
+    """Accumulate streamed tool-call deltas by their index."""
+    merged = [
+        dict(call) if isinstance(call, dict) else call.model_dump()
+        for call in (current or [])
+    ]
+    for delta_call in delta_calls or []:
+        position = int(getattr(delta_call, "index", 0) or 0)
+        while len(merged) <= position:
+            merged.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+        entry = merged[position]
+        if getattr(delta_call, "id", None):
+            entry["id"] = delta_call.id
+        function = getattr(delta_call, "function", None)
+        if function is not None:
+            if getattr(function, "name", None):
+                entry["function"]["name"] = function.name
+            if getattr(function, "arguments", None):
+                entry["function"]["arguments"] += function.arguments
+    return merged
+
+
 def _accumulate_streaming_response(span, event_logger, llm_request_type, response):
     accumulated_response = ChatCompletionResponse(
         id="",
@@ -314,7 +342,18 @@ def _accumulate_streaming_response(span, event_logger, llm_request_type, respons
             accumulated_response.choices[idx].message.content = _merge_delta_content(
                 accumulated_response.choices[idx].message.content, choice.delta.content
             )
-            accumulated_response.choices[idx].message.role = choice.delta.role
+            if choice.delta.tool_calls:
+                message = accumulated_response.choices[idx].message
+                accumulated_response.choices[idx].message = message.model_copy(
+                    update={
+                        "tool_calls": _merge_streaming_tool_calls(
+                            message.tool_calls, choice.delta.tool_calls
+                        )
+                    }
+                )
+            if choice.delta.role:
+
+                accumulated_response.choices[idx].message.role = choice.delta.role
 
     _handle_response(span, event_logger, llm_request_type, accumulated_response)
 
@@ -360,7 +399,18 @@ async def _aaccumulate_streaming_response(
             accumulated_response.choices[idx].message.content = _merge_delta_content(
                 accumulated_response.choices[idx].message.content, choice.delta.content
             )
-            accumulated_response.choices[idx].message.role = choice.delta.role
+            if choice.delta.tool_calls:
+                message = accumulated_response.choices[idx].message
+                accumulated_response.choices[idx].message = message.model_copy(
+                    update={
+                        "tool_calls": _merge_streaming_tool_calls(
+                            message.tool_calls, choice.delta.tool_calls
+                        )
+                    }
+                )
+            if choice.delta.role:
+
+                accumulated_response.choices[idx].message.role = choice.delta.role
 
     _handle_response(span, event_logger, llm_request_type, accumulated_response)
 

@@ -42,3 +42,45 @@ def test_parse_tool_calls_from_dicts_fills_defaults():
 def test_parse_tool_calls_empty():
     assert _parse_tool_calls(None) is None
     assert _parse_tool_calls([]) is None
+
+
+class FakeDeltaFunction:
+    def __init__(self, name=None, arguments=None):
+        self.name = name
+        self.arguments = arguments
+
+
+class FakeDeltaToolCall:
+    def __init__(self, index, id=None, name=None, arguments=None):
+        self.index = index
+        self.id = id
+        self.function = FakeDeltaFunction(name, arguments)
+
+
+def test_merge_streaming_tool_calls_builds_one_call_from_deltas():
+    from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
+
+    merged = _merge_streaming_tool_calls(None, [FakeDeltaToolCall(0, id="call_1", name="get_weather", arguments='{"city"')])
+    merged = _merge_streaming_tool_calls(merged, [FakeDeltaToolCall(0, arguments=': "Paris"}')])
+
+    assert merged == [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+        }
+    ]
+
+
+def test_merge_streaming_tool_calls_keeps_parallel_calls_separate():
+    from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
+
+    merged = _merge_streaming_tool_calls(
+        None,
+        [
+            FakeDeltaToolCall(0, id="call_1", name="first", arguments="{}"),
+            FakeDeltaToolCall(1, id="call_2", name="second", arguments="{}"),
+        ],
+    )
+
+    assert [call["id"] for call in merged] == ["call_1", "call_2"]
