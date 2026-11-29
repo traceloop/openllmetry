@@ -1,4 +1,4 @@
-from types import SimpleNamespace
+from types import GeneratorType, SimpleNamespace
 
 import pytest
 from opentelemetry.instrumentation.watsonx import _wrap, _build_and_set_stream_response
@@ -97,3 +97,57 @@ def test_span_ends_when_the_stream_is_abandoned(tracer, exporter):
     stream.close()
 
     assert [s.name for s in exporter.get_finished_spans()] == ["watsonx.generate_text_stream"]
+
+
+def test_span_ends_when_stream_is_closed_before_iteration(tracer, exporter, model):
+    wrapper = _wrap(tracer, GENERATE_STREAM, None, None, None, None, None)
+
+    def fake_stream(*args, **kwargs):
+        pytest.fail("closing the stream must not start the SDK generator")
+        yield
+
+    stream = wrapper(fake_stream, model, (), {"prompt": "hi"})
+    assert isinstance(stream, GeneratorType)
+    assert not exporter.get_finished_spans()
+    stream.close()
+    stream.close()
+
+    (span,) = exporter.get_finished_spans()
+    assert span.name == GENERATE_STREAM["span_name"]
+
+
+def test_wrapped_stream_yields_chunks_and_ends_span(tracer, exporter, model):
+    wrapper = _wrap(tracer, GENERATE_STREAM, None, None, None, None, None)
+
+    def fake_stream(*args, **kwargs):
+        yield _chunk("Hello")
+        yield _chunk(" world")
+
+    stream = wrapper(fake_stream, model, (), {"prompt": "hi"})
+    assert list(stream) == ["Hello", " world"]
+    stream.close()
+
+    (span,) = exporter.get_finished_spans()
+    assert span.status.status_code.name == "OK"
+
+
+@pytest.mark.parametrize("params_type", ["dict", "object", "TextGenParameters", "TextChatParameters"])
+def test_request_attributes_support_sdk_parameters(tracer, exporter, model, params_type):
+    params = {"temperature": 0.0, "top_p": 0.75}
+    if params_type == "object":
+        params = SimpleNamespace(**params)
+    elif params_type != "dict":
+        schema = pytest.importorskip("ibm_watsonx_ai.foundation_models.schema")
+        params = getattr(schema, params_type)(**params)
+    model.params = params
+    wrapper = _wrap(tracer, GENERATE, None, None, None, None, None)
+
+    def fake_generate(*args, **kwargs):
+        return {"model_id": model.model_id, "results": [{"generated_text": "2"}]}
+
+    wrapper(fake_generate, model, (), {"prompt": "hi"})
+
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.0
+    assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.75
+    assert span.attributes[f"{GenAIAttributes.GEN_AI_PROMPT}.0.user"] == "hi"

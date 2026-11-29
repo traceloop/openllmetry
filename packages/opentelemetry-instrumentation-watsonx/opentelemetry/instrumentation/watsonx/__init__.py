@@ -1,10 +1,12 @@
 """OpenTelemetry IBM Watsonx AI instrumentation"""
 
+import inspect
 import logging
 import os
 import time
 import types
 import warnings
+from collections.abc import Mapping
 from typing import Collection, Optional, Union
 
 from opentelemetry import context as context_api
@@ -38,7 +40,7 @@ from opentelemetry.semconv_ai import (
 )
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
-from wrapt import wrap_function_wrapper
+from wrapt import ObjectProxy, wrap_function_wrapper
 
 logger = logging.getLogger(__name__)
 
@@ -163,43 +165,48 @@ def set_model_input_attributes(span, instance):
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, instance.model_id)
     # Set other attributes
-    modelParameters = instance.params
-    if modelParameters is not None:
+    params = instance.params
+    if params is not None:
+        def get_param(name):
+            if isinstance(params, Mapping):
+                return params.get(name)
+            return getattr(params, name, None)
+
         _set_span_attribute(
             span,
             SpanAttributes.LLM_DECODING_METHOD,
-            modelParameters.get("decoding_method", None),
+            get_param("decoding_method"),
         )
         _set_span_attribute(
             span,
             SpanAttributes.LLM_RANDOM_SEED,
-            modelParameters.get("random_seed", None),
+            get_param("random_seed"),
         )
         _set_span_attribute(
             span,
             SpanAttributes.LLM_MAX_NEW_TOKENS,
-            modelParameters.get("max_new_tokens", None),
+            get_param("max_new_tokens"),
         )
         _set_span_attribute(
             span,
             SpanAttributes.LLM_MIN_NEW_TOKENS,
-            modelParameters.get("min_new_tokens", None),
+            get_param("min_new_tokens"),
         )
         _set_span_attribute(
-            span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, modelParameters.get("top_k", None)
+            span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, get_param("top_k")
         )
         _set_span_attribute(
             span,
             SpanAttributes.LLM_REPETITION_PENALTY,
-            modelParameters.get("repetition_penalty", None),
+            get_param("repetition_penalty"),
         )
         _set_span_attribute(
             span,
             GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE,
-            modelParameters.get("temperature", None),
+            get_param("temperature"),
         )
         _set_span_attribute(
-            span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, modelParameters.get("top_p", None)
+            span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, get_param("top_p")
         )
 
 
@@ -455,6 +462,26 @@ def _build_and_set_stream_response(
         span.end()
 
 
+class _StreamingResponse(ObjectProxy):
+    """End the span on close even if the generator body never started."""
+
+    def __init__(self, stream, span):
+        super().__init__(stream)
+        self._self_span = span
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self.__wrapped__)
+
+    def close(self):
+        not_started = inspect.getgeneratorstate(self.__wrapped__) == inspect.GEN_CREATED
+        self.__wrapped__.close()
+        if not_started:
+            self._self_span.end()
+
+
 def _metric_shared_attributes(response_model: str, is_streaming: bool = False):
     return {
         GenAIAttributes.GEN_AI_RESPONSE_MODEL: response_model,
@@ -621,7 +648,7 @@ def _wrap(
 
     if "generate" in name:
         if isinstance(response, types.GeneratorType):
-            return _build_and_set_stream_response(
+            stream = _build_and_set_stream_response(
                 span,
                 event_logger,
                 response,
@@ -631,6 +658,7 @@ def _wrap(
                 duration_histogram,
                 start_time,
             )
+            return _StreamingResponse(stream, span)
         else:
             duration = end_time - start_time
             _handle_response(
