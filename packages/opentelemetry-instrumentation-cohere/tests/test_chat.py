@@ -1067,3 +1067,36 @@ async def test_cohere_v2_stream_ends_span_when_stream_fails(
                 pass
 
     assert len(span_exporter.get_finished_spans()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [True, False], ids=["sync", "async"])
+async def test_cohere_v2_stream_ends_span_when_closed(span_exporter, tracer_provider, sync):
+    from opentelemetry.instrumentation.cohere.streaming import (
+        aprocess_chat_v2_streaming_response,
+        process_chat_v2_streaming_response,
+    )
+
+    item = {"type": "message-start", "id": "id-1"}
+
+    def response():
+        yield item
+
+    async def aresponse():
+        yield item
+
+    span = tracer_provider.get_tracer(__name__).start_span("cohere.chat")
+    if sync:
+        stream = process_chat_v2_streaming_response(span, None, None, response())
+        assert next(stream) is item
+        assert not span_exporter.get_finished_spans()
+        stream.close()
+    else:
+        stream = aprocess_chat_v2_streaming_response(span, None, None, aresponse())
+        assert await anext(stream) is item
+        assert not span_exporter.get_finished_spans()
+        await stream.aclose()
+
+    finished_spans = span_exporter.get_finished_spans()
+    assert len(finished_spans) == 1
+    assert finished_spans[0].context == span.get_span_context()
