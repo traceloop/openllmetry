@@ -12,6 +12,7 @@ from opentelemetry.instrumentation.mistralai.event_emitter import emit_event
 from opentelemetry.instrumentation.mistralai.event_models import (
     ChoiceEvent,
     MessageEvent,
+    ToolCall,
 )
 from opentelemetry.instrumentation.mistralai.utils import (
     dont_throw,
@@ -413,6 +414,28 @@ def _emit_message_events(method_wrapped: str, args, kwargs, event_logger):
                 emit_event(MessageEvent(content=prompt, role="user"), event_logger)
 
 
+def _parse_tool_calls(tool_calls):
+    """Convert the SDK tool calls into the event model's ToolCall shape."""
+    if not tool_calls:
+        return None
+
+    parsed = []
+    for tool_call in tool_calls:
+        data = tool_call.model_dump(mode="json") if hasattr(tool_call, "model_dump") else dict(tool_call)
+        function = data.get("function") or {}
+        parsed.append(
+            ToolCall(
+                id=data.get("id") or "",
+                function={
+                    "name": function.get("name") or "",
+                    "arguments": function.get("arguments") or "",
+                },
+                type=data.get("type") or "function",
+            )
+        )
+    return parsed or None
+
+
 def _emit_choice_events(
     response: Union[ChatCompletionResponse, EmbeddingResponse], event_logger
 ):
@@ -427,6 +450,7 @@ def _emit_choice_events(
                         "role": choice.message.role or "assistant",
                     },
                     finish_reason=choice.finish_reason or "unknown",
+                    tool_calls=_parse_tool_calls(choice.message.tool_calls),
                 ),
                 event_logger,
             )
