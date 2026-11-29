@@ -177,7 +177,10 @@ def _set_response_attributes(span, llm_request_type, response):
                 function = tool_call["function"]
                 _set_span_attribute(span, f"{call_prefix}.id", tool_call["id"])
                 _set_span_attribute(span, f"{call_prefix}.name", function["name"])
-                _set_span_attribute(span, f"{call_prefix}.arguments", function["arguments"])
+                arguments = function["arguments"]
+                if not isinstance(arguments, str):
+                    arguments = json.dumps(arguments)
+                _set_span_attribute(span, f"{call_prefix}.arguments", arguments)
 
 
 @dont_throw
@@ -284,24 +287,43 @@ def _merge_delta_content(current, delta):
 
 
 def _merge_streaming_tool_calls(current, delta_calls):
-    """Accumulate streamed tool-call deltas by their index."""
+    """Accumulate streamed tool-call deltas by their index.
+
+    Telemetry only: a failure here must not interrupt the caller's iteration,
+    so it keeps whatever was merged so far.
+    """
     merged = [
         dict(call) if isinstance(call, dict) else call.model_dump()
         for call in (current or [])
     ]
-    for delta_call in delta_calls or []:
-        position = int(getattr(delta_call, "index", 0) or 0)
-        while len(merged) <= position:
-            merged.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
-        entry = merged[position]
-        if getattr(delta_call, "id", None):
-            entry["id"] = delta_call.id
-        function = getattr(delta_call, "function", None)
-        if function is not None:
-            if getattr(function, "name", None):
-                entry["function"]["name"] = function.name
-            if getattr(function, "arguments", None):
-                entry["function"]["arguments"] += function.arguments
+    try:
+        for delta_call in delta_calls or []:
+            position = int(getattr(delta_call, "index", 0) or 0)
+            while len(merged) <= position:
+                merged.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+            entry = merged[position]
+
+            # The SDK defaults an omitted id to the string "null", which would
+            # otherwise overwrite the id the first delta carried.
+            delta_id = getattr(delta_call, "id", None)
+            if delta_id and delta_id != "null":
+                entry["id"] = delta_id
+
+            function = getattr(delta_call, "function", None)
+            if function is None:
+                continue
+            name = getattr(function, "name", None)
+            if name:
+                entry["function"]["name"] = name
+            arguments = getattr(function, "arguments", None)
+            if arguments:
+                existing = entry["function"]["arguments"]
+                if isinstance(arguments, str) and isinstance(existing, str):
+                    entry["function"]["arguments"] = existing + arguments
+                else:
+                    entry["function"]["arguments"] = arguments
+    except Exception:  # noqa: BLE001 - instrumentation must not break the caller
+        pass
     return merged
 
 

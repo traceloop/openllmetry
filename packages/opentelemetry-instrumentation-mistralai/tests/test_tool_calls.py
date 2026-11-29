@@ -84,3 +84,24 @@ def test_merge_streaming_tool_calls_keeps_parallel_calls_separate():
     )
 
     assert [call["id"] for call in merged] == ["call_1", "call_2"]
+
+
+def test_merge_streaming_tool_calls_ignores_sdk_null_id():
+    from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
+
+    merged = _merge_streaming_tool_calls(None, [FakeDeltaToolCall(0, id="call_1", name="f", arguments="{}")])
+    # mistralai 1.9.x defaults an omitted id to the string "null".
+    merged = _merge_streaming_tool_calls(merged, [FakeDeltaToolCall(0, id="null", arguments='{"a"')])
+
+    assert merged[0]["id"] == "call_1"
+    assert merged[0]["function"]["arguments"] == '{}' + '{"a"'
+
+
+def test_merge_streaming_tool_calls_keeps_object_arguments():
+    from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
+
+    merged = _merge_streaming_tool_calls(
+        None, [FakeDeltaToolCall(0, id="call_1", name="f", arguments={"city": "Paris"})]
+    )
+
+    assert merged[0]["function"]["arguments"] == {"city": "Paris"}
