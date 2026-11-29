@@ -1,5 +1,6 @@
 """OpenTelemetry Replicate instrumentation"""
 
+import inspect
 import logging
 import types
 from typing import Collection
@@ -30,7 +31,7 @@ from opentelemetry.semconv._incubating.attributes import (
 from opentelemetry.semconv_ai import LLMRequestTypeValues, SpanAttributes
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
-from wrapt import wrap_function_wrapper
+from wrapt import ObjectProxy, wrap_function_wrapper
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,29 @@ def _build_from_streaming_response(span, event_logger, response):
         raise
     finally:
         span.end()
+
+
+class _StreamingResponse(ObjectProxy):
+    """Ends the span if the stream is closed before the first item is requested.
+
+    A generator that has not started never runs its `finally` block on close.
+    """
+
+    def __init__(self, span, event_logger, response):
+        super().__init__(_build_from_streaming_response(span, event_logger, response))
+        self._self_span = span
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self.__wrapped__)
+
+    def close(self):
+        not_started = inspect.getgeneratorstate(self.__wrapped__) == inspect.GEN_CREATED
+        self.__wrapped__.close()
+        if not_started:
+            self._self_span.end()
 
 
 @dont_throw
@@ -142,7 +166,7 @@ def _wrap(
 
     if response:
         if is_streaming_response(response):
-            return _build_from_streaming_response(span, event_logger, response)
+            return _StreamingResponse(span, event_logger, response)
         else:
             _handle_response(span, event_logger, response)
 
