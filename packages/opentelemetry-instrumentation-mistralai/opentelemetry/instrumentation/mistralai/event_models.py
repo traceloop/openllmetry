@@ -3,8 +3,9 @@ from typing import Any, List, Literal, Optional, TypedDict
 
 
 class _FunctionToolCall(TypedDict):
-    function_name: str
-    arguments: Optional[dict[str, Any]]
+    name: str
+    # A JSON string while the call is streamed, an object once it is complete.
+    arguments: Optional[Any]
 
 
 class ToolCall(TypedDict):
