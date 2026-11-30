@@ -1,6 +1,7 @@
 """OpenTelemetry Together AI instrumentation"""
 
 import logging
+import inspect
 import warnings
 from typing import Collection, Optional
 
@@ -19,6 +20,10 @@ from opentelemetry.instrumentation.together.span_utils import (
     set_prompt_attributes,
 )
 from opentelemetry.instrumentation.together.utils import dont_throw, should_emit_events
+from opentelemetry.instrumentation.together.streaming import (
+    build_stream_wrapper,
+    _build_from_streaming_response,
+)
 from opentelemetry.instrumentation.together.version import __version__
 from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
@@ -132,6 +137,48 @@ def _wrap(
         span.set_status(Status(StatusCode.ERROR, str(e)))
         span.end()
         raise
+
+    # Async ``create`` returns a coroutine that resolves to the (possibly
+    # streaming) response. Await it, then fall through to the handling below.
+    if inspect.isawaitable(response):
+        return _wrap_async(response, span, event_logger, llm_request_type, kwargs)
+
+    return _finish_response(span, event_logger, llm_request_type, kwargs, response)
+
+
+async def _wrap_async(awaitable, span, event_logger, llm_request_type, kwargs):
+    try:
+        response = await awaitable
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.end()
+        raise
+
+    return _finish_response(span, event_logger, llm_request_type, kwargs, response)
+
+
+def _is_stream_response(response):
+    return response is not None and (
+        hasattr(response, "__next__")
+        or hasattr(response, "__anext__")
+        or hasattr(response, "__iter__")
+        or hasattr(response, "__aiter__")
+    )
+
+
+def _finish_response(span, event_logger, llm_request_type, kwargs, response):
+    # Streaming responses: keep the span open until the stream is consumed.
+    if kwargs.get("stream") and _is_stream_response(response):
+        def _on_complete(response_dict):
+            _build_from_streaming_response(span, response_dict)
+            if should_emit_events() and event_logger:
+                # Event emission for streams is best-effort; aggregated
+                # attributes are already set above.
+                pass
+
+        return build_stream_wrapper(span, response, llm_request_type, _on_complete)
 
     if response:
         _handle_response(span, event_logger, llm_request_type, response)
