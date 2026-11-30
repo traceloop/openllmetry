@@ -1139,14 +1139,67 @@ def test_set_token_usage_writes_dotted_cache_attribute_keys():
     # Dotted keys (correct, post-v0.5.0)
     assert span.attributes.get("gen_ai.usage.cache_read.input_tokens") == 30, \
         f"Expected dotted cache_read key; got attrs: {span.attributes}"
+    assert span.attributes.get("gen_ai.usage.cache_write.input_tokens") == 20, \
+        f"Expected semconv cache_write key; got attrs: {span.attributes}"
     assert span.attributes.get("gen_ai.usage.cache_creation.input_tokens") == 20, \
-        f"Expected dotted cache_creation key; got attrs: {span.attributes}"
+        f"Expected legacy dotted cache_creation key; got attrs: {span.attributes}"
 
     # Old underscore-separated keys must NOT be written
     assert "gen_ai.usage.cache_read_input_tokens" not in span.attributes, \
         "Old underscore-separated cache_read key should not be written"
     assert "gen_ai.usage.cache_creation_input_tokens" not in span.attributes, \
         "Old underscore-separated cache_creation key should not be written"
+
+
+def test_sync_set_token_usage_emits_cache_write_and_legacy_cache_creation():
+    """Sync _set_token_usage must emit gen_ai.usage.cache_write.input_tokens
+    (OTel GenAI semconv) while keeping gen_ai.usage.cache_creation.input_tokens."""
+    from opentelemetry.instrumentation.anthropic import _set_token_usage
+
+    span = make_span()
+    response = SimpleNamespace(
+        usage=SimpleNamespace(
+            input_tokens=37,
+            output_tokens=111,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=1900,
+        ),
+        content=[],
+        stop_reason="end_turn",
+    )
+    _set_token_usage(span, MagicMock(), {}, response)
+
+    assert span.attributes.get("gen_ai.usage.input_tokens") == 1937
+    assert span.attributes.get("gen_ai.usage.output_tokens") == 111
+    assert span.attributes.get("gen_ai.usage.cache_read.input_tokens") == 0
+    assert span.attributes.get("gen_ai.usage.cache_write.input_tokens") == 1900
+    assert span.attributes.get("gen_ai.usage.cache_creation.input_tokens") == 1900
+
+
+@pytest.mark.asyncio
+async def test_async_set_token_usage_emits_cache_write_and_legacy_cache_creation():
+    """Async _aset_token_usage must emit gen_ai.usage.cache_write.input_tokens
+    (OTel GenAI semconv) while keeping gen_ai.usage.cache_creation.input_tokens."""
+    from opentelemetry.instrumentation.anthropic import _aset_token_usage
+
+    span = make_span()
+    response = SimpleNamespace(
+        usage=SimpleNamespace(
+            input_tokens=41,
+            output_tokens=123,
+            cache_read_input_tokens=1900,
+            cache_creation_input_tokens=13,
+        ),
+        content=[],
+        stop_reason="end_turn",
+    )
+    await _aset_token_usage(span, MagicMock(), {}, response)
+
+    assert span.attributes.get("gen_ai.usage.input_tokens") == 1954
+    assert span.attributes.get("gen_ai.usage.output_tokens") == 123
+    assert span.attributes.get("gen_ai.usage.cache_read.input_tokens") == 1900
+    assert span.attributes.get("gen_ai.usage.cache_write.input_tokens") == 13
+    assert span.attributes.get("gen_ai.usage.cache_creation.input_tokens") == 13
 
 
 # ---------------------------------------------------------------------------
