@@ -61,16 +61,17 @@ def _process_response_item(item, complete_response):
         for event in complete_response.get("events", []):
             event["finish_reason"] = item.delta.stop_reason
         if item.usage:
-            if "usage" in complete_response:
-                item_output_tokens = dict(item.usage).get("output_tokens", 0)
-                existing_output_tokens = complete_response["usage"].get(
-                    "output_tokens", 0
-                )
-                complete_response["usage"]["output_tokens"] = (
-                    item_output_tokens + existing_output_tokens
-                )
-            else:
-                complete_response["usage"] = dict(item.usage)
+            # Usage counts on message_delta are cumulative totals for the whole
+            # message, so every present value replaces the message_start one
+            # rather than adding to it. Optional counts (input, cache,
+            # server_tool_use, ...) are omitted — None — when they do not apply,
+            # and those must keep the message_start value.
+            delta_usage = {
+                key: value
+                for key, value in dict(item.usage).items()
+                if value is not None
+            }
+            complete_response.setdefault("usage", {}).update(delta_usage)
 
 
 def _set_token_usage(
