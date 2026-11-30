@@ -3,9 +3,11 @@ import logging
 import os
 import traceback
 from enum import Enum
+from urllib.parse import urlsplit
 
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.together.config import Config
+from opentelemetry.semconv.attributes import server_attributes as ServerAttributes
 from opentelemetry.semconv_ai import GenAISystem
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
@@ -25,6 +27,37 @@ def is_given(value):
         value_type.__name__ in ("NotGiven", "Omit")
         and value_type.__module__.split(".")[0] == "together"
     )
+
+
+def error_type(error):
+    """The `error.type` value for `error`: its fully qualified class name, as the
+    semconv asks for exceptions (e.g. `together._exceptions.RateLimitError`).
+    Builtins keep their bare name (`TimeoutError`, not `builtins.TimeoutError`)."""
+    error_class = type(error)
+    if error_class.__module__ == "builtins":
+        return error_class.__qualname__
+    return f"{error_class.__module__}.{error_class.__qualname__}"
+
+
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def server_attributes(instance):
+    """`server.address` / `server.port` of the API host that the wrapped resource
+    calls. Every together version keeps the client on the resource as `_client`,
+    whose `base_url` is a str (1.x) or an httpx.URL (2.x/3.x). Apps can point it at
+    a dedicated endpoint, so it's read per call."""
+    base_url = getattr(getattr(instance, "_client", None), "base_url", None)
+    if not base_url:
+        return {}
+    url = urlsplit(str(base_url))
+    if not url.hostname:
+        return {}
+    attributes = {ServerAttributes.SERVER_ADDRESS: url.hostname}
+    port = url.port or _DEFAULT_PORTS.get(url.scheme)
+    if port:
+        attributes[ServerAttributes.SERVER_PORT] = port
+    return attributes
 
 
 def set_span_attribute(span, name, value):
@@ -74,7 +107,12 @@ def dont_throw(func):
             traceback.format_exc(),
         )
         if Config.exception_logger:
-            Config.exception_logger(e)
+            # A raising exception_logger must not escape either: the helpers
+            # decorated here run around the provider call.
+            try:
+                Config.exception_logger(e)
+            except Exception:
+                logger.debug("OpenLLMetry exception_logger failed", exc_info=True)
 
     async def async_wrapper(*args, **kwargs):
         try:

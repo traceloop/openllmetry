@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 from opentelemetry.instrumentation.together import WRAPPED_METHODS, _awrap, _Telemetry, _wrap
+from opentelemetry.instrumentation.together.config import Config
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -100,6 +101,43 @@ def test_failing_sampler_does_not_break_the_call(is_async):
 
 def test_failing_sampler_does_not_replace_the_provider_error(is_async):
     tracer_provider = TracerProvider(sampler=RaisingSampler())
+
+    with pytest.raises(ProviderError, match="provider failed"):
+        _call(is_async, tracer_provider, _fail)
+
+
+@pytest.fixture
+def raising_exception_logger(monkeypatch):
+    """An app `exception_logger` that itself raises when telemetry fails."""
+
+    def exception_logger(error):
+        raise TelemetryError("exception_logger failed")
+
+    monkeypatch.setattr(Config, "exception_logger", exception_logger)
+
+
+def test_raising_exception_logger_does_not_skip_the_call(is_async, raising_exception_logger):
+    tracer_provider = TracerProvider(sampler=RaisingSampler())
+    calls = []
+
+    def provider_call(*args, **kwargs):
+        calls.append(kwargs)
+        return RESPONSE
+
+    assert _call(is_async, tracer_provider, provider_call) is RESPONSE
+    assert calls == [KWARGS]
+
+
+def test_raising_exception_logger_does_not_lose_the_response(is_async, raising_exception_logger):
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(RaisingOnEndProcessor())
+
+    assert _call(is_async, tracer_provider, _respond) is RESPONSE
+
+
+def test_raising_exception_logger_does_not_replace_the_provider_error(is_async, raising_exception_logger):
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(RaisingOnEndProcessor())
 
     with pytest.raises(ProviderError, match="provider failed"):
         _call(is_async, tracer_provider, _fail)

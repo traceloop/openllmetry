@@ -32,6 +32,25 @@ def map_finish_reason(finish_reason):
     return _FINISH_REASON_MAP.get(str(finish_reason), str(finish_reason))
 
 
+# response_format types: "text" (2.x/3.x), "json_object" / "json_schema", and
+# "regex" (1.x), which constrains plain text output.
+_OUTPUT_TYPES = {
+    "text": GenAIAttributes.GenAiOutputTypeValues.TEXT.value,
+    "regex": GenAIAttributes.GenAiOutputTypeValues.TEXT.value,
+    "json_object": GenAIAttributes.GenAiOutputTypeValues.JSON.value,
+    "json_schema": GenAIAttributes.GenAiOutputTypeValues.JSON.value,
+}
+
+
+def _output_type(response_format):
+    """gen_ai.output.type for the requested `response_format`, or None when the
+    request sets no format (the spec only requires the attribute when it does)."""
+    response_format = model_as_dict(response_format)
+    if not isinstance(response_format, dict):
+        return None
+    return _OUTPUT_TYPES.get(enum_value(response_format.get("type")))
+
+
 def _media_url_part(modality, url):
     if url.startswith("data:"):
         try:
@@ -195,6 +214,8 @@ def set_model_input_attributes(span, kwargs):
     if stop:
         set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, list(stop))
 
+    set_span_attribute(span, GenAIAttributes.GEN_AI_OUTPUT_TYPE, _output_type(kwargs.get("response_format")))
+
     set_span_attribute(span, SpanAttributes.GEN_AI_IS_STREAMING, bool(kwargs.get("stream")))
 
 
@@ -219,9 +240,10 @@ def set_model_response_attributes(span, response):
     set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, response.get("model"))
     set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_ID, response.get("id"))
 
+    # One reason per choice, in choice order: a choice without a finish reason
+    # keeps its slot as "" so the array still lines up with the choices.
     finish_reasons = [map_finish_reason(choice.get("finish_reason")) for choice in response.get("choices") or []]
-    finish_reasons = [reason for reason in finish_reasons if reason]
-    if finish_reasons:
+    if any(finish_reasons):
         set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons)
 
     usage = response.get("usage") or {}
@@ -241,6 +263,6 @@ def set_model_response_attributes(span, response):
     )
     set_span_attribute(
         span,
-        SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS,
+        GenAIAttributes.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
         (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
     )

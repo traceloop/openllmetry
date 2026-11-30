@@ -3,6 +3,7 @@
 import logging
 import time
 import warnings
+from collections.abc import Iterator
 from typing import Callable, Collection, Optional
 
 from opentelemetry import context as context_api
@@ -25,9 +26,11 @@ from opentelemetry.instrumentation.together.span_utils import (
 from opentelemetry.instrumentation.together.utils import (
     TOGETHER_PROVIDER,
     dont_throw,
+    error_type,
     is_given,
     is_metrics_enabled,
     model_as_dict,
+    server_attributes,
     should_emit_events,
 )
 from opentelemetry.instrumentation.together.version import __version__
@@ -128,6 +131,41 @@ def _is_suppressed():
     )
 
 
+def _materialize(value):
+    return list(value) if isinstance(value, Iterator) else value
+
+
+def _materialize_message(message):
+    if not isinstance(message, dict):
+        return message
+    fields = {key: _materialize(message[key]) for key in ("content", "tool_calls") if key in message}
+    if all(fields[key] is message[key] for key in fields):
+        return message
+    return {**message, **fields}
+
+
+def _materialize_inputs(kwargs):
+    """together 2.x/3.x accepts any iterable for `messages`, `tools`, a message's
+    `content` and `tool_calls`. Recording the request would exhaust a single-pass
+    iterator (e.g. a generator) before the SDK reads it, so those are turned into
+    lists once, and the same values go to both telemetry and the SDK. Lists and
+    other re-iterable values are passed through as is, and the app's own dicts are
+    copied, never changed."""
+    messages = _materialize(kwargs.get("messages"))
+    if isinstance(messages, list):
+        materialized = [_materialize_message(message) for message in messages]
+        if any(new is not old for new, old in zip(materialized, messages)):
+            messages = materialized
+    tools = _materialize(kwargs.get("tools"))
+    if messages is kwargs.get("messages") and tools is kwargs.get("tools"):
+        return kwargs
+    kwargs = dict(kwargs)
+    for key, value in (("messages", messages), ("tools", tools)):
+        if key in kwargs:
+            kwargs[key] = value
+    return kwargs
+
+
 @dont_throw
 def _handle_input(span, event_logger, llm_request_type, kwargs):
     set_model_input_attributes(span, kwargs)
@@ -182,9 +220,15 @@ def _response_as_dict(response):
     return response if isinstance(response, dict) else None
 
 
-def _metric_attributes(to_wrap, kwargs, response=None):
+@dont_throw
+def _server_attributes(instance):
+    return server_attributes(instance)
+
+
+def _metric_attributes(to_wrap, kwargs, server, response=None):
     attributes = {
         **Config.get_common_metrics_attributes(),
+        **server,
         GenAIAttributes.GEN_AI_PROVIDER_NAME: TOGETHER_PROVIDER,
         GenAIAttributes.GEN_AI_OPERATION_NAME: to_wrap.get("operation"),
         GenAIAttributes.GEN_AI_REQUEST_MODEL: kwargs.get("model"),
@@ -195,21 +239,21 @@ def _metric_attributes(to_wrap, kwargs, response=None):
 
 
 @dont_throw
-def _record_duration(telemetry, to_wrap, kwargs, start_time, response=None, error=None):
+def _record_duration(telemetry, to_wrap, kwargs, server, start_time, response=None, error=None):
     if telemetry.duration_histogram is None:
         return
-    attributes = _metric_attributes(to_wrap, kwargs, response)
+    attributes = _metric_attributes(to_wrap, kwargs, server, response)
     if error is not None:
-        attributes[ERROR_TYPE] = error.__class__.__name__
+        attributes[ERROR_TYPE] = error_type(error)
     telemetry.duration_histogram.record(time.perf_counter() - start_time, attributes=attributes)
 
 
 @dont_throw
-def _record_token_usage(telemetry, to_wrap, kwargs, response):
+def _record_token_usage(telemetry, to_wrap, kwargs, server, response):
     if telemetry.token_histogram is None:
         return
     usage = response.get("usage") or {}
-    attributes = _metric_attributes(to_wrap, kwargs, response)
+    attributes = _metric_attributes(to_wrap, kwargs, server, response)
     token_types = (
         (GenAIAttributes.GenAiTokenTypeValues.INPUT.value, "prompt_tokens"),
         (GenAIAttributes.GenAiTokenTypeValues.OUTPUT.value, "completion_tokens"),
@@ -224,10 +268,10 @@ def _record_token_usage(telemetry, to_wrap, kwargs, response):
 
 
 @dont_throw
-def _record_choices(telemetry, to_wrap, kwargs, response):
+def _record_choices(telemetry, to_wrap, kwargs, server, response):
     if telemetry.choice_counter is None:
         return
-    attributes = _metric_attributes(to_wrap, kwargs, response)
+    attributes = _metric_attributes(to_wrap, kwargs, server, response)
     for choice in response.get("choices") or []:
         choice_attributes = dict(attributes)
         finish_reason = map_finish_reason(choice.get("finish_reason"))
@@ -237,14 +281,16 @@ def _record_choices(telemetry, to_wrap, kwargs, response):
 
 
 @dont_throw
-def _start_span(telemetry, to_wrap, kwargs):
+def _start_span(telemetry, to_wrap, kwargs, server):
     """The span for the call, or None when the tracing pipeline (e.g. a sampler)
     fails to start one; the call then runs uninstrumented."""
     operation = to_wrap.get("operation")
     model = kwargs.get("model")
-    # The request model is set here, at span creation, so samplers can see it
-    # (set_model_input_attributes sets the rest of the request attributes).
+    # The request model and server address are set here, at span creation, so
+    # samplers can see them (set_model_input_attributes sets the rest of the
+    # request attributes).
     attributes = {
+        **server,
         GenAIAttributes.GEN_AI_PROVIDER_NAME: TOGETHER_PROVIDER,
         GenAIAttributes.GEN_AI_OPERATION_NAME: operation,
     }
@@ -266,12 +312,12 @@ def _use_span(span):
 
 
 @dont_throw
-def _end_span_with_error(telemetry, to_wrap, kwargs, start_time, span, error):
+def _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error):
     """Telemetry only: the caller re-raises `error` itself, so a failure here (e.g. a
     span processor raising in `on_end`) never replaces the provider's exception."""
     try:
-        _record_duration(telemetry, to_wrap, kwargs, start_time, error=error)
-        span.set_attribute(ERROR_TYPE, error.__class__.__name__)
+        _record_duration(telemetry, to_wrap, kwargs, server, start_time, error=error)
+        span.set_attribute(ERROR_TYPE, error_type(error))
         span.record_exception(error)
         span.set_status(Status(StatusCode.ERROR, str(error)))
     finally:
@@ -279,21 +325,20 @@ def _end_span_with_error(telemetry, to_wrap, kwargs, start_time, span, error):
 
 
 @dont_throw
-def _end_span_with_response(telemetry, to_wrap, kwargs, start_time, span, response, parsed):
+def _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed):
     """`parsed` is the response model to read telemetry from: `response` itself, or
-    what a `with_raw_response` wrapper parsed to."""
+    what a `with_raw_response` wrapper parsed to. The span status stays Unset: the
+    trace API spec has instrumentation set it only on errors."""
     try:
         # Streaming responses are not instrumented yet: the span only covers the
         # request, and there is no complete response to read attributes or usage from.
         if response is not None and not kwargs.get("stream"):
             response_dict = _response_as_dict(parsed)
-            _record_duration(telemetry, to_wrap, kwargs, start_time, response=response_dict)
+            _record_duration(telemetry, to_wrap, kwargs, server, start_time, response=response_dict)
             if response_dict:
-                _record_token_usage(telemetry, to_wrap, kwargs, response_dict)
-                _record_choices(telemetry, to_wrap, kwargs, response_dict)
+                _record_token_usage(telemetry, to_wrap, kwargs, server, response_dict)
+                _record_choices(telemetry, to_wrap, kwargs, server, response_dict)
                 _handle_response(span, telemetry.event_logger, to_wrap.get("request_type"), response_dict)
-        if response and span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     finally:
         span.end()
 
@@ -304,7 +349,11 @@ def _wrap(telemetry, to_wrap, wrapped, instance, args, kwargs):
     if _is_suppressed():
         return wrapped(*args, **kwargs)
 
-    span = _start_span(telemetry, to_wrap, kwargs)
+    # Before the span starts: an app generator that raises here propagates just as
+    # it would from the SDK, with no span left open.
+    kwargs = _materialize_inputs(kwargs)
+    server = _server_attributes(instance) or {}
+    span = _start_span(telemetry, to_wrap, kwargs, server)
     if span is None:
         return wrapped(*args, **kwargs)
 
@@ -314,11 +363,11 @@ def _wrap(telemetry, to_wrap, wrapped, instance, args, kwargs):
         try:
             response = wrapped(*args, **kwargs)
         except BaseException as e:
-            _end_span_with_error(telemetry, to_wrap, kwargs, start_time, span, e)
+            _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, e)
             raise
 
         parsed = _parse_raw_response(response) if _should_parse_raw_response(response, kwargs) else response
-        _end_span_with_response(telemetry, to_wrap, kwargs, start_time, span, response, parsed)
+        _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed)
     return response
 
 
@@ -328,7 +377,11 @@ async def _awrap(telemetry, to_wrap, wrapped, instance, args, kwargs):
     if _is_suppressed():
         return await wrapped(*args, **kwargs)
 
-    span = _start_span(telemetry, to_wrap, kwargs)
+    # Before the span starts: an app generator that raises here propagates just as
+    # it would from the SDK, with no span left open.
+    kwargs = _materialize_inputs(kwargs)
+    server = _server_attributes(instance) or {}
+    span = _start_span(telemetry, to_wrap, kwargs, server)
     if span is None:
         return await wrapped(*args, **kwargs)
 
@@ -339,11 +392,11 @@ async def _awrap(telemetry, to_wrap, wrapped, instance, args, kwargs):
             response = await wrapped(*args, **kwargs)
         except BaseException as e:
             # BaseException so the span also ends on asyncio cancellation.
-            _end_span_with_error(telemetry, to_wrap, kwargs, start_time, span, e)
+            _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, e)
             raise
 
         parsed = await _aparse_raw_response(response) if _should_parse_raw_response(response, kwargs) else response
-        _end_span_with_response(telemetry, to_wrap, kwargs, start_time, span, response, parsed)
+        _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed)
     return response
 
 

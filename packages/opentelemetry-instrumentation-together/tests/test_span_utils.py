@@ -300,7 +300,7 @@ def test_response_usage_includes_cache_and_reasoning_tokens(span):
         GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS: 67,
         SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS: 144,
         GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS: 66,
-        SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS: 23,
+        GenAIAttributes.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS: 23,
     }
 
 
@@ -328,3 +328,48 @@ class _V1FinishReason(str, Enum):
 )
 def test_map_finish_reason(raw, expected):
     assert map_finish_reason(raw) == expected
+
+
+class _V1ResponseFormatType(str, Enum):
+    """Mirrors together 1.x's `ResponseFormatType` str enum."""
+
+    JSON_SCHEMA = "json_schema"
+    REGEX = "regex"
+
+
+@pytest.mark.parametrize(
+    "response_format, expected",
+    [
+        ({"type": "json_object"}, "json"),
+        ({"type": "json_schema", "json_schema": {"name": "joke", "schema": {}}}, "json"),
+        ({"type": "text"}, "text"),
+        ({"type": _V1ResponseFormatType.JSON_SCHEMA, "schema": {}}, "json"),
+        ({"type": _V1ResponseFormatType.REGEX, "pattern": "[a-z]+"}, "text"),
+    ],
+)
+def test_output_type_follows_the_requested_response_format(span, response_format, expected):
+    set_model_input_attributes(span, {"model": "m", "response_format": response_format})
+
+    assert span.attributes[GenAIAttributes.GEN_AI_OUTPUT_TYPE] == expected
+
+
+@pytest.mark.parametrize("response_format", [None, {"type": "something_new"}])
+def test_output_type_is_not_recorded_without_a_known_response_format(span, response_format):
+    set_model_input_attributes(span, {"model": "m", "response_format": response_format})
+
+    assert GenAIAttributes.GEN_AI_OUTPUT_TYPE not in span.attributes
+
+
+def test_finish_reasons_keep_one_slot_per_choice(span):
+    set_model_response_attributes(
+        span,
+        {"choices": [{"finish_reason": "eos"}, {"finish_reason": None}, {"finish_reason": "length"}]},
+    )
+
+    assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ["stop", "", "length"]
+
+
+def test_finish_reasons_are_not_recorded_when_no_choice_has_one(span):
+    set_model_response_attributes(span, {"choices": [{"finish_reason": None}, {}]})
+
+    assert GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS not in span.attributes

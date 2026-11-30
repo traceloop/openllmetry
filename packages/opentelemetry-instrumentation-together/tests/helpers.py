@@ -10,11 +10,22 @@ from opentelemetry.semconv._incubating.attributes import (
 )
 from opentelemetry.semconv._incubating.metrics import gen_ai_metrics as GenAIMetrics
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.semconv_ai import GenAISystem, Meters, SpanAttributes
+from opentelemetry.trace.status import StatusCode
+
+from .conftest import TOGETHER_MAJOR
 
 PROVIDER = GenAISystem.TOGETHER_AI.value
 MODEL = "openai/gpt-oss-120b"
 PROMPT = "Tell me a joke about OpenTelemetry."
+
+# The default API host of the clients the tests create: together 1.x defaults to
+# api.together.xyz, 2.x/3.x to api.together.ai.
+SERVER = {
+    SERVER_ADDRESS: "api.together.xyz" if TOGETHER_MAJOR < 2 else "api.together.ai",
+    SERVER_PORT: 443,
+}
 
 # Legacy flat attributes this instrumentation no longer emits.
 LEGACY_PREFIXES = ("gen_ai.prompt.", "gen_ai.completion.", "llm.")
@@ -41,6 +52,8 @@ def assert_common_span_attributes(span, operation, response):
     assert attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == PROVIDER
     assert attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == operation
     assert attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == MODEL
+    assert attributes[SERVER_ADDRESS] == SERVER[SERVER_ADDRESS]
+    assert attributes[SERVER_PORT] == SERVER[SERVER_PORT]
     assert attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == response.model
     assert attributes[GenAIAttributes.GEN_AI_RESPONSE_ID] == response.id
     assert attributes[SpanAttributes.GEN_AI_IS_STREAMING] is False
@@ -50,6 +63,8 @@ def assert_common_span_attributes(span, operation, response):
     assert attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == response.usage.prompt_tokens
     assert attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == response.usage.completion_tokens
     assert attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == response.usage.total_tokens
+    # The trace API spec has instrumentation leave the status Unset on success.
+    assert span.status.status_code == StatusCode.UNSET
     assert not [key for key in attributes if key.startswith(LEGACY_PREFIXES)]
     assert GenAIAttributes.GEN_AI_SYSTEM not in attributes
 
@@ -102,6 +117,7 @@ def _data_points(reader, name):
 
 def assert_metrics(reader, operation, response):
     expected = {
+        **SERVER,
         GenAIAttributes.GEN_AI_PROVIDER_NAME: PROVIDER,
         GenAIAttributes.GEN_AI_OPERATION_NAME: operation,
         GenAIAttributes.GEN_AI_REQUEST_MODEL: MODEL,
@@ -137,6 +153,7 @@ def assert_error_duration_metric(reader, operation, error_type):
     duration_points = _data_points(reader, GenAIMetrics.GEN_AI_CLIENT_OPERATION_DURATION)
     assert len(duration_points) == 1
     assert dict(duration_points[0].attributes) == {
+        **SERVER,
         GenAIAttributes.GEN_AI_PROVIDER_NAME: PROVIDER,
         GenAIAttributes.GEN_AI_OPERATION_NAME: operation,
         GenAIAttributes.GEN_AI_REQUEST_MODEL: MODEL,
@@ -151,6 +168,7 @@ def assert_duration_metric_without_response(reader, operation):
     duration_points = _data_points(reader, GenAIMetrics.GEN_AI_CLIENT_OPERATION_DURATION)
     assert len(duration_points) == 1
     assert dict(duration_points[0].attributes) == {
+        **SERVER,
         GenAIAttributes.GEN_AI_PROVIDER_NAME: PROVIDER,
         GenAIAttributes.GEN_AI_OPERATION_NAME: operation,
         GenAIAttributes.GEN_AI_REQUEST_MODEL: MODEL,
