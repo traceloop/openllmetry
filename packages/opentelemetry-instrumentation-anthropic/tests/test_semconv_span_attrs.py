@@ -1714,6 +1714,227 @@ def test_async_streaming_skips_token_usage_without_api_data_and_enrich_disabled(
         "Token attributes should not be set when no API usage and enrich disabled"
     assert stream._instrumentation_completed is True
     span.end.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# message_delta usage is cumulative for every count, not only output tokens.
+# ---------------------------------------------------------------------------
+
+def _cumulative_stream_events():
+    """message_start counts, then a message_delta whose input and cache read differ.
+
+    cache_creation_input_tokens is omitted on the delta (the SDK model leaves it
+    None), so the message_start value must survive. output_tokens is the running
+    total, not an increment on top of the message_start count.
+    """
+    from anthropic.types.raw_message_delta_event import RawMessageDeltaEvent
+    from anthropic.types.raw_message_start_event import RawMessageStartEvent
+
+    start = RawMessageStartEvent.model_validate(
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_cumulative_usage",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-3-5-haiku-20241022",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {
+                    "input_tokens": 2679,
+                    "cache_creation_input_tokens": 1165,
+                    "cache_read_input_tokens": 10,
+                    "output_tokens": 1,
+                },
+            },
+        }
+    )
+    delta = RawMessageDeltaEvent.model_validate(
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {
+                "input_tokens": 10682,
+                "cache_read_input_tokens": 400,
+                "output_tokens": 510,
+            },
+        }
+    )
+    return start, delta
+
+
+class _ListStream:
+    def __init__(self, items):
+        self._it = iter(items)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._it)
+
+
+class _AsyncListStream:
+    def __init__(self, items):
+        self._it = iter(items)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._it)
+        except StopIteration:
+            raise StopAsyncIteration
+
+
+def _assert_cumulative_delta_usage(span, usage):
+    """Span attributes follow the delta for fields it carries, and keep the rest.
+
+    gen_ai.usage.input_tokens is Anthropic's billed input total: the (replaced)
+    input_tokens plus cache read and cache creation.
+    """
+    delta_input = 10682
+    delta_cache_read = 400
+    kept_cache_creation = 1165
+    delta_output = 510
+
+    assert usage["input_tokens"] == delta_input
+    assert usage["cache_read_input_tokens"] == delta_cache_read
+    assert usage["cache_creation_input_tokens"] == kept_cache_creation
+    assert usage["output_tokens"] == delta_output
+    # None on the delta must not wipe a value message_start already recorded.
+    assert usage.get("server_tool_use") == {"web_search_requests": 1}
+
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == (
+        delta_input + delta_cache_read + kept_cache_creation
+    )
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == delta_output
+    assert (
+        span.attributes[GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS]
+        == delta_cache_read
+    )
+    assert (
+        span.attributes[GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS]
+        == kept_cache_creation
+    )
+
+
+def test_streaming_message_delta_replaces_cumulative_input_and_cache_usage():
+    """Present message_delta usage fields replace message_start; omitted ones stay.
+
+    Sync and async streams share _process_response_item. A delta that only
+    carried output_tokens used to leave the smaller message_start input and
+    cache counts in place (under-reporting server-tool streams) and, before
+    the output-token fix, added that partial output count on top of the total.
+    """
+    from opentelemetry.instrumentation.anthropic.streaming import AnthropicStream
+
+    start, delta = _cumulative_stream_events()
+    span = make_span()
+    span.is_recording.return_value = True
+    span.end = MagicMock()
+
+    stream = AnthropicStream(
+        span=span,
+        response=_ListStream([start, delta]),
+        instance=MagicMock(),
+        start_time=0,
+        kwargs={},
+    )
+    # message_start records server_tool_use as None. A later delta that omits
+    # it must not clear a value already accumulated.
+    seen = []
+    for item in stream:
+        seen.append(item.type)
+        if item.type == "message_start":
+            stream._complete_response["usage"]["server_tool_use"] = {
+                "web_search_requests": 1
+            }
+
+    assert seen == ["message_start", "message_delta"]
+    assert stream._instrumentation_completed is True
+    _assert_cumulative_delta_usage(span, stream._complete_response["usage"])
+
+
+def test_async_streaming_message_delta_replaces_cumulative_input_and_cache_usage():
+    """Async counterpart of the cumulative message_delta usage merge."""
+    from opentelemetry.instrumentation.anthropic.streaming import AnthropicAsyncStream
+
+    start, delta = _cumulative_stream_events()
+    span = make_span()
+    span.is_recording.return_value = True
+    span.end = MagicMock()
+
+    stream = AnthropicAsyncStream(
+        span=span,
+        response=_AsyncListStream([start, delta]),
+        instance=MagicMock(),
+        start_time=0,
+        kwargs={},
+    )
+
+    async def _consume():
+        seen = []
+        async for item in stream:
+            seen.append(item.type)
+            if item.type == "message_start":
+                stream._complete_response["usage"]["server_tool_use"] = {
+                    "web_search_requests": 1
+                }
+        return seen
+
+    assert asyncio.run(_consume()) == ["message_start", "message_delta"]
+    assert stream._instrumentation_completed is True
+    _assert_cumulative_delta_usage(span, stream._complete_response["usage"])
+
+
+def test_message_delta_without_message_start_keeps_only_present_usage_fields():
+    """The no-prior-usage branch still drops omitted (None) cumulative fields."""
+    from opentelemetry.instrumentation.anthropic.streaming import (
+        AnthropicStream,
+        _process_response_item,
+    )
+
+    _, delta = _cumulative_stream_events()
+    # No "usage" key: this is the branch that used to assign dict(item.usage),
+    # Nones included, instead of merging present counts.
+    complete_response = {"events": []}
+    _process_response_item(delta, complete_response)
+
+    usage = complete_response["usage"]
+    assert usage["input_tokens"] == 10682
+    assert usage["cache_read_input_tokens"] == 400
+    assert usage["output_tokens"] == 510
+    assert "cache_creation_input_tokens" not in usage
+    assert "server_tool_use" not in usage
+    assert all(value is not None for value in usage.values())
+
+    span = make_span()
+    span.is_recording.return_value = True
+    span.end = MagicMock()
+    stream = AnthropicStream(
+        span=span,
+        response=_ListStream([]),
+        instance=MagicMock(),
+        start_time=0,
+        kwargs={},
+    )
+    stream._complete_response = {
+        "events": [],
+        "model": "claude-3-5-haiku-20241022",
+        "usage": usage,
+        "id": "msg_delta_only",
+    }
+    stream._handle_completion()
+
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 10682 + 400
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 510
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 400
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS] == 0
+
+
 # _map_finish_reason must return "" for falsy input, mapped value for known
 # reasons, and the original string as-is for unknown reasons.
 # ---------------------------------------------------------------------------
