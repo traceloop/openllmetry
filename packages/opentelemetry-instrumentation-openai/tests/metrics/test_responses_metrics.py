@@ -1,9 +1,11 @@
+import json
 import time
 import uuid
 
 import httpx
 import openai
 import pytest
+from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -45,6 +47,13 @@ _RAW_CALLS = [
     ("retrieve", ("resp_1",), {}),
     ("cancel", ("resp_1",), {}),
 ]
+
+
+@pytest.fixture
+def reported_exceptions(monkeypatch):
+    reported = []
+    monkeypatch.setattr(Config, "exception_logger", reported.append)
+    return reported
 
 
 @pytest.fixture
@@ -167,10 +176,43 @@ def _assert_raw_untraced(response, points, span_exporter):
     assert Meters.LLM_TOKEN_USAGE not in points
 
 
+def _assert_parse_failure_reported(reported):
+    assert len(reported) == 1
+    assert isinstance(reported[0], json.JSONDecodeError)
+
+
 @pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
 def test_responses_raw_unparseable_body_returns_untraced(
-    instrument_legacy, span_exporter, metric_points, method, args, kwargs
+    instrument_legacy, span_exporter, metric_points, reported_exceptions, method, args, kwargs
 ):
+    raw = _client(_unparseable).responses.with_raw_response
+    response = getattr(raw, method)(*args, **kwargs)
+
+    _assert_raw_untraced(response, metric_points(), span_exporter)
+    _assert_parse_failure_reported(reported_exceptions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
+async def test_async_responses_raw_unparseable_body_returns_untraced(
+    instrument_legacy, span_exporter, metric_points, reported_exceptions, method, args, kwargs
+):
+    raw = _async_client(_unparseable).responses.with_raw_response
+    response = await getattr(raw, method)(*args, **kwargs)
+
+    _assert_raw_untraced(response, metric_points(), span_exporter)
+    _assert_parse_failure_reported(reported_exceptions)
+
+
+def _raising_exception_logger(e):
+    raise RuntimeError("exception_logger failed")
+
+
+@pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
+def test_responses_raw_unparseable_body_survives_failing_exception_logger(
+    instrument_legacy, span_exporter, metric_points, monkeypatch, method, args, kwargs
+):
+    monkeypatch.setattr(Config, "exception_logger", _raising_exception_logger)
     raw = _client(_unparseable).responses.with_raw_response
     response = getattr(raw, method)(*args, **kwargs)
 
@@ -179,9 +221,10 @@ def test_responses_raw_unparseable_body_returns_untraced(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
-async def test_async_responses_raw_unparseable_body_returns_untraced(
-    instrument_legacy, span_exporter, metric_points, method, args, kwargs
+async def test_async_responses_raw_unparseable_body_survives_failing_exception_logger(
+    instrument_legacy, span_exporter, metric_points, monkeypatch, method, args, kwargs
 ):
+    monkeypatch.setattr(Config, "exception_logger", _raising_exception_logger)
     raw = _async_client(_unparseable).responses.with_raw_response
     response = await getattr(raw, method)(*args, **kwargs)
 
