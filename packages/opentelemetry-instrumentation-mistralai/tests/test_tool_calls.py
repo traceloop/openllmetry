@@ -105,3 +105,19 @@ def test_merge_streaming_tool_calls_keeps_object_arguments():
     )
 
     assert merged[0]["function"]["arguments"] == {"city": "Paris"}
+
+
+def test_parse_tool_calls_keeps_empty_object_arguments():
+    parsed = _parse_tool_calls([{"id": "call_3", "function": {"name": "lookup", "arguments": {}}}])
+
+    assert parsed[0]["function"]["arguments"] == {}
+
+
+def test_merge_streaming_tool_calls_keeps_empty_object_delta():
+    from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
+
+    merged = _merge_streaming_tool_calls(
+        None, [FakeDeltaToolCall(0, id="call_1", name="f", arguments={})]
+    )
+
+    assert merged[0]["function"]["arguments"] == {}

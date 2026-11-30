@@ -316,7 +316,9 @@ def _merge_streaming_tool_calls(current, delta_calls):
             if name:
                 entry["function"]["name"] = name
             arguments = getattr(function, "arguments", None)
-            if arguments:
+            # An empty object is a valid value the SDK can send; only a missing
+            # argument should leave the entry untouched.
+            if arguments is not None:
                 existing = entry["function"]["arguments"]
                 if isinstance(arguments, str) and isinstance(existing, str):
                     entry["function"]["arguments"] = existing + arguments
@@ -495,12 +497,14 @@ def _parse_tool_calls(tool_calls):
     for tool_call in tool_calls:
         data = tool_call.model_dump(mode="json") if hasattr(tool_call, "model_dump") else dict(tool_call)
         function = data.get("function") or {}
+        arguments = function.get("arguments")
         parsed.append(
             ToolCall(
                 id=data.get("id") or "",
                 function={
                     "name": function.get("name") or "",
-                    "arguments": function.get("arguments") or "",
+                    # An empty object is a valid value, so only None falls back.
+                    "arguments": "" if arguments is None else arguments,
                 },
                 type=data.get("type") or "function",
             )
