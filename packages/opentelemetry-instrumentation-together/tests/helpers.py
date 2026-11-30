@@ -47,7 +47,7 @@ def get_single_span(span_exporter, operation):
     return spans[0]
 
 
-def assert_common_span_attributes(span, operation, response):
+def assert_common_span_attributes(span, operation, response, streaming=False):
     attributes = span.attributes
     assert attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == PROVIDER
     assert attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == operation
@@ -56,7 +56,7 @@ def assert_common_span_attributes(span, operation, response):
     assert attributes[SERVER_PORT] == SERVER[SERVER_PORT]
     assert attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == response.model
     assert attributes[GenAIAttributes.GEN_AI_RESPONSE_ID] == response.id
-    assert attributes[SpanAttributes.GEN_AI_IS_STREAMING] is False
+    assert attributes[SpanAttributes.GEN_AI_IS_STREAMING] is streaming
     assert attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == tuple(
         otel_finish_reason(choice) for choice in response.choices
     )
