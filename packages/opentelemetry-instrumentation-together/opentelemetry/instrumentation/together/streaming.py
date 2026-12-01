@@ -170,16 +170,31 @@ class StreamTelemetry:
             self._end_with_error(error)
 
 
-class TogetherStream(ObjectProxy):
-    """Wraps a sync stream: a together 2.x/3.x `Stream` or a together 1.x generator.
+class _StreamProxy(ObjectProxy):
+    """Base of the stream proxies. Attributes not defined here (e.g. `.response`
+    on 2.x/3.x) are read from the wrapped stream. Names prefixed with `_self_` are
+    wrapt's convention for state kept on the proxy rather than on the wrapped
+    object."""
 
-    Attributes not defined here (e.g. `.response` on 2.x/3.x) are read from the
-    wrapped stream. Names prefixed with `_self_` are wrapt's convention for state
-    kept on the proxy rather than on the wrapped object."""
+    # wrapt's ObjectProxy defines `__enter__` / `__exit__`, which would make every
+    # proxy look like a context manager. None (as in `__hash__ = None`) says it is
+    # not one: `with` raises TypeError and the context manager ABCs don't match, as
+    # for a together 1.x generator. The `*ContextManager` subclasses, used for the
+    # 2.x/3.x streams that are context managers, define them.
+    __enter__ = __exit__ = __aenter__ = __aexit__ = None
 
     def __init__(self, stream, telemetry):
         super().__init__(stream)
         self._self_telemetry = telemetry
+
+    def __del__(self):
+        telemetry = getattr(self, "_self_telemetry", None)
+        if telemetry is not None:
+            telemetry.end()
+
+
+class TogetherStream(_StreamProxy):
+    """Wraps a sync stream: a together 2.x/3.x `Stream` or a together 1.x generator."""
 
     def __iter__(self):
         return self
@@ -196,9 +211,16 @@ class TogetherStream(ObjectProxy):
         self._self_telemetry.accumulator.add(chunk)
         return chunk
 
+    @property
+    def close(self):
+        return _ending_span(self.__wrapped__.close, self._self_telemetry)
+
+
+class TogetherStreamContextManager(TogetherStream):
+    """Wraps a together 2.x/3.x `Stream`, which is also a context manager."""
+
     def __enter__(self):
-        # Raises as the wrapped stream would if it isn't a context manager (1.x),
-        # but returns the proxy so iteration stays instrumented.
+        # Returns the proxy, so iteration stays instrumented.
         self.__wrapped__.__enter__()
         return self
 
@@ -208,23 +230,10 @@ class TogetherStream(ObjectProxy):
         finally:
             self._self_telemetry.end()
 
-    @property
-    def close(self):
-        return _ending_span(self.__wrapped__.close, self._self_telemetry)
 
-    def __del__(self):
-        telemetry = getattr(self, "_self_telemetry", None)
-        if telemetry is not None:
-            telemetry.end()
-
-
-class AsyncTogetherStream(ObjectProxy):
+class AsyncTogetherStream(_StreamProxy):
     """Wraps an async stream: a together 2.x/3.x `AsyncStream` or a together 1.x
-    async generator. See `TogetherStream`."""
-
-    def __init__(self, stream, telemetry):
-        super().__init__(stream)
-        self._self_telemetry = telemetry
+    async generator."""
 
     def __aiter__(self):
         return self
@@ -242,16 +251,6 @@ class AsyncTogetherStream(ObjectProxy):
         self._self_telemetry.accumulator.add(chunk)
         return chunk
 
-    async def __aenter__(self):
-        await self.__wrapped__.__aenter__()
-        return self
-
-    async def __aexit__(self, exc_type, exc_value, traceback):
-        try:
-            return await self.__wrapped__.__aexit__(exc_type, exc_value, traceback)
-        finally:
-            self._self_telemetry.end()
-
     @property
     def close(self):
         """`AsyncStream.close()` (together 2.x/3.x)."""
@@ -262,10 +261,31 @@ class AsyncTogetherStream(ObjectProxy):
         """`aclose()` of together 1.x's async generator."""
         return _async_ending_span(self.__wrapped__.aclose, self._self_telemetry)
 
-    def __del__(self):
-        telemetry = getattr(self, "_self_telemetry", None)
-        if telemetry is not None:
-            telemetry.end()
+
+class AsyncTogetherStreamContextManager(AsyncTogetherStream):
+    """Wraps a together 2.x/3.x `AsyncStream`, which is also an async context manager."""
+
+    async def __aenter__(self):
+        await self.__wrapped__.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc_value, traceback):
+        try:
+            return await self.__wrapped__.__aexit__(exc_type, exc_value, traceback)
+        finally:
+            self._self_telemetry.end()
+
+
+def wrap_stream(stream, telemetry, is_async):
+    """`stream` in a proxy that is a context manager only when `stream` is one
+    (`with` looks the methods up on the type)."""
+    if is_async:
+        is_context_manager = hasattr(type(stream), "__aenter__")
+        cls = AsyncTogetherStreamContextManager if is_context_manager else AsyncTogetherStream
+    else:
+        is_context_manager = hasattr(type(stream), "__enter__")
+        cls = TogetherStreamContextManager if is_context_manager else TogetherStream
+    return cls(stream, telemetry)
 
 
 # The proxies' close methods are properties that look the method up on the

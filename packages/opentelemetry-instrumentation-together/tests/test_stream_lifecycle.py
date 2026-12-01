@@ -4,6 +4,7 @@ the chunks and errors it would without instrumentation."""
 
 import asyncio
 import gc
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from types import SimpleNamespace
 
 import pytest
@@ -263,7 +264,7 @@ def test_async_aclose_of_a_1x_async_generator_ends_the_span(exporter_and_telemet
 
 class FakeAsyncStream:
     """Mimics together 2.x/3.x `AsyncStream`: an async iterator with an async
-    `close()` and no `aclose()`."""
+    `close()`, no `aclose()`, and async context manager methods."""
 
     def __init__(self, chunks):
         self.closed = False
@@ -277,6 +278,12 @@ class FakeAsyncStream:
             return next(self._chunks)
         except StopIteration:
             raise StopAsyncIteration from None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        await self.close()
 
     async def close(self):
         self.closed = True
@@ -297,9 +304,11 @@ def generator(chunks):
     ],
     ids=["2x-stream", "1x-generator", "2x-async-stream", "1x-async-generator"],
 )
-def test_proxy_has_the_close_methods_the_sdk_stream_has(exporter_and_telemetry, make_stream, is_async):
-    # Code that checks `hasattr(stream, "aclose")` before calling it must see the
-    # same answer with and without instrumentation.
+def test_proxy_has_the_close_and_context_manager_methods_the_sdk_stream_has(
+    exporter_and_telemetry, make_stream, is_async
+):
+    # Code that checks `hasattr(stream, "aclose")`, or whether the stream is a
+    # context manager, must see the same answer with and without instrumentation.
     _, telemetry = exporter_and_telemetry
     raw = make_stream()
     stream = asyncio.run(acall(telemetry, make_stream())) if is_async else call(telemetry, make_stream())
@@ -307,6 +316,41 @@ def test_proxy_has_the_close_methods_the_sdk_stream_has(exporter_and_telemetry, 
     assert stream is not raw
     for name in ("close", "aclose"):
         assert hasattr(stream, name) == hasattr(raw, name), name
+    # `with` / `async with` and the context manager ABCs look these up on the type;
+    # None means "not defined", as in `__hash__ = None`.
+    for name in ("__enter__", "__exit__", "__aenter__", "__aexit__"):
+        assert (getattr(type(stream), name, None) is None) == (getattr(type(raw), name, None) is None), name
+    assert isinstance(stream, AbstractContextManager) == isinstance(raw, AbstractContextManager)
+    assert isinstance(stream, AbstractAsyncContextManager) == isinstance(raw, AbstractAsyncContextManager)
+
+
+def test_with_on_a_1x_generator_raises_as_without_instrumentation(exporter_and_telemetry):
+    _, telemetry = exporter_and_telemetry
+
+    with pytest.raises(TypeError):
+        with call(telemetry, generator(CHUNKS)):
+            pass
+
+    async def async_with():
+        async with await acall(telemetry, agenerator(CHUNKS)):
+            pass
+
+    with pytest.raises(TypeError):
+        asyncio.run(async_with())
+
+
+def test_async_context_manager_returns_the_proxy_and_ends_the_span(exporter_and_telemetry):
+    exporter, telemetry = exporter_and_telemetry
+    fake = FakeAsyncStream(CHUNKS)
+
+    async def read_one():
+        async with await acall(telemetry, fake) as stream:
+            await stream.__anext__()
+            assert not exporter.get_finished_spans()
+
+    asyncio.run(read_one())
+    assert fake.closed
+    single_span(exporter)
 
 
 def test_async_close_of_a_2x_async_stream_ends_the_span(exporter_and_telemetry):

@@ -24,9 +24,8 @@ from opentelemetry.instrumentation.together.span_utils import (
     set_tool_definitions_attributes,
 )
 from opentelemetry.instrumentation.together.streaming import (
-    AsyncTogetherStream,
     StreamTelemetry,
-    TogetherStream,
+    wrap_stream,
 )
 from opentelemetry.instrumentation.together.utils import (
     TOGETHER_PROVIDER,
@@ -375,8 +374,8 @@ def _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response,
         with _use_span(span):
             _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error)
 
-    stream_cls = AsyncTogetherStream if is_async else TogetherStream
-    return stream_cls(response, StreamTelemetry(to_wrap.get("request_type"), end_with_response, end_with_error))
+    stream_telemetry = StreamTelemetry(to_wrap.get("request_type"), end_with_response, end_with_error)
+    return wrap_stream(response, stream_telemetry, is_async)
 
 
 @_with_telemetry_wrapper
