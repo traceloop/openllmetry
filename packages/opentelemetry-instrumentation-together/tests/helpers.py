@@ -41,17 +41,17 @@ def otel_finish_reason(choice):
     return {"eos": "stop", "tool_calls": "tool_call"}.get(reason, reason)
 
 
-def get_single_span(span_exporter, operation):
+def get_single_span(span_exporter, operation, model=MODEL):
     spans = span_exporter.get_finished_spans()
-    assert [span.name for span in spans] == [f"{operation} {MODEL}"]
+    assert [span.name for span in spans] == [f"{operation} {model}"]
     return spans[0]
 
 
-def assert_common_span_attributes(span, operation, response, streaming=False):
+def assert_common_span_attributes(span, operation, response, streaming=False, model=MODEL):
     attributes = span.attributes
     assert attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == PROVIDER
     assert attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == operation
-    assert attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == MODEL
+    assert attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == model
     assert attributes[SERVER_ADDRESS] == SERVER[SERVER_ADDRESS]
     assert attributes[SERVER_PORT] == SERVER[SERVER_PORT]
     assert attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == response.model
@@ -115,12 +115,12 @@ def _data_points(reader, name):
     ]
 
 
-def assert_metrics(reader, operation, response):
+def assert_metrics(reader, operation, response, model=MODEL):
     expected = {
         **SERVER,
         GenAIAttributes.GEN_AI_PROVIDER_NAME: PROVIDER,
         GenAIAttributes.GEN_AI_OPERATION_NAME: operation,
-        GenAIAttributes.GEN_AI_REQUEST_MODEL: MODEL,
+        GenAIAttributes.GEN_AI_REQUEST_MODEL: model,
         GenAIAttributes.GEN_AI_RESPONSE_MODEL: response.model,
     }
 

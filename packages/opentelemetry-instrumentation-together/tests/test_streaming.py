@@ -35,6 +35,12 @@ requires_stream_object = pytest.mark.skipif(
     TOGETHER_MAJOR < 2, reason="together 1.x streams are plain generators"
 )
 
+# gpt-oss tool calls fail intermittently on Together, and always with
+# tool_choice="required" ("Failed to process token 200012: Unexpected token
+# 200012 while expecting start token 200006"), streaming or not: a Harmony
+# format parsing error on Together's side. GLM calls the tool reliably.
+TOOL_MODEL = "zai-org/GLM-5.3-Flash"
+
 WEATHER_TOOL = {
     "type": "function",
     "function": {
@@ -187,11 +193,10 @@ def test_together_chat_stream_without_usage(instrument_legacy, caller, span_expo
 @pytest.mark.vcr
 def test_together_chat_stream_tool_calls(instrument_legacy, caller, span_exporter, reader):
     chunks = caller.chat_stream(
-        model=MODEL,
+        model=TOOL_MODEL,
         messages=[{"role": "user", "content": "What's the weather in Paris? Use the tool."}],
-        # Not tool_choice="required": Together fails that with include_usage on
-        # gpt-oss ("Parse error: Failed to process token").
         tools=[WEATHER_TOOL],
+        tool_choice="required",
         **include_usage(),
     )
     response = streamed(chunks)
@@ -208,15 +213,17 @@ def test_together_chat_stream_tool_calls(instrument_legacy, caller, span_exporte
     arguments = "".join(_field(delta, "function").get("arguments") or "" for delta in deltas)
     tool_call_id = next(_field_value(delta, "id") for delta in deltas if _field_value(delta, "id"))
 
-    together_span = get_single_span(span_exporter, CHAT)
-    assert_common_span_attributes(together_span, CHAT, response, streaming=True)
+    together_span = get_single_span(span_exporter, CHAT, model=TOOL_MODEL)
+    assert_common_span_attributes(together_span, CHAT, response, streaming=True, model=TOOL_MODEL)
     assert otel_finish_reason(response.choices[0]) == "tool_call"
     [message] = output_messages(together_span)
     assert message["finish_reason"] == "tool_call"
+    # GLM streams its reasoning before the tool call.
+    assert message["parts"][0] == {"type": "reasoning", "content": response.choices[0].reasoning}
     assert [part for part in message["parts"] if part["type"] == "tool_call"] == [
         {"type": "tool_call", "id": tool_call_id, "name": name, "arguments": json.loads(arguments)}
     ]
-    assert_metrics(reader, CHAT, response)
+    assert_metrics(reader, CHAT, response, model=TOOL_MODEL)
 
 
 def _field_value(obj, key):
