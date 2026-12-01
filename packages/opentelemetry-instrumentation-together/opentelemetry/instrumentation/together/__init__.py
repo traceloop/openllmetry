@@ -316,14 +316,18 @@ def _use_span(span):
 
 
 @dont_throw
-def _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error):
+def _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error, response=None):
     """Telemetry only: the caller re-raises `error` itself, so a failure here (e.g. a
-    span processor raising in `on_end`) never replaces the provider's exception."""
+    span processor raising in `on_end`) never replaces the provider's exception.
+    `response` is what a stream's chunks carried before it failed (a dict), if any:
+    its response attributes (id, model, ...) are kept on the span."""
     try:
-        _record_duration(telemetry, to_wrap, kwargs, server, start_time, error=error)
+        _record_duration(telemetry, to_wrap, kwargs, server, start_time, response=response, error=error)
         span.set_attribute(ERROR_TYPE, error_type(error))
         span.record_exception(error)
         span.set_status(Status(StatusCode.ERROR, str(error)))
+        if response is not None:
+            set_model_response_attributes(span, response)
     finally:
         span.end()
 
@@ -370,9 +374,9 @@ def _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response,
         with _use_span(span):
             _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, collected, collected)
 
-    def end_with_error(error):
+    def end_with_error(error, collected):
         with _use_span(span):
-            _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error)
+            _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error, collected)
 
     stream_telemetry = StreamTelemetry(to_wrap.get("request_type"), end_with_response, end_with_error)
     return wrap_stream(response, stream_telemetry, is_async)

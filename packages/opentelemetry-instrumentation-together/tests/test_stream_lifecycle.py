@@ -193,8 +193,12 @@ def test_error_mid_stream_is_recorded_and_reraised(exporter_and_telemetry, reade
     assert span.status.status_code == StatusCode.ERROR
     assert span.attributes[ERROR_TYPE].endswith("StreamError")
     assert [event.name for event in span.events] == ["exception"]
+    # What the chunks read before the error carried is kept.
+    assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_ID] == "resp-1"
+    assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "m-served"
     [duration] = _data_points(reader, GenAIMetrics.GEN_AI_CLIENT_OPERATION_DURATION)
     assert duration.attributes[ERROR_TYPE] == span.attributes[ERROR_TYPE]
+    assert duration.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "m-served"
     assert not _data_points(reader, GenAIMetrics.GEN_AI_CLIENT_TOKEN_USAGE)
 
 
@@ -212,6 +216,8 @@ def test_async_error_mid_stream_is_recorded_and_reraised(exporter_and_telemetry)
     span = single_span(exporter)
     assert span.status.status_code == StatusCode.ERROR
     assert span.attributes[ERROR_TYPE].endswith("StreamError")
+    assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_ID] == "resp-1"
+    assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "m-served"
 
 
 def test_async_cancellation_mid_stream_ends_the_span(exporter_and_telemetry):
@@ -493,6 +499,27 @@ def test_unreadable_chunk_does_not_break_the_stream(exporter_and_telemetry):
 
     assert list(call(telemetry, FakeStream(chunks))) == chunks
     single_span(exporter)
+
+
+def test_span_ends_when_the_collected_response_cannot_be_built(exporter_and_telemetry):
+    # Content that is not a string makes joining the fragments fail.
+    exporter, telemetry = exporter_and_telemetry
+    chunks = [chat_chunk(content=1), *CHUNKS[1:]]
+
+    assert list(call(telemetry, FakeStream(chunks))) == chunks
+    span = single_span(exporter)
+    assert span.status.status_code == StatusCode.UNSET
+
+
+def test_span_ends_with_the_error_when_the_collected_response_cannot_be_built(exporter_and_telemetry):
+    exporter, telemetry = exporter_and_telemetry
+    stream = call(telemetry, FakeStream([chat_chunk(content=1)], error=StreamError("connection dropped")))
+
+    with pytest.raises(StreamError):
+        list(stream)
+    span = single_span(exporter)
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE].endswith("StreamError")
 
 
 def test_failing_span_processor_does_not_break_reading(span_exporter):

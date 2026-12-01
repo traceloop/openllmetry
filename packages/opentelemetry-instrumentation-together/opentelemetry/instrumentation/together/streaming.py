@@ -128,7 +128,10 @@ class StreamAccumulator:
         result["message"] = message
         return result
 
+    @dont_throw
     def response(self):
+        """What the chunks so far carried, or None when it can't be built (the span
+        then still ends, without it)."""
         response = {
             "id": self._id,
             "model": self._model,
@@ -142,8 +145,8 @@ class StreamAccumulator:
 
 class StreamTelemetry:
     """A stream's telemetry, shared by the sync and async proxies: collects its
-    chunks and ends its span once, through `end_with_response` (with what was
-    collected) or `end_with_error`, whichever runs first."""
+    chunks and ends its span once, through `end_with_response` or `end_with_error`
+    (both given what was collected), whichever runs first."""
 
     def __init__(self, llm_request_type, end_with_response, end_with_error):
         self.accumulator = StreamAccumulator(llm_request_type)
@@ -167,7 +170,7 @@ class StreamTelemetry:
     @dont_throw
     def end_with_error(self, error):
         if self._claim_end():
-            self._end_with_error(error)
+            self._end_with_error(error, self.accumulator.response())
 
 
 class _StreamProxy(ObjectProxy):
