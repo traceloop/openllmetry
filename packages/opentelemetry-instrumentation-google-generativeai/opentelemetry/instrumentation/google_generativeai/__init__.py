@@ -103,7 +103,9 @@ def _build_from_streaming_response(
         emit_choice_events(response, event_logger)
     else:
         if last_chunk is not None and getattr(last_chunk, "candidates", None):
-            set_response_attributes(span, last_chunk, llm_model)
+            set_response_attributes(
+                span, last_chunk, llm_model, stream_text=complete_response
+            )
         else:
             set_response_attributes(
                 span, complete_response, llm_model, stream_last_chunk=last_chunk
@@ -144,7 +146,9 @@ async def _abuild_from_streaming_response(
         emit_choice_events(response, event_logger)
     else:
         if last_chunk is not None and getattr(last_chunk, "candidates", None):
-            set_response_attributes(span, last_chunk, llm_model)
+            set_response_attributes(
+                span, last_chunk, llm_model, stream_text=complete_response
+            )
         else:
             set_response_attributes(
                 span, complete_response, llm_model, stream_last_chunk=last_chunk
