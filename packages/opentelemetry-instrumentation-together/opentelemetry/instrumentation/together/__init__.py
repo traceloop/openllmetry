@@ -25,8 +25,8 @@ from opentelemetry.instrumentation.together.span_utils import (
 )
 from opentelemetry.instrumentation.together.streaming import (
     AsyncTogetherStream,
+    StreamTelemetry,
     TogetherStream,
-    stream_telemetry,
 )
 from opentelemetry.instrumentation.together.utils import (
     TOGETHER_PROVIDER,
@@ -358,30 +358,25 @@ def _is_stream(response, kwargs, is_async):
     return hasattr(response, "__anext__" if is_async else "__next__")
 
 
-def _stream_telemetry(telemetry, to_wrap, kwargs, server, start_time, span):
-    """Ends the span when the stream is done, with the response collected from
-    its chunks or with the error that stopped it. Both run with the span as the
-    current span, so events carry its trace context."""
+@dont_throw
+def _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response, is_async):
+    """`response` wrapped so the span ends when the stream is done, with the
+    response collected from its chunks or with the error that stopped it; or None
+    to end the span now (not a stream, or the wrapping failed). The span is made
+    current while it ends, so events carry its trace context."""
+    if not _is_stream(response, kwargs, is_async):
+        return None
 
-    def end_with_response(response):
+    def end_with_response(collected):
         with _use_span(span):
-            _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, response)
+            _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, collected, collected)
 
     def end_with_error(error):
         with _use_span(span):
             _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error)
 
-    return stream_telemetry(to_wrap.get("request_type"), end_with_response, end_with_error)
-
-
-@dont_throw
-def _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response, is_async):
-    """`response` wrapped so the span ends when the stream is done, or None to
-    end the span now (not a stream, or the wrapping failed)."""
-    if not _is_stream(response, kwargs, is_async):
-        return None
     stream_cls = AsyncTogetherStream if is_async else TogetherStream
-    return stream_cls(response, _stream_telemetry(telemetry, to_wrap, kwargs, server, start_time, span))
+    return stream_cls(response, StreamTelemetry(to_wrap.get("request_type"), end_with_response, end_with_error))
 
 
 @_with_telemetry_wrapper

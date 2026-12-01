@@ -261,6 +261,68 @@ def test_async_aclose_of_a_1x_async_generator_ends_the_span(exporter_and_telemet
     single_span(exporter)
 
 
+class FakeAsyncStream:
+    """Mimics together 2.x/3.x `AsyncStream`: an async iterator with an async
+    `close()` and no `aclose()`."""
+
+    def __init__(self, chunks):
+        self.closed = False
+        self._chunks = iter(chunks)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._chunks)
+        except StopIteration:
+            raise StopAsyncIteration from None
+
+    async def close(self):
+        self.closed = True
+
+
+def generator(chunks):
+    """Mimics together 1.x's sync stream: a plain generator."""
+    yield from chunks
+
+
+@pytest.mark.parametrize(
+    "make_stream, is_async",
+    [
+        (lambda: FakeStream(CHUNKS), False),
+        (lambda: generator(CHUNKS), False),
+        (lambda: FakeAsyncStream(CHUNKS), True),
+        (lambda: agenerator(CHUNKS), True),
+    ],
+    ids=["2x-stream", "1x-generator", "2x-async-stream", "1x-async-generator"],
+)
+def test_proxy_has_the_close_methods_the_sdk_stream_has(exporter_and_telemetry, make_stream, is_async):
+    # Code that checks `hasattr(stream, "aclose")` before calling it must see the
+    # same answer with and without instrumentation.
+    _, telemetry = exporter_and_telemetry
+    raw = make_stream()
+    stream = asyncio.run(acall(telemetry, make_stream())) if is_async else call(telemetry, make_stream())
+
+    assert stream is not raw
+    for name in ("close", "aclose"):
+        assert hasattr(stream, name) == hasattr(raw, name), name
+
+
+def test_async_close_of_a_2x_async_stream_ends_the_span(exporter_and_telemetry):
+    exporter, telemetry = exporter_and_telemetry
+    fake = FakeAsyncStream(CHUNKS)
+
+    async def read_one():
+        stream = await acall(telemetry, fake)
+        await stream.__anext__()
+        await stream.close()
+
+    asyncio.run(read_one())
+    assert fake.closed
+    single_span(exporter)
+
+
 def test_context_manager_returns_the_proxy_and_ends_the_span(exporter_and_telemetry):
     exporter, telemetry = exporter_and_telemetry
     fake = FakeStream(CHUNKS)

@@ -140,12 +140,13 @@ class StreamAccumulator:
         return response
 
 
-class _StreamTelemetry:
-    """The span's end, shared by the sync and async proxies. `end_with_response` and
-    `end_with_error` end the span; whichever runs first wins."""
+class StreamTelemetry:
+    """A stream's telemetry, shared by the sync and async proxies: collects its
+    chunks and ends its span once, through `end_with_response` (with what was
+    collected) or `end_with_error`, whichever runs first."""
 
-    def __init__(self, accumulator, end_with_response, end_with_error):
-        self.accumulator = accumulator
+    def __init__(self, llm_request_type, end_with_response, end_with_error):
+        self.accumulator = StreamAccumulator(llm_request_type)
         self._end_with_response = end_with_response
         self._end_with_error = end_with_error
         self._ended = False
@@ -207,12 +208,9 @@ class TogetherStream(ObjectProxy):
         finally:
             self._self_telemetry.end()
 
+    @property
     def close(self):
-        close = self.__wrapped__.close
-        try:
-            return close()
-        finally:
-            self._self_telemetry.end()
+        return _ending_span(self.__wrapped__.close, self._self_telemetry)
 
     def __del__(self):
         telemetry = getattr(self, "_self_telemetry", None)
@@ -254,21 +252,15 @@ class AsyncTogetherStream(ObjectProxy):
         finally:
             self._self_telemetry.end()
 
-    async def close(self):
+    @property
+    def close(self):
         """`AsyncStream.close()` (together 2.x/3.x)."""
-        close = self.__wrapped__.close
-        try:
-            return await close()
-        finally:
-            self._self_telemetry.end()
+        return _async_ending_span(self.__wrapped__.close, self._self_telemetry)
 
-    async def aclose(self):
+    @property
+    def aclose(self):
         """`aclose()` of together 1.x's async generator."""
-        aclose = self.__wrapped__.aclose
-        try:
-            return await aclose()
-        finally:
-            self._self_telemetry.end()
+        return _async_ending_span(self.__wrapped__.aclose, self._self_telemetry)
 
     def __del__(self):
         telemetry = getattr(self, "_self_telemetry", None)
@@ -276,5 +268,27 @@ class AsyncTogetherStream(ObjectProxy):
             telemetry.end()
 
 
-def stream_telemetry(llm_request_type, end_with_response, end_with_error):
-    return _StreamTelemetry(StreamAccumulator(llm_request_type), end_with_response, end_with_error)
+# The proxies' close methods are properties that look the method up on the
+# wrapped stream first: a stream without it (e.g. `aclose` on a 2.x/3.x
+# `AsyncStream`) raises AttributeError as the SDK object does, so `hasattr` gives
+# the same answer with and without instrumentation.
+
+
+def _ending_span(close, telemetry):
+    def _close():
+        try:
+            return close()
+        finally:
+            telemetry.end()
+
+    return _close
+
+
+def _async_ending_span(close, telemetry):
+    async def _close():
+        try:
+            return await close()
+        finally:
+            telemetry.end()
+
+    return _close
