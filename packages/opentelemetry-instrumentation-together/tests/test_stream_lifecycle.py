@@ -457,6 +457,46 @@ def test_text_completion_finish_reason_on_the_chunk(exporter_and_telemetry):
     ]
 
 
+def chat_chunk_with_text(text, **kwargs):
+    chunk = chat_chunk(**kwargs)
+    chunk.choices[0].text = text
+    return chunk
+
+
+# Chat chunks are read from `delta` only: a choice-level `text` (SDK models keep
+# fields they don't define) must not end up in the output content.
+CHAT_CHUNKS_WITH_TEXT = [
+    chat_chunk_with_text("think", role="assistant", reasoning_content="think"),
+    chat_chunk_with_text("other", content="Hi"),
+    chat_chunk(finish_reason="stop"),
+]
+CHAT_OUTPUT_WITH_TEXT = [
+    {
+        "role": "assistant",
+        "parts": [{"type": "reasoning", "content": "think"}, {"type": "text", "content": "Hi"}],
+        "finish_reason": "stop",
+    }
+]
+
+
+def test_chat_content_comes_from_the_delta_only(exporter_and_telemetry):
+    exporter, telemetry = exporter_and_telemetry
+    list(call(telemetry, FakeStream(CHAT_CHUNKS_WITH_TEXT)))
+
+    assert output_messages(single_span(exporter)) == CHAT_OUTPUT_WITH_TEXT
+
+
+def test_async_chat_content_comes_from_the_delta_only(exporter_and_telemetry):
+    exporter, telemetry = exporter_and_telemetry
+
+    async def read():
+        return [chunk async for chunk in await acall(telemetry, agenerator(CHAT_CHUNKS_WITH_TEXT))]
+
+    asyncio.run(read())
+
+    assert output_messages(single_span(exporter)) == CHAT_OUTPUT_WITH_TEXT
+
+
 def test_content_tracing_off_records_no_output(exporter_and_telemetry, monkeypatch):
     exporter, telemetry = exporter_and_telemetry
     monkeypatch.setenv(TRACELOOP_TRACE_CONTENT, "false")

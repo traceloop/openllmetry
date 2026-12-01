@@ -93,19 +93,22 @@ class StreamAccumulator:
         if finish_reason:
             choice.finish_reason = finish_reason
 
-        # Completion chunks carry the text in `text` (2.x/3.x) or `delta.content`
-        # (1.x); chat chunks in `delta.content`.
-        text = _get(delta_choice, "text")
-        if text:
-            choice.content.append(text)
-
         delta = _get(delta_choice, "delta")
+        if self._llm_request_type == LLMRequestTypeValues.COMPLETION:
+            # Completion chunks carry the text in `text` (2.x/3.x) or
+            # `delta.content` (1.x).
+            text = _get(delta_choice, "text") or _get(delta, "content")
+            if text:
+                choice.content.append(text)
+            return
+
+        # Chat chunks carry everything in `delta`.
         if delta is None:
             return
         if _get(delta, "role"):
             choice.role = enum_value(_get(delta, "role"))
         content = _get(delta, "content")
-        if content and not text:
+        if content:
             choice.content.append(content)
         reasoning = _get(delta, "reasoning_content") or _get(delta, "reasoning")
         if reasoning:
