@@ -25,6 +25,7 @@ from opentelemetry.instrumentation.anthropic.streaming import (
     WrappedMessageStreamManager,
 )
 from opentelemetry.instrumentation.anthropic.utils import (
+    GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
     acount_prompt_tokens_from_request,
     count_prompt_tokens_from_request,
     dont_throw,
@@ -301,6 +302,11 @@ async def _aset_token_usage(
     )
     set_span_attribute(
         span,
+        GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
+        cache_creation_tokens,
+    )
+    set_span_attribute(
+        span,
         GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
         cache_creation_tokens,
     )
@@ -414,6 +420,11 @@ def _set_token_usage(
 
     set_span_attribute(
         span, GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, cache_read_tokens
+    )
+    set_span_attribute(
+        span,
+        GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
+        cache_creation_tokens,
     )
     set_span_attribute(
         span,

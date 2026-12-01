@@ -19,6 +19,15 @@ _PYDANTIC_VERSION = version("pydantic")
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
+# OTel GenAI semantic conventions v0.1.0 renamed
+# gen_ai.usage.cache_creation.input_tokens to gen_ai.usage.cache_write.input_tokens.
+# Fall back to the spec string until opentelemetry-semantic-conventions publishes it.
+GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS = getattr(
+    GenAIAttributes,
+    "GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS",
+    "gen_ai.usage.cache_write.input_tokens",
+)
+
 
 def set_span_attribute(span, name, value):
     if value is not None:

@@ -20,6 +20,10 @@ def _verify_caching_attributes(
     cached_tokens: int,
 ):
     assert (
+        cache_creation_span.attributes["gen_ai.usage.cache_write.input_tokens"]
+        == cache_read_span.attributes["gen_ai.usage.cache_read.input_tokens"]
+    )
+    assert (
         cache_creation_span.attributes["gen_ai.usage.cache_creation.input_tokens"]
         == cache_read_span.attributes["gen_ai.usage.cache_read.input_tokens"]
     )
@@ -27,10 +31,17 @@ def _verify_caching_attributes(
     # first check that cache_creation_span only wrote to cache, but not read from it,
     assert cache_creation_span.attributes["gen_ai.usage.cache_read.input_tokens"] == 0
     assert (
+        cache_creation_span.attributes["gen_ai.usage.cache_write.input_tokens"] != 0
+    )
+    assert (
         cache_creation_span.attributes["gen_ai.usage.cache_creation.input_tokens"] != 0
     )
 
     # then check for exact figures for the fixture/cassette
+    assert (
+        cache_creation_span.attributes["gen_ai.usage.cache_write.input_tokens"]
+        == cached_tokens
+    )
     assert (
         cache_creation_span.attributes["gen_ai.usage.cache_creation.input_tokens"]
         == cached_tokens
@@ -40,6 +51,7 @@ def _verify_caching_attributes(
 
     # first check that cache_read_span only read from cache, but not wrote to it,
     assert cache_read_span.attributes["gen_ai.usage.cache_read.input_tokens"] != 0
+    assert cache_read_span.attributes["gen_ai.usage.cache_write.input_tokens"] == 0
     assert cache_read_span.attributes["gen_ai.usage.cache_creation.input_tokens"] == 0
 
     # then check for exact figures for the fixture/cassette
