@@ -130,6 +130,31 @@ def single_span(exporter):
     return spans[0]
 
 
+# Runs a test against both the sync and the async proxy (2.x/3.x streams).
+sync_and_async = pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+
+
+def fake_stream(chunks, is_async):
+    return FakeAsyncStream(chunks) if is_async else FakeStream(chunks)
+
+
+def create(telemetry, stream, is_async, **call_kwargs):
+    """What the instrumented `create` returns for `stream`."""
+    if is_async:
+        return asyncio.run(acall(telemetry, stream, **call_kwargs))
+    return call(telemetry, stream, **call_kwargs)
+
+
+def read_all(stream, is_async):
+    if not is_async:
+        return list(stream)
+
+    async def read():
+        return [chunk async for chunk in stream]
+
+    return asyncio.run(read())
+
+
 def test_span_ends_when_the_stream_is_read_to_the_end(exporter_and_telemetry, reader):
     exporter, telemetry = exporter_and_telemetry
     stream = call(telemetry, FakeStream(CHUNKS))
@@ -234,7 +259,18 @@ def test_async_cancellation_mid_stream_ends_the_span(exporter_and_telemetry):
     assert span.attributes[ERROR_TYPE] == "asyncio.exceptions.CancelledError"
 
 
-def test_closing_early_ends_the_span_with_what_was_read(exporter_and_telemetry):
+def assert_ended_with_what_was_read(exporter, reader):
+    span = single_span(exporter)
+    assert span.status.status_code == StatusCode.UNSET
+    assert output_messages(span) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "Hel"}], "finish_reason": ""}
+    ]
+    assert GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS not in span.attributes
+    # A choice the app stopped reading before it finished is not counted.
+    assert not _data_points(reader, Meters.LLM_GENERATION_CHOICES)
+
+
+def test_closing_early_ends_the_span_with_what_was_read(exporter_and_telemetry, reader):
     exporter, telemetry = exporter_and_telemetry
     fake = FakeStream(CHUNKS)
     stream = call(telemetry, fake)
@@ -243,12 +279,7 @@ def test_closing_early_ends_the_span_with_what_was_read(exporter_and_telemetry):
     stream.close()
 
     assert fake.closed
-    span = single_span(exporter)
-    assert span.status.status_code == StatusCode.UNSET
-    assert output_messages(span) == [
-        {"role": "assistant", "parts": [{"type": "text", "content": "Hel"}], "finish_reason": ""}
-    ]
-    assert GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS not in span.attributes
+    assert_ended_with_what_was_read(exporter, reader)
 
     # Closing again, or reading on, never ends the span a second time.
     stream.close()
@@ -359,18 +390,22 @@ def test_async_context_manager_returns_the_proxy_and_ends_the_span(exporter_and_
     single_span(exporter)
 
 
-def test_async_close_of_a_2x_async_stream_ends_the_span(exporter_and_telemetry):
+def test_async_closing_early_ends_the_span_with_what_was_read(exporter_and_telemetry, reader):
     exporter, telemetry = exporter_and_telemetry
     fake = FakeAsyncStream(CHUNKS)
 
     async def read_one():
         stream = await acall(telemetry, fake)
-        await stream.__anext__()
+        assert await stream.__anext__() is CHUNKS[0]
         await stream.close()
+
+        # Closing again, or reading on, never ends the span a second time.
+        await stream.close()
+        assert [chunk async for chunk in stream] == CHUNKS[1:]
 
     asyncio.run(read_one())
     assert fake.closed
-    single_span(exporter)
+    assert_ended_with_what_was_read(exporter, reader)
 
 
 def test_context_manager_returns_the_proxy_and_ends_the_span(exporter_and_telemetry):
@@ -399,7 +434,21 @@ def test_unread_stream_ends_the_span_when_garbage_collected(exporter_and_telemet
     single_span(exporter)
 
 
-def test_multiple_choices_and_tool_calls_are_merged(exporter_and_telemetry, reader):
+def test_async_unread_stream_ends_the_span_when_garbage_collected(exporter_and_telemetry):
+    exporter, telemetry = exporter_and_telemetry
+
+    async def read_one():
+        stream = await acall(telemetry, FakeAsyncStream(CHUNKS))
+        await stream.__anext__()
+
+    asyncio.run(read_one())
+    gc.collect()
+
+    single_span(exporter)
+
+
+@sync_and_async
+def test_multiple_choices_and_tool_calls_are_merged(exporter_and_telemetry, reader, is_async):
     exporter, telemetry = exporter_and_telemetry
     chunks = [
         chat_chunk(index=0, content="A", role="assistant"),
@@ -411,7 +460,7 @@ def test_multiple_choices_and_tool_calls_are_merged(exporter_and_telemetry, read
         chat_chunk(index=0, finish_reason="eos"),
         chat_chunk(choices=False, usage=USAGE),
     ]
-    list(call(telemetry, FakeStream(chunks), kwargs={**CHAT_KWARGS, "n": 2}))
+    read_all(create(telemetry, fake_stream(chunks, is_async), is_async, kwargs={**CHAT_KWARGS, "n": 2}), is_async)
 
     span = single_span(exporter)
     assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop", "tool_call")
@@ -479,20 +528,10 @@ CHAT_OUTPUT_WITH_TEXT = [
 ]
 
 
-def test_chat_content_comes_from_the_delta_only(exporter_and_telemetry):
+@sync_and_async
+def test_chat_content_comes_from_the_delta_only(exporter_and_telemetry, is_async):
     exporter, telemetry = exporter_and_telemetry
-    list(call(telemetry, FakeStream(CHAT_CHUNKS_WITH_TEXT)))
-
-    assert output_messages(single_span(exporter)) == CHAT_OUTPUT_WITH_TEXT
-
-
-def test_async_chat_content_comes_from_the_delta_only(exporter_and_telemetry):
-    exporter, telemetry = exporter_and_telemetry
-
-    async def read():
-        return [chunk async for chunk in await acall(telemetry, agenerator(CHAT_CHUNKS_WITH_TEXT))]
-
-    asyncio.run(read())
+    read_all(create(telemetry, fake_stream(CHAT_CHUNKS_WITH_TEXT, is_async), is_async), is_async)
 
     assert output_messages(single_span(exporter)) == CHAT_OUTPUT_WITH_TEXT
 
@@ -523,6 +562,22 @@ def test_span_is_not_current_while_the_app_reads(exporter_and_telemetry, tracer_
     assert together_span.parent.span_id == parent.get_span_context().span_id
 
 
+def test_async_span_is_not_current_while_the_app_reads(exporter_and_telemetry, tracer_provider):
+    exporter, telemetry = exporter_and_telemetry
+    parent_tracer = tracer_provider.get_tracer("app")
+
+    async def read():
+        with parent_tracer.start_as_current_span("parent") as parent:
+            async for _ in await acall(telemetry, FakeAsyncStream(CHUNKS)):
+                assert trace.get_current_span() is parent
+        return parent
+
+    parent = asyncio.run(read())
+
+    together_span = next(span for span in exporter.get_finished_spans() if span.name != "parent")
+    assert together_span.parent.span_id == parent.get_span_context().span_id
+
+
 class BrokenChunk:
     """A chunk whose fields can't be read: collecting it fails, the app still gets it."""
 
@@ -533,11 +588,12 @@ class BrokenChunk:
     id = model = usage = None
 
 
-def test_unreadable_chunk_does_not_break_the_stream(exporter_and_telemetry):
+@sync_and_async
+def test_unreadable_chunk_does_not_break_the_stream(exporter_and_telemetry, is_async):
     exporter, telemetry = exporter_and_telemetry
     chunks = [CHUNKS[0], BrokenChunk(), *CHUNKS[1:]]
 
-    assert list(call(telemetry, FakeStream(chunks))) == chunks
+    assert read_all(create(telemetry, fake_stream(chunks, is_async), is_async), is_async) == chunks
     single_span(exporter)
 
 
@@ -562,35 +618,43 @@ def test_span_ends_with_the_error_when_the_collected_response_cannot_be_built(ex
     assert span.attributes[ERROR_TYPE].endswith("StreamError")
 
 
-def test_failing_span_processor_does_not_break_reading(span_exporter):
+@sync_and_async
+def test_failing_span_processor_does_not_break_reading(span_exporter, is_async):
     tracer_provider = TracerProvider()
     tracer_provider.add_span_processor(RaisingOnEndProcessor())
     tracer_provider.add_span_processor(SimpleSpanProcessor(span_exporter))
     telemetry = _Telemetry(tracer_provider.get_tracer(__name__), None, None, None, None)
 
-    assert list(call(telemetry, FakeStream(CHUNKS))) == CHUNKS
+    assert read_all(create(telemetry, fake_stream(CHUNKS, is_async), is_async), is_async) == CHUNKS
 
 
-def test_raw_response_streams_are_not_wrapped(exporter_and_telemetry):
-    # `with_raw_response.create(stream=True)` returns an APIResponse whose body the
-    # app parses itself; it is passed through, as without streaming.
+@sync_and_async
+@pytest.mark.parametrize("mode", ["raw", "stream"])
+def test_raw_response_streams_are_not_wrapped(exporter_and_telemetry, reader, is_async, mode):
+    # `with_raw_response` / `with_streaming_response` `.create(stream=True)` returns
+    # an APIResponse whose body the app reads after `create` returns. It is passed
+    # through, and the span covers the request only: no metrics are recorded from
+    # a response that hasn't been read yet.
     exporter, telemetry = exporter_and_telemetry
-    fake = FakeStream(CHUNKS)
-    kwargs = {**CHAT_KWARGS, "extra_headers": {"X-Stainless-Raw-Response": "raw"}}
+    fake = fake_stream(CHUNKS, is_async)
+    kwargs = {**CHAT_KWARGS, "extra_headers": {"X-Stainless-Raw-Response": mode}}
 
-    assert call(telemetry, fake, kwargs=kwargs) is fake
+    assert create(telemetry, fake, is_async, kwargs=kwargs) is fake
     single_span(exporter)
+    assert not _data_points(reader, GenAIMetrics.GEN_AI_CLIENT_OPERATION_DURATION)
+    assert not _data_points(reader, Meters.LLM_GENERATION_CHOICES)
 
 
-def test_suppressed_streams_are_not_wrapped(exporter_and_telemetry):
+@sync_and_async
+def test_suppressed_streams_are_not_wrapped(exporter_and_telemetry, is_async):
     from opentelemetry import context as context_api
     from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 
     exporter, telemetry = exporter_and_telemetry
-    fake = FakeStream(CHUNKS)
+    fake = fake_stream(CHUNKS, is_async)
     token = context_api.attach(context_api.set_value(_SUPPRESS_INSTRUMENTATION_KEY, True))
     try:
-        assert call(telemetry, fake) is fake
+        assert create(telemetry, fake, is_async) is fake
     finally:
         context_api.detach(token)
     assert not exporter.get_finished_spans()

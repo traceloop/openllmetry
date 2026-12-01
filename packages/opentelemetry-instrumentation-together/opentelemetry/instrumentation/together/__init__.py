@@ -279,6 +279,9 @@ def _record_choices(telemetry, to_wrap, kwargs, server, response):
     for choice in response.get("choices") or []:
         choice_attributes = dict(attributes)
         finish_reason = map_finish_reason(choice.get("finish_reason"))
+        if not finish_reason and kwargs.get("stream"):
+            # A streamed choice the app stopped reading before it finished.
+            continue
         if finish_reason:
             choice_attributes[SpanAttributes.GEN_AI_RESPONSE_FINISH_REASON] = finish_reason
         telemetry.choice_counter.add(1, attributes=choice_attributes)
@@ -408,6 +411,12 @@ def _wrap(telemetry, to_wrap, wrapped, instance, args, kwargs):
         stream = _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response, is_async=False)
         if stream is not None:
             return stream
+        if kwargs.get("stream"):
+            # A stream left unwrapped (`with_raw_response` / `with_streaming_response`,
+            # or the wrapping failed) is read after `create` returns: the span covers
+            # the request only, with no response to record metrics from.
+            _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, None, None)
+            return response
 
         parsed = _parse_raw_response(response) if _should_parse_raw_response(response, kwargs) else response
         _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed)
@@ -441,6 +450,12 @@ async def _awrap(telemetry, to_wrap, wrapped, instance, args, kwargs):
         stream = _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response, is_async=True)
         if stream is not None:
             return stream
+        if kwargs.get("stream"):
+            # A stream left unwrapped (`with_raw_response` / `with_streaming_response`,
+            # or the wrapping failed) is read after `create` returns: the span covers
+            # the request only, with no response to record metrics from.
+            _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, None, None)
+            return response
 
         parsed = await _aparse_raw_response(response) if _should_parse_raw_response(response, kwargs) else response
         _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed)
