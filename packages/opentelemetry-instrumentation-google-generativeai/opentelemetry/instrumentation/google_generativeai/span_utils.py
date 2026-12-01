@@ -655,7 +655,9 @@ def _tool_definitions_from_kwargs(kwargs):
 
 
 @dont_throw
-def set_response_attributes(span, response, llm_model, stream_last_chunk=None):
+def set_response_attributes(
+    span, response, llm_model, stream_last_chunk=None, stream_text=None
+):
     if not span.is_recording():
         return
     if not should_send_prompts():
@@ -694,6 +696,30 @@ def set_response_attributes(span, response, llm_model, stream_last_chunk=None):
                 messages.extend(_output_messages_from_generate_response(span, item))
     else:
         messages = _output_messages_from_generate_response(span, response)
+
+    if stream_text is not None and messages:
+        first_text_part = next(
+            (
+                part
+                for message in messages
+                for part in message["parts"]
+                if part.get("type") == "text"
+            ),
+            None,
+        )
+        if first_text_part is None:
+            if stream_text:
+                messages[0]["parts"].insert(
+                    0, {"type": "text", "content": stream_text}
+                )
+        else:
+            first_text_part["content"] = stream_text
+            for message in messages:
+                message["parts"] = [
+                    part
+                    for part in message["parts"]
+                    if part is first_text_part or part.get("type") != "text"
+                ]
 
     if messages:
         _set_span_attribute(
