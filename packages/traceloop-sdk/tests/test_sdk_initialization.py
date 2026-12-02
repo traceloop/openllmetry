@@ -450,11 +450,30 @@ def tracing_disabled_env_init(isolated_tracer_wrapper, monkeypatch, capsys):
 
 
 def test_tracing_disabled_env_marks_tracer_disabled(tracing_disabled_env_init, capsys):
-    assert "Traceloop instrumentation is disabled via init flag" in tracing_disabled_env_init
-    assert "Tracing is disabled" not in tracing_disabled_env_init
+    assert (
+        "Traceloop instrumentation is disabled via TRACELOOP_TRACING_ENABLED"
+        in tracing_disabled_env_init
+    )
     assert not hasattr(TracerWrapper, "instance")
     assert TracerWrapper.verify_initialized() is False
     assert "Traceloop not initialized" not in capsys.readouterr().out
+
+
+def test_enabled_init_after_tracing_disabled_env_exports_spans(
+    tracing_disabled_env_init, monkeypatch
+):
+    monkeypatch.setenv("TRACELOOP_TRACING_ENABLED", "true")
+    exporter = InMemorySpanExporter()
+    Traceloop.init(exporter=exporter, disable_batch=True)
+
+    @workflow(name="hello-world")
+    def hello_world():
+        return "hello world!"
+
+    assert hello_world() == "hello world!"
+    assert [span.name for span in exporter.get_finished_spans()] == [
+        "hello-world.workflow"
+    ]
 
 
 @pytest.mark.asyncio
