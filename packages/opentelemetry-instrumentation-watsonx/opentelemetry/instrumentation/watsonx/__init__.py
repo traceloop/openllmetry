@@ -5,10 +5,13 @@ import os
 import time
 import types
 import warnings
+from contextlib import ExitStack
+from importlib import import_module
 from typing import Collection, Optional, Union
 
 from opentelemetry import context as context_api
 from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.dependencies import get_dependency_conflicts
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
@@ -41,7 +44,9 @@ from wrapt import wrap_function_wrapper
 
 logger = logging.getLogger(__name__)
 
-_instruments = ("ibm-watson-machine-learning >= 1.0.333",)
+_LEGACY_SDK = "ibm-watson-machine-learning >= 1.0.333"
+# ModelInference was first exposed by watsonx.ai in 0.1.1.
+_CURRENT_SDK = "ibm-watsonx-ai >= 0.1.1"
 
 WRAPPED_METHODS_WATSON_ML_VERSION_1 = [
     {
@@ -97,10 +102,14 @@ WRAPPED_METHODS_WATSON_AI_VERSION_1 = [
     },
 ]
 
-WATSON_MODULES = [
-    WRAPPED_METHODS_WATSON_ML_VERSION_1,
-    WRAPPED_METHODS_WATSON_AI_VERSION_1,
-]
+WATSON_MODULES = {
+    _LEGACY_SDK: WRAPPED_METHODS_WATSON_ML_VERSION_1,
+    _CURRENT_SDK: WRAPPED_METHODS_WATSON_AI_VERSION_1,
+}
+
+
+def _installed_sdks():
+    return tuple(requirement for requirement in WATSON_MODULES if get_dependency_conflicts((requirement,)) is None)
 
 
 def _set_span_attribute(span, name, value):
@@ -673,7 +682,7 @@ class WatsonxInstrumentor(BaseInstrumentor):
         Config.use_legacy_attributes = use_attributes
 
     def instrumentation_dependencies(self) -> Collection[str]:
-        return _instruments
+        return _installed_sdks() or (_LEGACY_SDK,)
 
     def _instrument(self, **kwargs):
         tracer_provider = kwargs.get("tracer_provider")
@@ -727,28 +736,37 @@ class WatsonxInstrumentor(BaseInstrumentor):
                 __name__, __version__, logger_provider=logger_provider
             )
 
-        for wrapped_methods in WATSON_MODULES:
-            for wrapped_method in wrapped_methods:
-                wrap_module = wrapped_method.get("module")
-                wrap_object = wrapped_method.get("object")
-                wrap_method = wrapped_method.get("method")
-                wrap_function_wrapper(
-                    wrap_module,
-                    f"{wrap_object}.{wrap_method}",
-                    _wrap(
-                        tracer,
-                        wrapped_method,
-                        token_histogram,
-                        response_counter,
-                        duration_histogram,
-                        exception_counter,
-                        event_logger,
-                    ),
-                )
+        # Roll back successful wraps if another method fails during setup.
+        models = {}
+        for sdk in _installed_sdks():
+            methods = WATSON_MODULES[sdk]
+            model = getattr(import_module(methods[0]["module"]), methods[0]["object"])
+            models[model] = methods
+
+        with ExitStack() as wrappers:
+            for model, methods in models.items():
+                for wrapped_method in methods:
+                    method = wrapped_method["method"]
+                    # Early watsonx.ai clients inherit the legacy constructor.
+                    if method not in vars(model) and any(
+                        base in models and method in vars(base) for base in model.__mro__[1:]
+                    ):
+                        continue
+                    wrap_function_wrapper(
+                        model,
+                        method,
+                        _wrap(
+                            tracer,
+                            wrapped_method,
+                            token_histogram,
+                            response_counter,
+                            duration_histogram,
+                            exception_counter,
+                            event_logger,
+                        ),
+                    )
+                    wrappers.callback(unwrap, model, method)
+            self._wrappers = wrappers.pop_all()
 
     def _uninstrument(self, **kwargs):
-        for wrapped_methods in WATSON_MODULES:
-            for wrapped_method in wrapped_methods:
-                wrap_module = wrapped_method.get("module")
-                wrap_object = wrapped_method.get("object")
-                unwrap(f"{wrap_module}.{wrap_object}", wrapped_method.get("method"))
+        self._wrappers.close()
