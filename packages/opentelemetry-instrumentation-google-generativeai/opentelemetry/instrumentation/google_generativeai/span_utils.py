@@ -619,20 +619,27 @@ def set_model_request_attributes(span, kwargs, llm_model):
                 _set_span_attribute(
                     span,
                     GenAIAttributes.GEN_AI_TOOL_DEFINITIONS,
-                    json.dumps(tools),
+                    json.dumps(
+                        tools,
+                        default=lambda o: o.model_dump(exclude_none=True, mode="json"),
+                    ),
                 )
             except Exception:
                 pass
 
 
 def _request_param(kwargs, key):
-    """Top-level kwarg, else ``config[key]`` (dict) or ``config.key`` (object)."""
+    """Top-level kwarg, else ``config[key]`` or its camelCase alias (dict) or ``config.key`` (object)."""
     value = kwargs.get(key)
     if value is not None:
         return value
     config = kwargs.get("config")
     if isinstance(config, dict):
-        return config.get(key)
+        value = config.get(key)
+        if value is None:
+            head, *rest = key.split("_")
+            value = config.get(head + "".join(word.capitalize() for word in rest))
+        return value
     return getattr(config, key, None)
 
 
@@ -643,14 +650,9 @@ def _system_instruction_from_kwargs(kwargs):
 
 def _system_instruction_to_parts(si, span):
     """OTel: flat array of parts for gen_ai.system_instructions."""
-    if isinstance(si, str):
-        return [{"type": "text", "content": si}]
-    if hasattr(si, "parts") and si.parts:
-        out = []
-        for idx, p in enumerate(si.parts):
-            out.extend(_parts_from_genai_part_sync(p, span, idx))
-        return out
-    return [{"type": "text", "content": str(si)}]
+    if isinstance(si, list):
+        si = {"parts": si}
+    return _process_content_item_sync(si, span)
 
 
 def _tool_definitions_from_kwargs(kwargs):

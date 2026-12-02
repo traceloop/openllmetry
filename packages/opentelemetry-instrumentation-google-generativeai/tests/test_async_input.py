@@ -282,10 +282,24 @@ _CONFIG_SETTINGS = {
     "top_p": 0.9,
     "top_k": 40,
     "max_output_tokens": 50,
+    "presence_penalty": 0.4,
+    "frequency_penalty": 0.6,
     "seed": 7,
     "stop_sequences": ["END"],
     "system_instruction": "be brief",
     "tools": [{"function_declarations": [{"name": "get_weather"}]}],
+}
+
+_CAMEL_CASE_CONFIG_SETTINGS = {
+    "temperature": 0.3,
+    "topP": 0.9,
+    "topK": 40,
+    "maxOutputTokens": 50,
+    "presencePenalty": 0.4,
+    "frequencyPenalty": 0.6,
+    "seed": 7,
+    "stopSequences": ["END"],
+    "systemInstruction": {"parts": [{"text": "be brief"}]},
 }
 
 
@@ -310,18 +324,34 @@ async def test_handle_request_async_reads_request_params_from_config(
         )
         return {c[0][0]: c[0][1] for c in span.set_attribute.call_args_list}
 
+    for settings in (_CONFIG_SETTINGS, _CAMEL_CASE_CONFIG_SETTINGS):
+        attrs = await recorded(dict(settings))
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_K] == 40
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 50
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_PRESENCE_PENALTY] == 0.4
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_FREQUENCY_PENALTY] == 0.6
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_SEED] == 7
+        assert list(attrs[GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES]) == ["END"]
+        assert json.loads(attrs[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS]) == [
+            {"type": "text", "content": "be brief"}
+        ]
     attrs = await recorded(dict(_CONFIG_SETTINGS))
-    assert attrs[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
-    assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
-    assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_K] == 40
-    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 50
-    assert attrs[GenAIAttributes.GEN_AI_REQUEST_SEED] == 7
-    assert list(attrs[GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES]) == ["END"]
-    assert json.loads(attrs[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS]) == [
-        {"type": "text", "content": "be brief"}
-    ]
     tools = json.loads(attrs[GenAIAttributes.GEN_AI_TOOL_DEFINITIONS])
     assert tools[0]["function_declarations"][0]["name"] == "get_weather"
 
     attrs = await recorded({**_CONFIG_SETTINGS, "stop_sequences": []})
     assert GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES not in attrs
+
+    attrs = await recorded({"system_instruction": ["be", "brief"]})
+    assert json.loads(attrs[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS]) == [
+        {"type": "text", "content": "be"},
+        {"type": "text", "content": "brief"},
+    ]
+
+    attrs = await recorded(
+        {"tools": [{"function_declarations": [types.FunctionDeclaration(name="get_weather")]}]}
+    )
+    tools = json.loads(attrs[GenAIAttributes.GEN_AI_TOOL_DEFINITIONS])
+    assert tools[0]["function_declarations"][0]["name"] == "get_weather"
