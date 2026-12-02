@@ -19,8 +19,6 @@ from opentelemetry.instrumentation.mcp.version import __version__
 from opentelemetry.instrumentation.mcp.utils import (
     Config,
     dont_throw,
-    error_detail,
-    error_status,
     field,
     guard_trace,
     guarded_span,
@@ -28,6 +26,7 @@ from opentelemetry.instrumentation.mcp.utils import (
     record_error,
     record_tool_error,
     should_send_prompts,
+    unwrap_root,
 )
 from opentelemetry.instrumentation.mcp.fastmcp_instrumentation import (
     FastMCPInstrumentor,
@@ -493,15 +492,9 @@ class McpInstrumentor(BaseInstrumentor):
             raise
         # The result is in hand from here on. Decorating the span is this
         # instrumentation's own work, so its failures are logged, never raised.
-        # fastmcp 3's call_tool(task=True) asks for a RootModel union
-        # (ToolTaskResponseUnion), so read the span data from its .root; the
-        # caller still gets the wrapper it asked for.
-        # (pydantic marks RootModel classes with __pydantic_root_model__.)
-        traced = (
-            result.root
-            if getattr(type(result), "__pydantic_root_model__", False)
-            else result
-        )
+        # Read the span data through a RootModel wrapper; the caller still gets
+        # the wrapper it asked for.
+        traced = unwrap_root(result)
         # Status first, in its own guard: a failure recording the response body
         # must not cost the span the one attribute that says how the call went.
         with guard_trace(logger, "mcp.client.send_request status"):
@@ -783,14 +776,11 @@ class InstrumentedStreamWriter(ObjectProxy):  # type: ignore
                             SpanAttributes.MCP_RESPONSE_VALUE,
                             f"{serialize(request.result)}",
                         )
-                    # A raw JSON dict from the server, or a model object.
-                    if field(request.result, "isError") is True:
-                        detail = error_detail(field(request.result, "content"))
-                        span.set_status(
-                            error_status(detail)
-                            if detail is not None
-                            else Status(StatusCode.ERROR)
-                        )
+                    # A raw JSON dict from the server, or a model object,
+                    # possibly wrapped in a RootModel.
+                    result = unwrap_root(request.result)
+                    if field(result, "isError") is True:
+                        record_tool_error(span, field(result, "content"))
                 if hasattr(request, "id"):
                     span.set_attribute(SpanAttributes.MCP_REQUEST_ID, f"{request.id}")
 

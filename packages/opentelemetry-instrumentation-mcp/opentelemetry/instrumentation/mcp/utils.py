@@ -73,10 +73,12 @@ def record_tool_error(span, content) -> None:
     (``isError`` / ``is_error``), with the error text in its content.
     """
     span.set_attribute(ERROR_TYPE, "tool_error")
+    # Status first: content that cannot be read must not cost the span its
+    # ERROR. The detail, when there is one, only adds a description.
+    span.set_status(Status(StatusCode.ERROR))
     detail = error_detail(content)
-    span.set_status(
-        error_status(detail) if detail is not None else Status(StatusCode.ERROR)
-    )
+    if detail is not None:
+        span.set_status(error_status(detail))
 
 
 def error_detail(content) -> Optional[str]:
@@ -98,6 +100,19 @@ def error_detail(content) -> Optional[str]:
     if text is not None:
         return f"{text}"
     return f"non-text content: {field(block, 'type') or type(block).__name__}"
+
+
+def unwrap_root(result):
+    """`result`'s ``.root`` when it is a pydantic RootModel wrapper, else `result`.
+
+    fastmcp 3's call_tool(task=True) asks for a RootModel union
+    (ToolTaskResponseUnion), and ``ServerResult`` wraps a result the same way;
+    the span data lives on the wrapped model. (pydantic marks RootModel classes
+    with ``__pydantic_root_model__``.)
+    """
+    if getattr(type(result), "__pydantic_root_model__", False):
+        return result.root
+    return result
 
 
 def field(obj, name):
