@@ -272,14 +272,14 @@ def _record_token_usage(telemetry, to_wrap, kwargs, server, response):
 
 
 @dont_throw
-def _record_choices(telemetry, to_wrap, kwargs, server, response):
+def _record_choices(telemetry, to_wrap, kwargs, server, response, completed):
     if telemetry.choice_counter is None:
         return
     attributes = _metric_attributes(to_wrap, kwargs, server, response)
     for choice in response.get("choices") or []:
         choice_attributes = dict(attributes)
         finish_reason = map_finish_reason(choice.get("finish_reason"))
-        if not finish_reason and kwargs.get("stream"):
+        if not finish_reason and not completed:
             # A streamed choice the app stopped reading before it finished.
             continue
         if finish_reason:
@@ -336,18 +336,19 @@ def _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, e
 
 
 @dont_throw
-def _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed):
+def _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed, completed=True):
     """`parsed` is the response model to read telemetry from: `response` itself, or
     what a `with_raw_response` wrapper parsed to, or the response a stream's chunks
-    were collected into (already a dict). The span status stays Unset: the
-    trace API spec has instrumentation set it only on errors."""
+    were collected into (already a dict). `completed` is False for a stream the app
+    stopped reading early: its unfinished choices are not counted. The span status
+    stays Unset: the trace API spec has instrumentation set it only on errors."""
     try:
         if response is not None:
             response_dict = _response_as_dict(parsed)
             _record_duration(telemetry, to_wrap, kwargs, server, start_time, response=response_dict)
             if response_dict:
                 _record_token_usage(telemetry, to_wrap, kwargs, server, response_dict)
-                _record_choices(telemetry, to_wrap, kwargs, server, response_dict)
+                _record_choices(telemetry, to_wrap, kwargs, server, response_dict, completed)
                 _handle_response(span, telemetry.event_logger, to_wrap.get("request_type"), response_dict)
     finally:
         span.end()
@@ -373,9 +374,11 @@ def _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response,
     if not _is_stream(response, kwargs, is_async):
         return None
 
-    def end_with_response(collected):
+    def end_with_response(collected, completed):
         with _use_span(span):
-            _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, collected, collected)
+            _end_span_with_response(
+                telemetry, to_wrap, kwargs, server, start_time, span, collected, collected, completed
+            )
 
     def end_with_error(error, collected):
         with _use_span(span):

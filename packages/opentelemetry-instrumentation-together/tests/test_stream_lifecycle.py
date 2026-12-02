@@ -486,6 +486,45 @@ def test_multiple_choices_and_tool_calls_are_merged(exporter_and_telemetry, read
     assert choices == {"stop": 1, "tool_call": 1}
 
 
+@sync_and_async
+def test_tool_call_deltas_without_an_index_are_merged(exporter_and_telemetry, is_async):
+    # Without an index, a delta with an id starts a tool call and one without
+    # continues the last.
+    exporter, telemetry = exporter_and_telemetry
+    chunks = [
+        chat_chunk(role="assistant", tool_calls=[tool_call_delta(None, id="call_a", name="get_weather")]),
+        chat_chunk(tool_calls=[tool_call_delta(None, arguments='{"city"')]),
+        chat_chunk(tool_calls=[tool_call_delta(None, arguments=': "Paris"}')]),
+        chat_chunk(tool_calls=[tool_call_delta(None, id="call_b", name="get_time", arguments="{}")]),
+        chat_chunk(finish_reason="tool_calls"),
+    ]
+    read_all(create(telemetry, fake_stream(chunks, is_async), is_async), is_async)
+
+    assert output_messages(single_span(exporter)) == [
+        {
+            "role": "assistant",
+            "parts": [
+                {"type": "tool_call", "id": "call_a", "name": "get_weather", "arguments": {"city": "Paris"}},
+                {"type": "tool_call", "id": "call_b", "name": "get_time", "arguments": {}},
+            ],
+            "finish_reason": "tool_call",
+        }
+    ]
+
+
+@sync_and_async
+def test_stream_read_to_the_end_counts_choices_without_a_finish_reason(exporter_and_telemetry, reader, is_async):
+    # A stream read to the end is counted as a non-streamed response is, even when
+    # no chunk carried a finish reason.
+    _, telemetry = exporter_and_telemetry
+    chunks = [chat_chunk(content="Hi", role="assistant"), chat_chunk(choices=False, usage=USAGE)]
+    read_all(create(telemetry, fake_stream(chunks, is_async), is_async), is_async)
+
+    [choices] = _data_points(reader, Meters.LLM_GENERATION_CHOICES)
+    assert choices.value == 1
+    assert SpanAttributes.GEN_AI_RESPONSE_FINISH_REASON not in choices.attributes
+
+
 def test_text_completion_finish_reason_on_the_chunk(exporter_and_telemetry):
     # together 2.x/3.x's CompletionChunk can carry the finish reason on the chunk
     # rather than on the choice, and the text in `text`.
@@ -597,14 +636,17 @@ def test_unreadable_chunk_does_not_break_the_stream(exporter_and_telemetry, is_a
     single_span(exporter)
 
 
-def test_span_ends_when_the_collected_response_cannot_be_built(exporter_and_telemetry):
+@sync_and_async
+def test_span_ends_when_the_collected_response_cannot_be_built(exporter_and_telemetry, reader, is_async):
     # Content that is not a string makes joining the fragments fail.
     exporter, telemetry = exporter_and_telemetry
     chunks = [chat_chunk(content=1), *CHUNKS[1:]]
 
-    assert list(call(telemetry, FakeStream(chunks))) == chunks
+    assert read_all(create(telemetry, fake_stream(chunks, is_async), is_async), is_async) == chunks
     span = single_span(exporter)
     assert span.status.status_code == StatusCode.UNSET
+    # The call completed, so its duration is still recorded.
+    assert len(_data_points(reader, GenAIMetrics.GEN_AI_CLIENT_OPERATION_DURATION)) == 1
 
 
 def test_span_ends_with_the_error_when_the_collected_response_cannot_be_built(exporter_and_telemetry):

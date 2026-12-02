@@ -40,7 +40,12 @@ class _Choice:
     def add_tool_call(self, delta):
         index = _get(delta, "index")
         if index is None:
-            index = len(self.tool_calls)
+            # No index: a delta with an id starts a tool call, one without
+            # continues the last.
+            if _get(delta, "id") or not self.tool_calls:
+                index = len(self.tool_calls)
+            else:
+                index = list(self.tool_calls)[-1]
         tool_call = self.tool_calls.setdefault(
             index, {"id": None, "type": "function", "function": {"name": "", "arguments": ""}}
         )
@@ -148,8 +153,9 @@ class StreamAccumulator:
 
 class StreamTelemetry:
     """A stream's telemetry, shared by the sync and async proxies: collects its
-    chunks and ends its span once, through `end_with_response` or `end_with_error`
-    (both given what was collected), whichever runs first."""
+    chunks and ends its span once, through `end_with_response` (given what was
+    collected and whether the stream was read to the end) or `end_with_error`
+    (given the error and what was collected), whichever runs first."""
 
     def __init__(self, llm_request_type, end_with_response, end_with_error):
         self.accumulator = StreamAccumulator(llm_request_type)
@@ -166,9 +172,13 @@ class StreamTelemetry:
             return True
 
     @dont_throw
-    def end(self):
+    def end(self, completed=False):
+        """`completed`: the stream was read to the end, rather than closed or
+        garbage collected first."""
         if self._claim_end():
-            self._end_with_response(self.accumulator.response())
+            # `{}` when the response can't be built, so the call's duration is
+            # still recorded.
+            self._end_with_response(self.accumulator.response() or {}, completed)
 
     @dont_throw
     def end_with_error(self, error):
@@ -209,7 +219,7 @@ class TogetherStream(_StreamProxy):
         try:
             chunk = self.__wrapped__.__next__()
         except StopIteration:
-            self._self_telemetry.end()
+            self._self_telemetry.end(completed=True)
             raise
         except BaseException as e:
             self._self_telemetry.end_with_error(e)
@@ -248,7 +258,7 @@ class AsyncTogetherStream(_StreamProxy):
         try:
             chunk = await self.__wrapped__.__anext__()
         except StopAsyncIteration:
-            self._self_telemetry.end()
+            self._self_telemetry.end(completed=True)
             raise
         except BaseException as e:
             # BaseException so the span also ends on asyncio cancellation.
