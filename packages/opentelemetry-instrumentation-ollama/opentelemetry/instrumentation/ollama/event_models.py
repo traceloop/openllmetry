@@ -3,8 +3,10 @@ from typing import Any, List, Literal, Optional, TypedDict
 
 
 class _FunctionToolCall(TypedDict):
-    function_name: str
-    arguments: Optional[dict[str, Any]]
+    name: str
+    # The SDK hands back a dictionary for a complete response and a JSON
+    # string while the call is streamed.
+    arguments: Optional[Any]
 
 
 class ToolCall(TypedDict):
