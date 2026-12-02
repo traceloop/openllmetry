@@ -117,6 +117,23 @@ async def test_async_unserializable_input_runs_function(exporter, unserializable
 
 
 @pytest.mark.asyncio
+async def test_async_unserializable_input_user_exception_propagates(
+    exporter, unserializable
+):
+    @task(name="fails")
+    async def fails(value):
+        raise RuntimeError("user failure")
+
+    with pytest.raises(RuntimeError, match="user failure"):
+        await fails(unserializable)
+
+    span = _spans(exporter)["fails.task"]
+    assert span.status.status_code == StatusCode.ERROR
+    assert SpanAttributes.TRACELOOP_ENTITY_INPUT not in span.attributes
+    assert [e.attributes["exception.type"] for e in span.events] == ["RuntimeError"]
+
+
+@pytest.mark.asyncio
 async def test_async_unserializable_output_returns_result(exporter, unserializable):
     @task(name="produce")
     async def produce():
