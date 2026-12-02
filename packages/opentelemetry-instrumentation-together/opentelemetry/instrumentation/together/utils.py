@@ -1,11 +1,10 @@
 import inspect
 import logging
-import os
 import traceback
 from enum import Enum
 from urllib.parse import urlsplit
 
-from opentelemetry import context as context_api
+from opentelemetry.semconv_ai.utils import should_send_prompts as should_send_prompts
 from opentelemetry.instrumentation.together.config import Config
 from opentelemetry.semconv.attributes import server_attributes as ServerAttributes
 from opentelemetry.semconv_ai import GenAISystem
@@ -81,12 +80,6 @@ def model_as_dict(model):
 
 def is_metrics_enabled() -> bool:
     return (os.getenv("TRACELOOP_METRICS_ENABLED") or "true").lower() == "true"
-
-
-def should_send_prompts():
-    return (
-        os.getenv(TRACELOOP_TRACE_CONTENT) or "true"
-    ).lower() == "true" or context_api.get_value("override_enable_content_tracing")
 
 
 def dont_throw(func):
