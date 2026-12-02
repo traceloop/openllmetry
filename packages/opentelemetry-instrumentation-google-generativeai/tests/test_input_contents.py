@@ -53,3 +53,27 @@ async def test_async_contents_shapes_recorded(span, contents):
     await su.set_input_attributes(span, (), {"contents": contents}, "gemini-2.0-flash")
 
     assert _recorded_input_messages(span) == EXPECTED
+
+
+NONE_PARTS = pytest.mark.parametrize(
+    "none_parts_item",
+    [types.Content(role="model"), {"role": "model", "parts": None}],
+    ids=["content", "dict"],
+)
+
+
+@NONE_PARTS
+def test_sync_none_parts_keeps_other_messages(span, none_parts_item):
+    contents = [types.Content(role="user", parts=[types.Part(text=QUESTION)]), none_parts_item]
+    su.set_input_attributes_sync(span, (), {"contents": contents}, "gemini-2.0-flash")
+
+    assert _recorded_input_messages(span) == EXPECTED
+
+
+@NONE_PARTS
+@pytest.mark.asyncio
+async def test_async_none_parts_keeps_other_messages(span, none_parts_item):
+    contents = [types.Content(role="user", parts=[types.Part(text=QUESTION)]), none_parts_item]
+    await su.set_input_attributes(span, (), {"contents": contents}, "gemini-2.0-flash")
+
+    assert _recorded_input_messages(span) == EXPECTED
