@@ -1,3 +1,4 @@
+import logging
 import pydantic
 import re
 import threading
@@ -31,6 +32,7 @@ from opentelemetry.instrumentation.openai.shared import (
     metric_shared_attributes,
     model_as_dict,
 )
+from opentelemetry.instrumentation.openai.shared.config import Config
 
 from opentelemetry.instrumentation.openai.utils import (
     _with_responses_telemetry_wrapper,
@@ -93,6 +95,8 @@ except ImportError:
     ToolParam = Dict[str, Any]
     ResponseOutputMessageParam = Dict[str, Any]
     RESPONSES_AVAILABLE = False
+
+logger = logging.getLogger(__name__)
 
 SPAN_NAME = "openai.response"
 
@@ -301,6 +305,17 @@ async def async_parse_response(response: Union[LegacyAPIResponse, APIResponse, A
     if isinstance(response, AsyncAPIResponse):
         return await response.parse()
     return parse_response(response)
+
+
+def _report_unparseable_response(e: Exception) -> None:
+    """The instrumentation couldn't parse a raw response, so the call goes untraced.
+    Report it like `dont_throw` does, without marking the (successful) API call as an error."""
+    logger.debug("OpenLLMetry failed to parse the raw response; leaving the call untraced: %s", e)
+    try:
+        if Config.exception_logger:
+            Config.exception_logger(e)
+    except Exception:
+        pass  # a failing callback must not reach the caller either
 
 
 def get_tools_from_kwargs(kwargs: dict) -> list[ToolParam]:
@@ -671,7 +686,13 @@ def responses_get_or_create_wrapper(
             error_type=e.__class__.__name__,
         )
         raise
-    parsed_response = parse_response(response)
+    try:
+        parsed_response = parse_response(response)
+    except Exception as e:
+        # A raw response whose body can't be parsed goes untraced; the caller decides
+        # whether to `.parse()` it.
+        _report_unparseable_response(e)
+        return response
     if isinstance(parsed_response, Stream):
         # `.with_raw_response.create(stream=True, ...)`: `response` is a raw-response
         # wrapper (e.g. LegacyAPIResponse) whose `.parse()` returns the `Stream` itself
@@ -864,7 +885,13 @@ async def async_responses_get_or_create_wrapper(
             error_type=e.__class__.__name__,
         )
         raise
-    parsed_response = await async_parse_response(response)
+    try:
+        parsed_response = await async_parse_response(response)
+    except Exception as e:
+        # A raw response whose body can't be parsed goes untraced; the caller decides
+        # whether to `.parse()` it.
+        _report_unparseable_response(e)
+        return response
     if isinstance(parsed_response, (Stream, AsyncStream)):
         # `.with_raw_response.create(stream=True, ...)`: `response` is a raw-response
         # wrapper (e.g. LegacyAPIResponse/AsyncAPIResponse) whose `.parse()` returns the
@@ -969,7 +996,11 @@ def responses_cancel_wrapper(tracer: Tracer, wrapped, instance, args, kwargs):
     response = wrapped(*args, **kwargs)
     if isinstance(response, Stream):
         return response
-    parsed_response = parse_response(response)
+    try:
+        parsed_response = parse_response(response)
+    except Exception as e:
+        _report_unparseable_response(e)
+        return response
     existing_data = _claim_cancelled_response(parsed_response.id)
     if existing_data is not None:
         # Restore the original trace context to maintain trace continuity
@@ -1001,7 +1032,11 @@ async def async_responses_cancel_wrapper(
     response = await wrapped(*args, **kwargs)
     if isinstance(response, (Stream, AsyncStream)):
         return response
-    parsed_response = await async_parse_response(response)
+    try:
+        parsed_response = await async_parse_response(response)
+    except Exception as e:
+        _report_unparseable_response(e)
+        return response
     existing_data = _claim_cancelled_response(parsed_response.id)
     if existing_data is not None:
         # Restore the original trace context to maintain trace continuity
