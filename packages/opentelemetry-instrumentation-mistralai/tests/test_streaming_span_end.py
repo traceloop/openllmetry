@@ -7,6 +7,9 @@ generator is the faithful boundary, with no provider request or cassette.
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.trace import StatusCode
+
 import pytest
 from opentelemetry.instrumentation.mistralai import (
     _aaccumulate_streaming_response,
@@ -14,6 +17,12 @@ from opentelemetry.instrumentation.mistralai import (
 )
 from opentelemetry.semconv_ai import LLMRequestTypeValues
 
+
+
+def _assert_error_telemetry(span):
+    span.set_attribute.assert_called_once_with(ERROR_TYPE, "RuntimeError")
+    span.record_exception.assert_called_once()
+    assert span.set_status.call_args.args[0].status_code == StatusCode.ERROR
 
 async def _failing_stream():
     yield SimpleNamespace(model="", usage=None, id="", choices=[])
@@ -37,6 +46,7 @@ async def test_async_stream_ends_span_when_iteration_fails():
             pass
 
     span.end.assert_called_once()
+    _assert_error_telemetry(span)
 
 
 def test_sync_stream_ends_span_when_iteration_fails():
@@ -48,3 +58,4 @@ def test_sync_stream_ends_span_when_iteration_fails():
             pass
 
     span.end.assert_called_once()
+    _assert_error_telemetry(span)
