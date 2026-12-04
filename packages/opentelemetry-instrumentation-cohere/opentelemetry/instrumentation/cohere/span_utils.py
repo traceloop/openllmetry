@@ -57,7 +57,8 @@ def set_input_content_attributes(span, llm_request_type, kwargs):
 
         if kwargs.get("tools"):
             for index, tool in enumerate(kwargs.get("tools")):
-                function = tool.get("function")
+                tool_dict = to_dict(tool)
+                function = tool_dict.get("function") or tool_dict
                 if not function:
                     continue
                 _set_span_attribute(
@@ -70,10 +71,11 @@ def set_input_content_attributes(span, llm_request_type, kwargs):
                     f"{SpanAttributes.LLM_REQUEST_FUNCTIONS}.{index}.description",
                     function.get("description"),
                 )
+                parameters = function.get("parameters") or function.get("parameter_definitions")
                 _set_span_attribute(
                     span,
                     f"{SpanAttributes.LLM_REQUEST_FUNCTIONS}.{index}.parameters",
-                    dump_object(function.get("parameters")),
+                    dump_object(parameters),
                 )
         elif llm_request_type == LLMRequestTypeValues.RERANK:
             for index, document in enumerate(kwargs.get("documents", [])):
