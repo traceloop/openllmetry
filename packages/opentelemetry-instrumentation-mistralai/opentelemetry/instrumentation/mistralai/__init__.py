@@ -12,6 +12,7 @@ from opentelemetry.instrumentation.mistralai.event_emitter import emit_event
 from opentelemetry.instrumentation.mistralai.event_models import (
     ChoiceEvent,
     MessageEvent,
+    ToolCall,
 )
 from opentelemetry.instrumentation.mistralai.utils import (
     dont_throw,
@@ -171,6 +172,15 @@ def _set_response_attributes(span, llm_request_type, response):
                 f"{prefix}.role",
                 choice.message.role,
             )
+            for call_index, tool_call in enumerate(_parse_tool_calls(choice.message.tool_calls) or []):
+                call_prefix = f"{prefix}.tool_calls.{call_index}"
+                function = tool_call["function"]
+                _set_span_attribute(span, f"{call_prefix}.id", tool_call["id"])
+                _set_span_attribute(span, f"{call_prefix}.name", function["name"])
+                arguments = function["arguments"]
+                if not isinstance(arguments, str):
+                    arguments = json.dumps(arguments)
+                _set_span_attribute(span, f"{call_prefix}.arguments", arguments)
 
 
 @dont_throw
@@ -276,6 +286,49 @@ def _merge_delta_content(current, delta):
     return chunks
 
 
+def _merge_streaming_tool_calls(current, delta_calls):
+    """Accumulate streamed tool-call deltas by their index.
+
+    Telemetry only: a failure here must not interrupt the caller's iteration,
+    so it keeps whatever was merged so far.
+    """
+    merged = [
+        dict(call) if isinstance(call, dict) else call.model_dump()
+        for call in (current or [])
+    ]
+    try:
+        for delta_call in delta_calls or []:
+            position = int(getattr(delta_call, "index", 0) or 0)
+            while len(merged) <= position:
+                merged.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+            entry = merged[position]
+
+            # The SDK defaults an omitted id to the string "null", which would
+            # otherwise overwrite the id the first delta carried.
+            delta_id = getattr(delta_call, "id", None)
+            if delta_id and delta_id != "null":
+                entry["id"] = delta_id
+
+            function = getattr(delta_call, "function", None)
+            if function is None:
+                continue
+            name = getattr(function, "name", None)
+            if name:
+                entry["function"]["name"] = name
+            arguments = getattr(function, "arguments", None)
+            # An empty object is a valid value the SDK can send; only a missing
+            # argument should leave the entry untouched.
+            if arguments is not None:
+                existing = entry["function"]["arguments"]
+                if isinstance(arguments, str) and isinstance(existing, str):
+                    entry["function"]["arguments"] = existing + arguments
+                else:
+                    entry["function"]["arguments"] = arguments
+    except Exception:  # noqa: BLE001 - instrumentation must not break the caller
+        pass
+    return merged
+
+
 def _accumulate_streaming_response(span, event_logger, llm_request_type, response):
     accumulated_response = ChatCompletionResponse(
         id="",
@@ -313,7 +366,18 @@ def _accumulate_streaming_response(span, event_logger, llm_request_type, respons
             accumulated_response.choices[idx].message.content = _merge_delta_content(
                 accumulated_response.choices[idx].message.content, choice.delta.content
             )
-            accumulated_response.choices[idx].message.role = choice.delta.role
+            if choice.delta.tool_calls:
+                message = accumulated_response.choices[idx].message
+                accumulated_response.choices[idx].message = message.model_copy(
+                    update={
+                        "tool_calls": _merge_streaming_tool_calls(
+                            message.tool_calls, choice.delta.tool_calls
+                        )
+                    }
+                )
+            if choice.delta.role:
+
+                accumulated_response.choices[idx].message.role = choice.delta.role
 
     _handle_response(span, event_logger, llm_request_type, accumulated_response)
 
@@ -359,7 +423,18 @@ async def _aaccumulate_streaming_response(
             accumulated_response.choices[idx].message.content = _merge_delta_content(
                 accumulated_response.choices[idx].message.content, choice.delta.content
             )
-            accumulated_response.choices[idx].message.role = choice.delta.role
+            if choice.delta.tool_calls:
+                message = accumulated_response.choices[idx].message
+                accumulated_response.choices[idx].message = message.model_copy(
+                    update={
+                        "tool_calls": _merge_streaming_tool_calls(
+                            message.tool_calls, choice.delta.tool_calls
+                        )
+                    }
+                )
+            if choice.delta.role:
+
+                accumulated_response.choices[idx].message.role = choice.delta.role
 
     _handle_response(span, event_logger, llm_request_type, accumulated_response)
 
@@ -413,6 +488,30 @@ def _emit_message_events(method_wrapped: str, args, kwargs, event_logger):
                 emit_event(MessageEvent(content=prompt, role="user"), event_logger)
 
 
+def _parse_tool_calls(tool_calls):
+    """Convert the SDK tool calls into the event model's ToolCall shape."""
+    if not tool_calls:
+        return None
+
+    parsed = []
+    for tool_call in tool_calls:
+        data = tool_call.model_dump(mode="json") if hasattr(tool_call, "model_dump") else dict(tool_call)
+        function = data.get("function") or {}
+        arguments = function.get("arguments")
+        parsed.append(
+            ToolCall(
+                id=data.get("id") or "",
+                function={
+                    "name": function.get("name") or "",
+                    # An empty object is a valid value, so only None falls back.
+                    "arguments": "" if arguments is None else arguments,
+                },
+                type=data.get("type") or "function",
+            )
+        )
+    return parsed or None
+
+
 def _emit_choice_events(
     response: Union[ChatCompletionResponse, EmbeddingResponse], event_logger
 ):
@@ -427,6 +526,7 @@ def _emit_choice_events(
                         "role": choice.message.role or "assistant",
                     },
                     finish_reason=choice.finish_reason or "unknown",
+                    tool_calls=_parse_tool_calls(choice.message.tool_calls),
                 ),
                 event_logger,
             )
