@@ -77,3 +77,17 @@ def test_message_event_with_text_content_and_images(instrument_with_content, log
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 1
     assert logs[0].log_record.body["content"] == "what is this?"
+
+
+def test_message_event_with_images_and_no_content(instrument_with_content, log_exporter, logger_provider):
+    emit_message_events(
+        LLMRequestTypeValues.CHAT,
+        {},
+        {"json": {"messages": [{"role": "user", "images": ["base64data"]}]}},
+        logger_provider.get_logger("test"),
+    )
+
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 1
+    body = logs[0].log_record.body
+    assert body["content"] == {"images": ["base64data"]}
