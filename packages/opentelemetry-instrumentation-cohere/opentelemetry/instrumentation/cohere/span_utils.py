@@ -192,7 +192,7 @@ def set_span_response_attributes(span, response):
     # Cohere v5
     if response_dict.get("meta"):
         meta_dict = to_dict(response_dict.get("meta", {}))
-        billed_units = meta_dict.get("billed_units", {})
+        billed_units = meta_dict.get("billed_units") or meta_dict.get("tokens") or {}
         billed_units_dict = to_dict(billed_units)
         input_tokens = billed_units_dict.get("input_tokens", 0)
         output_tokens = billed_units_dict.get("output_tokens", 0)
@@ -219,7 +219,7 @@ def set_span_response_attributes(span, response):
         # has the same number of output tokens, but many more input tokens
         # (possibly pre-prompted)")
         usage_dict = to_dict(response_dict.get("usage", {}))
-        billed_units_dict = to_dict(usage_dict.get("billed_units", {}))
+        billed_units_dict = to_dict(usage_dict.get("billed_units") or usage_dict.get("tokens") or {})
         input_tokens = billed_units_dict.get("input_tokens", 0)
         output_tokens = billed_units_dict.get("output_tokens", 0)
         _set_span_attribute(
