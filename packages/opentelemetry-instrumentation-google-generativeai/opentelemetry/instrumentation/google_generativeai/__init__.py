@@ -37,6 +37,7 @@ from opentelemetry.semconv_ai import (
     Meters,
 )
 from opentelemetry.metrics import Meter, get_meter
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import SpanKind, get_tracer, StatusCode
 from wrapt import wrap_function_wrapper
 
@@ -120,6 +121,11 @@ def _build_from_streaming_response(
             token_histogram,
             stream_finish_reasons=stream_reasons or None,
         )
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(StatusCode.ERROR)
+        raise
     finally:
         span.end()
 
@@ -161,6 +167,11 @@ async def _abuild_from_streaming_response(
             token_histogram,
             stream_finish_reasons=stream_reasons or None,
         )
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(StatusCode.ERROR)
+        raise
     finally:
         span.end()
 
