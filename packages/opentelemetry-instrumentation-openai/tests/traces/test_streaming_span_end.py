@@ -9,6 +9,8 @@ from unittest.mock import Mock
 import pytest
 from openai.types.chat import ChatCompletionChunk
 from openai.types.completion import Completion
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.trace import StatusCode
 from opentelemetry.instrumentation.openai.shared.chat_wrappers import (
     _abuild_from_streaming_response,
     _build_from_streaming_response as _build_chat_stream,
@@ -52,6 +54,13 @@ async def test_async_stream_ends_span_when_iteration_fails():
             pass
 
     span.end.assert_called_once()
+    _assert_error_telemetry(span)
+
+
+def _assert_error_telemetry(span):
+    span.set_attribute.assert_called_once_with(ERROR_TYPE, "RuntimeError")
+    span.record_exception.assert_called_once()
+    assert span.set_status.call_args.args[0].status_code == StatusCode.ERROR
 
 
 def test_sync_chat_stream_ends_span_when_iteration_fails():
@@ -62,6 +71,7 @@ def test_sync_chat_stream_ends_span_when_iteration_fails():
             pass
 
     span.end.assert_called_once()
+    _assert_error_telemetry(span)
 
 
 def test_sync_completions_stream_ends_span_when_iteration_fails():
@@ -72,6 +82,7 @@ def test_sync_completions_stream_ends_span_when_iteration_fails():
             pass
 
     span.end.assert_called_once()
+    _assert_error_telemetry(span)
 
 
 @pytest.mark.asyncio
@@ -83,3 +94,4 @@ async def test_async_completions_stream_ends_span_when_iteration_fails():
             pass
 
     span.end.assert_called_once()
+    _assert_error_telemetry(span)
