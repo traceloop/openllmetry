@@ -318,6 +318,11 @@ def _accumulate_streaming_response(span, event_logger, llm_request_type, respons
 
         _handle_response(span, event_logger, llm_request_type, accumulated_response)
 
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
     finally:
         span.end()
 
@@ -365,6 +370,11 @@ async def _aaccumulate_streaming_response(
                 accumulated_response.choices[idx].message.role = choice.delta.role
 
         _handle_response(span, event_logger, llm_request_type, accumulated_response)
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
     finally:
         span.end()
 
