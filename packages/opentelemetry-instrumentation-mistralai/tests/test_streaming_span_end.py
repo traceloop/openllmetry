@@ -8,11 +8,19 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from opentelemetry.instrumentation.mistralai import _aaccumulate_streaming_response
+from opentelemetry.instrumentation.mistralai import (
+    _aaccumulate_streaming_response,
+    _accumulate_streaming_response,
+)
 from opentelemetry.semconv_ai import LLMRequestTypeValues
 
 
 async def _failing_stream():
+    yield SimpleNamespace(model="", usage=None, id="", choices=[])
+    raise RuntimeError("boom")
+
+
+def _failing_sync_stream():
     yield SimpleNamespace(model="", usage=None, id="", choices=[])
     raise RuntimeError("boom")
 
@@ -26,6 +34,17 @@ async def test_async_stream_ends_span_when_iteration_fails():
         async for _ in _aaccumulate_streaming_response(
             span, event_logger, LLMRequestTypeValues.CHAT, _failing_stream()
         ):
+            pass
+
+    span.end.assert_called_once()
+
+
+def test_sync_stream_ends_span_when_iteration_fails():
+    span = Mock()
+    event_logger = Mock()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        for _ in _accumulate_streaming_response(span, event_logger, LLMRequestTypeValues.CHAT, _failing_sync_stream()):
             pass
 
     span.end.assert_called_once()
