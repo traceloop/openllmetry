@@ -42,12 +42,15 @@ def emit_message_events(llm_request_type, args, kwargs, event_logger):
     if llm_request_type == LLMRequestTypeValues.CHAT:
         messages: List[Dict] = json_data.get("messages") or []
         for message in messages:
-            content = message.get("content") or ""
+            content = message.get("content")
             images = message.get("images")
-            # Content is a string for text messages, so only attach the images
-            # when the message already carries a structured content.
-            if images is not None and isinstance(content, dict):
+            # An image-only message may omit "content", so treat a missing
+            # content like an empty dictionary when attaching the images.
+            if images is not None and (content is None or isinstance(content, dict)):
+                content = {} if content is None else content
                 content["images"] = images
+            else:
+                content = content or ""
             tool_calls = _parse_tool_calls(message.get("tool_calls"))
 
             role = message.get("role")
