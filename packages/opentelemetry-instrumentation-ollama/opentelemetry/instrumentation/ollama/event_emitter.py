@@ -40,26 +40,18 @@ EVENT_ATTRIBUTES = {GenAIAttributes.GEN_AI_SYSTEM: "ollama"}
 def emit_message_events(llm_request_type, args, kwargs, event_logger):
     json_data = kwargs.get("json", {})
     if llm_request_type == LLMRequestTypeValues.CHAT:
-        messages: List[Dict] = json_data.get("messages")
+        messages: List[Dict] = json_data.get("messages") or []
         for message in messages:
-            content = message.get("content", {})
+            content = message.get("content")
             images = message.get("images")
-            if images is not None:
+            # An image-only message may omit "content", so treat a missing
+            # content like an empty dictionary when attaching the images.
+            if images is not None and (content is None or isinstance(content, dict)):
+                content = {} if content is None else content
                 content["images"] = images
-            tool_calls = message.get("tool_calls", None)
-            if tool_calls is not None:
-                tool_calls = [
-                    ToolCall(
-                        id=tc.get("id", ""),
-                        function=tc.get("function"),
-                        type="function",
-                    )
-                    for tc in tool_calls
-                ]
-                for tool_call in tool_calls:
-                    tool_call["function"]["arguments"] = tool_call["function"].get(
-                        "arguments", ""
-                    )
+            else:
+                content = content or ""
+            tool_calls = _parse_tool_calls(message.get("tool_calls"))
 
             role = message.get("role")
             emit_event(
@@ -78,18 +70,44 @@ def emit_message_events(llm_request_type, args, kwargs, event_logger):
         )
 
 
+def _parse_tool_calls(tool_calls):
+    """Convert the ollama tool calls into the event model's ToolCall shape."""
+    if not tool_calls:
+        return None
+
+    parsed = []
+    for tool_call in tool_calls:
+        function = tool_call.get("function") or {}
+        arguments = function.get("arguments")
+        parsed.append(
+            ToolCall(
+                id=tool_call.get("id") or "",
+                function={
+                    "name": function.get("name") or "",
+                    # An empty object is a valid value, so only a missing one
+                    # falls back.
+                    "arguments": "" if arguments is None else arguments,
+                },
+                type="function",
+            )
+        )
+    return parsed or None
+
+
 @dont_throw
 def emit_choice_events(llm_request_type, response: dict, event_logger):
     if llm_request_type == LLMRequestTypeValues.CHAT:
         finish_reason = response.get("done_reason") or "unknown"
+        message = response.get("message") or {}
         emit_event(
             ChoiceEvent(
                 index=0,
                 message={
-                    "content": response.get("message", {}).get("content"),
-                    "role": response.get("message").get("role", "assistant"),
+                    "content": message.get("content"),
+                    "role": message.get("role") or "assistant",
                 },
                 finish_reason=finish_reason,
+                tool_calls=_parse_tool_calls(message.get("tool_calls")),
             ),
             event_logger,
         )

@@ -120,8 +120,13 @@ def _accumulate_streaming_response(
             yield res
 
             if llm_request_type == LLMRequestTypeValues.CHAT:
-                accumulated_response["message"]["content"] += res["message"]["content"]
-                accumulated_response["message"]["role"] = res["message"]["role"]
+                # A tool-only chunk omits "content" or sends it as null, and
+                # the SDK still yields it, so only add what is present.
+                message = res["message"]
+                if "content" in message and message["content"]:
+                    accumulated_response["message"]["content"] += message["content"]
+                if "role" in message and message["role"]:
+                    accumulated_response["message"]["role"] = message["role"]
             elif llm_request_type == LLMRequestTypeValues.COMPLETION:
                 text = res.get("response", "")
                 accumulated_response["response"] += text
@@ -191,8 +196,13 @@ async def _aaccumulate_streaming_response(
             yield res
 
             if llm_request_type == LLMRequestTypeValues.CHAT:
-                accumulated_response["message"]["content"] += res["message"]["content"]
-                accumulated_response["message"]["role"] = res["message"]["role"]
+                # A tool-only chunk omits "content" or sends it as null, and
+                # the SDK still yields it, so only add what is present.
+                message = res["message"]
+                if "content" in message and message["content"]:
+                    accumulated_response["message"]["content"] += message["content"]
+                if "role" in message and message["role"]:
+                    accumulated_response["message"]["role"] = message["role"]
             elif llm_request_type == LLMRequestTypeValues.COMPLETION:
                 text = res.get("response", "")
                 accumulated_response["response"] += text
