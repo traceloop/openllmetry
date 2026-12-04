@@ -71,7 +71,9 @@ def set_input_content_attributes(span, llm_request_type, kwargs):
                     f"{SpanAttributes.LLM_REQUEST_FUNCTIONS}.{index}.description",
                     function.get("description"),
                 )
-                parameters = function.get("parameters") or function.get("parameter_definitions")
+                parameters = function.get("parameters")
+                if parameters is None:
+                    parameters = function.get("parameter_definitions")
                 _set_span_attribute(
                     span,
                     f"{SpanAttributes.LLM_REQUEST_FUNCTIONS}.{index}.parameters",
