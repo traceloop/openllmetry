@@ -35,6 +35,7 @@ from opentelemetry.semconv_ai import (
     Meters,
     SpanAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
@@ -445,6 +446,11 @@ def _build_and_set_stream_response(
             duration_histogram.record(duration, attributes=shared_attributes)
 
         span.set_status(Status(StatusCode.OK))
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
     finally:
         span.end()
 
