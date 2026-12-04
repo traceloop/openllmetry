@@ -7,6 +7,9 @@ generator is the faithful boundary, with no provider request or cassette.
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.trace import StatusCode
+
 import pytest
 from opentelemetry.instrumentation.google_generativeai import (
     _abuild_from_streaming_response,
@@ -33,7 +36,14 @@ async def test_async_stream_ends_span_when_iteration_fails():
             pass
 
     span.end.assert_called_once()
+    _assert_error_telemetry(span)
 
+
+
+def _assert_error_telemetry(span):
+    span.set_attribute.assert_called_once_with(ERROR_TYPE, "RuntimeError")
+    span.record_exception.assert_called_once()
+    span.set_status.assert_called_once_with(StatusCode.ERROR)
 
 def test_sync_stream_ends_span_when_iteration_fails():
     span = Mock()
@@ -43,3 +53,4 @@ def test_sync_stream_ends_span_when_iteration_fails():
             pass
 
     span.end.assert_called_once()
+    _assert_error_telemetry(span)
