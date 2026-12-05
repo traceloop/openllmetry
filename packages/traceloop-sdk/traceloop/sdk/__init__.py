@@ -35,6 +35,77 @@ from traceloop.sdk.client.client import Client
 from traceloop.sdk.associations.associations import AssociationProperty as AssociationProperty
 
 
+def _pipeline_config(
+    *,
+    disable_batch: bool,
+    processor,
+    propagator,
+    exporter,
+    sampler,
+    span_postprocess_callback,
+    endpoint: str,
+    headers: Dict[str, str],
+):
+    """Snapshot the inputs that determine the current tracer pipeline."""
+    normalized_headers = (
+        tuple(sorted(headers.items())) if isinstance(headers, dict) else headers
+    )
+    return (
+        bool(disable_batch),
+        id(processor) if processor is not None else None,
+        id(propagator) if propagator is not None else None,
+        id(exporter) if exporter is not None else None,
+        id(sampler) if sampler is not None else None,
+        id(span_postprocess_callback) if span_postprocess_callback is not None else None,
+        endpoint,
+        normalized_headers,
+    )
+
+
+def _detach_pipeline_processors(instance) -> None:
+    """Remove this wrapper's processors from the shared OTel provider."""
+    provider = getattr(instance, "_TracerWrapper__tracer_provider", None)
+    multi = getattr(provider, "_active_span_processor", None)
+    processors = getattr(multi, "_span_processors", ())
+    targets = []
+    for attr in (
+        "_TracerWrapper__spans_processor",
+        "_TracerWrapper__spans_processors",
+    ):
+        processor = getattr(instance, attr, None)
+        if isinstance(processor, (list, tuple)):
+            targets.extend(processor)
+        elif processor is not None:
+            targets.append(processor)
+    target_ids = {
+        id(processor)
+        for processor in targets
+        if getattr(processor, "_traceloop_processor", False)
+    }
+    if target_ids:
+        multi._span_processors = tuple(
+            processor
+            for processor in processors
+            if id(processor) not in target_ids
+        )
+
+
+def _prepare_tracer_pipeline(config) -> None:
+    """Discard a stale singleton before reconfiguring the tracer pipeline."""
+    previous = getattr(TracerWrapper, "_traceloop_pipeline_config", None)
+    if previous == config and hasattr(TracerWrapper, "instance"):
+        return
+    instance = getattr(TracerWrapper, "instance", None)
+    if instance is not None:
+        try:
+            instance.flush()
+        except Exception:
+            pass
+        _detach_pipeline_processors(instance)
+        delattr(TracerWrapper, "instance")
+    TracerWrapper._traceloop_pipeline_config = config
+
+
 class Traceloop:
     AUTO_CREATED_KEY_PATH = str(
         Path.home() / ".cache" / "traceloop" / "auto_created_key"
@@ -51,7 +122,7 @@ class Traceloop:
         app_name: str = sys.argv[0],
         api_endpoint: str = "https://api.traceloop.com",
         api_key: Optional[str] = None,
-        enabled: bool = True,
+        enabled: Optional[bool] = None,
         headers: Dict[str, str] = {},
         disable_batch=False,
         telemetry_enabled: bool = True,
@@ -78,6 +149,10 @@ class Traceloop:
         """Initialize Traceloop tracing, metrics, and instrumentation.
 
         Args:
+            enabled: Controls whether tracing is enabled. If ``None`` (default),
+                the ``TRACELOOP_TRACING_ENABLED`` environment variable is
+                honored. If ``True`` or ``False`` is passed explicitly, it takes
+                precedence over the environment variable.
             use_attributes: Controls how prompts/completions are emitted by the
                 bundled instrumentations.
                 If ``True`` (default), they are set as span attributes
@@ -104,9 +179,9 @@ class Traceloop:
                   back on for specific spans even when ``trace_content=False``.
                 The override is applied even if ``init()`` later returns early
                 because the Traceloop API key is missing. It is *not* applied
-                when ``enabled=False`` or when tracing is disabled via
-                ``TRACELOOP_TRACING_ENABLED`` — both checks happen before this
-                override runs.
+                when ``enabled=False`` or when ``enabled`` is not provided and
+                tracing is disabled via ``TRACELOOP_TRACING_ENABLED`` — both
+                checks happen before this override runs.
         """
         if use_attributes is not None and use_legacy_attributes is not None:
             raise TypeError(
@@ -127,6 +202,9 @@ class Traceloop:
             use_attributes = use_legacy_attributes
         if use_attributes is None:
             use_attributes = True
+
+        if enabled is None:
+            enabled = is_tracing_enabled()
         if not enabled:
             TracerWrapper.set_disabled(True)
             print(
@@ -139,10 +217,6 @@ class Traceloop:
         api_endpoint = os.getenv("TRACELOOP_BASE_URL") or api_endpoint
         api_key = os.getenv("TRACELOOP_API_KEY") or api_key
         Traceloop.__app_name = app_name
-
-        if not is_tracing_enabled():
-            print(Fore.YELLOW + "Tracing is disabled" + Fore.RESET)
-            return
 
         if trace_content is not None:
             os.environ["TRACELOOP_TRACE_CONTENT"] = (
@@ -202,6 +276,18 @@ class Traceloop:
 
         # Tracer init
         resource_attributes.update({SERVICE_NAME: app_name})
+        pipeline_config = _pipeline_config(
+            disable_batch=disable_batch,
+            processor=processor,
+            propagator=propagator,
+            exporter=exporter,
+            sampler=sampler,
+            span_postprocess_callback=span_postprocess_callback,
+            endpoint=api_endpoint,
+            headers=headers,
+        )
+        _prepare_tracer_pipeline(pipeline_config)
+        TracerWrapper.set_disabled(False)
         TracerWrapper.set_static_params(
             resource_attributes, enable_content_tracing, api_endpoint, headers
         )
