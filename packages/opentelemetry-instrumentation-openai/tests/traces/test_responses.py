@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from openai import AsyncOpenAI, OpenAI
+from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
 from opentelemetry.instrumentation.openai.v1 import responses_wrappers
 from opentelemetry.instrumentation.openai.v1.responses_wrappers import (
@@ -1488,6 +1489,24 @@ def test_retrieve_after_cancel_does_not_restore_entry_or_emit_second_span(
 
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
+
+
+def test_cancel_telemetry_error_does_not_reach_caller(
+    clean_responses_registry, span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider, monkeypatch
+):
+    tracer = tracer_provider.get_tracer(__name__)
+    errors = []
+    monkeypatch.setattr(Config, "exception_logger", errors.append)
+    monkeypatch.setattr(responses_wrappers, "set_data_attributes", lambda *a, **k: 1 / 0)
+    in_progress = _make_fake_response(response_id="resp_cancel_telemetry", status="in_progress")
+    cancelled = _make_fake_response(response_id="resp_cancel_telemetry", status="cancelled")
+    kwargs = {"model": "gpt-4.1-nano", "input": "hi", "background": True}
+    responses_get_or_create_wrapper(tracer)(lambda *a, **k: in_progress, None, (), kwargs)
+    result = responses_cancel_wrapper(tracer)(
+        lambda *a, **k: cancelled, None, (), {"response_id": "resp_cancel_telemetry"}
+    )
+    assert result is cancelled
+    assert len(errors) == 1 and isinstance(errors[0], ZeroDivisionError)
 
 
 def test_non_background_stream_left_early_is_removed_from_responses_dict(
