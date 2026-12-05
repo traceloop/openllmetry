@@ -147,11 +147,60 @@ def _with_responses_telemetry_wrapper(func):
     return _with_responses_telemetry
 
 
+class _WrappedCallError(Exception):
+    def __init__(self, error):
+        self.error = error
+
+
 def _with_tracer_wrapper(func):
     def _with_tracer(tracer):
-        def wrapper(wrapped, instance, args, kwargs):
-            return func(tracer, wrapped, instance, args, kwargs)
+        result = {}
 
+        def guard(wrapped):
+            if asyncio.iscoroutinefunction(wrapped):
+                async def guarded(*a, **kw):
+                    try:
+                        result["value"] = await wrapped(*a, **kw)
+                        return result["value"]
+                    except Exception as e:
+                        raise _WrappedCallError(e) from e
+            else:
+                def guarded(*a, **kw):
+                    try:
+                        result["value"] = wrapped(*a, **kw)
+                        return result["value"]
+                    except Exception as e:
+                        raise _WrappedCallError(e) from e
+            return guarded
+
+        def report(e):
+            logging.getLogger(func.__module__).debug(
+                "OpenLLMetry failed to trace in %s, error: %s", func.__name__, traceback.format_exc()
+            )
+            if Config.exception_logger:
+                try:
+                    Config.exception_logger(e)
+                except Exception:
+                    pass
+
+        if asyncio.iscoroutinefunction(func):
+            async def wrapper(wrapped, instance, args, kwargs):
+                try:
+                    return await func(tracer, guard(wrapped), instance, args, kwargs)
+                except _WrappedCallError as e:
+                    raise e.error from e.__cause__
+                except Exception as e:
+                    report(e)
+                    return result.get("value")
+        else:
+            def wrapper(wrapped, instance, args, kwargs):
+                try:
+                    return func(tracer, guard(wrapped), instance, args, kwargs)
+                except _WrappedCallError as e:
+                    raise e.error from e.__cause__
+                except Exception as e:
+                    report(e)
+                    return result.get("value")
         return wrapper
 
     return _with_tracer
