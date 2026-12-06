@@ -1,5 +1,6 @@
 from opentelemetry.instrumentation.replicate.utils import (
     dont_throw,
+    output_content,
     should_send_prompts,
 )
 from opentelemetry.semconv._incubating.attributes import (
@@ -56,7 +57,7 @@ def set_response_attributes(span, response):
         if isinstance(response, list):
             for index, item in enumerate(response):
                 prefix = f"{GenAIAttributes.GEN_AI_COMPLETION}.{index}"
-                _set_span_attribute(span, f"{prefix}.content", item)
+                _set_span_attribute(span, f"{prefix}.content", output_content(item))
         elif isinstance(response, str):
             _set_span_attribute(
                 span, f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content", response
