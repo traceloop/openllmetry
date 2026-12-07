@@ -12,7 +12,7 @@ from opentelemetry.instrumentation.google_generativeai import (
 def _chunk(text):
     part = SimpleNamespace(text=text)
     candidate = SimpleNamespace(
-        index=0,
+        index=None,
         content=SimpleNamespace(parts=[part], role="assistant"),
         finish_reason="STOP",
     )

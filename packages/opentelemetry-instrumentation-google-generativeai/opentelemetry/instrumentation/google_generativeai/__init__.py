@@ -104,20 +104,23 @@ def _build_from_streaming_response(
     for item in response:
         item_to_yield = item
         last_chunk = item
-        for candidate in getattr(item, "candidates", None) or []:
-            index = getattr(candidate, "index", 0)
-            entry = candidates_by_index.setdefault(
-                index, {"parts": [], "role": "", "finish_reason": None}
-            )
-            content = getattr(candidate, "content", None)
-            if content is not None:
-                entry["parts"].extend(getattr(content, "parts", None) or [])
-                role = getattr(content, "role", None)
-                if role:
-                    entry["role"] = role
-            finish_reason = getattr(candidate, "finish_reason", None)
-            if finish_reason is not None:
-                entry["finish_reason"] = finish_reason
+        if emit_events:
+            for candidate in getattr(item, "candidates", None) or []:
+                index = getattr(candidate, "index", None)
+                if index is None:
+                    index = 0
+                entry = candidates_by_index.setdefault(
+                    index, {"parts": [], "role": "", "finish_reason": None}
+                )
+                content = getattr(candidate, "content", None)
+                if content is not None:
+                    entry["parts"].extend(getattr(content, "parts", None) or [])
+                    role = getattr(content, "role", None)
+                    if role:
+                        entry["role"] = role
+                finish_reason = getattr(candidate, "finish_reason", None)
+                if finish_reason is not None:
+                    entry["finish_reason"] = finish_reason
         if not emit_events:
             t = getattr(item, "text", None)
             if isinstance(t, str):
@@ -163,20 +166,23 @@ async def _abuild_from_streaming_response(
     async for item in response:
         item_to_yield = item
         last_chunk = item
-        for candidate in getattr(item, "candidates", None) or []:
-            index = getattr(candidate, "index", 0)
-            entry = candidates_by_index.setdefault(
-                index, {"parts": [], "role": "", "finish_reason": None}
-            )
-            content = getattr(candidate, "content", None)
-            if content is not None:
-                entry["parts"].extend(getattr(content, "parts", None) or [])
-                role = getattr(content, "role", None)
-                if role:
-                    entry["role"] = role
-            finish_reason = getattr(candidate, "finish_reason", None)
-            if finish_reason is not None:
-                entry["finish_reason"] = finish_reason
+        if emit_events:
+            for candidate in getattr(item, "candidates", None) or []:
+                index = getattr(candidate, "index", None)
+                if index is None:
+                    index = 0
+                entry = candidates_by_index.setdefault(
+                    index, {"parts": [], "role": "", "finish_reason": None}
+                )
+                content = getattr(candidate, "content", None)
+                if content is not None:
+                    entry["parts"].extend(getattr(content, "parts", None) or [])
+                    role = getattr(content, "role", None)
+                    if role:
+                        entry["role"] = role
+                finish_reason = getattr(candidate, "finish_reason", None)
+                if finish_reason is not None:
+                    entry["finish_reason"] = finish_reason
         if not emit_events:
             t = getattr(item, "text", None)
             if isinstance(t, str):
