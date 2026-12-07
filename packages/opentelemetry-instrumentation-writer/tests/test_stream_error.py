@@ -43,11 +43,11 @@ def _assert_error_telemetry(span, exc):
 def test_sync_stream_records_error():
     span = Mock()
 
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RuntimeError, match="boom") as excinfo:
         for _ in _create_stream_processor(_FailingStream(), span, Mock(), 0, None, None, None, None, "chat"):
             pass
 
-    _assert_error_telemetry(span)
+    _assert_error_telemetry(span, excinfo.value)
 
 
 @pytest.mark.asyncio
