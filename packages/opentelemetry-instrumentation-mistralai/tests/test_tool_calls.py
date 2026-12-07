@@ -60,7 +60,10 @@ class FakeDeltaToolCall:
 def test_merge_streaming_tool_calls_builds_one_call_from_deltas():
     from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
 
-    merged = _merge_streaming_tool_calls(None, [FakeDeltaToolCall(0, id="call_1", name="get_weather", arguments='{"city"')])
+    merged = _merge_streaming_tool_calls(
+        None,
+        [FakeDeltaToolCall(0, id="call_1", name="get_weather", arguments='{"city"')],
+    )
     merged = _merge_streaming_tool_calls(merged, [FakeDeltaToolCall(0, arguments=': "Paris"}')])
 
     assert merged == [
