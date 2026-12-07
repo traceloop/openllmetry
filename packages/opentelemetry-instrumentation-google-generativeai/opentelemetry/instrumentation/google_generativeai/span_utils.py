@@ -322,13 +322,13 @@ def _map_dict_part(p):
 async def _process_content_item(content_item, span):
     parts_acc = []
     if isinstance(content_item, dict):
-        for p in content_item.get("parts", []):
+        for p in content_item.get("parts") or []:
             if isinstance(p, dict):
                 parts_acc.append(_map_dict_part(p))
             else:
                 parts_acc.extend(await _parts_from_genai_part_async(p, span, 0))
     elif hasattr(content_item, "parts"):
-        for part_index, part in enumerate(content_item.parts):
+        for part_index, part in enumerate(content_item.parts or []):
             parts_acc.extend(await _parts_from_genai_part_async(part, span, part_index))
     elif isinstance(content_item, str):
         parts_acc.append({"type": "text", "content": content_item})
@@ -365,13 +365,13 @@ async def _process_argument(argument, span):
 def _process_content_item_sync(content_item, span):
     parts_acc = []
     if isinstance(content_item, dict):
-        for p in content_item.get("parts", []):
+        for p in content_item.get("parts") or []:
             if isinstance(p, dict):
                 parts_acc.append(_map_dict_part(p))
             else:
                 parts_acc.extend(_parts_from_genai_part_sync(p, span, 0))
     elif hasattr(content_item, "parts"):
-        for part_index, part in enumerate(content_item.parts):
+        for part_index, part in enumerate(content_item.parts or []):
             parts_acc.extend(_parts_from_genai_part_sync(part, span, part_index))
     elif isinstance(content_item, str):
         parts_acc.append({"type": "text", "content": content_item})
@@ -438,6 +438,15 @@ def _output_messages_from_generate_response(span, response):
     return messages
 
 
+def _contents_as_list(contents):
+    """Normalise non-str `contents` (list, tuple, single Content or dict) to a list."""
+    if isinstance(contents, (list, tuple)):
+        return list(contents)
+    if isinstance(contents, dict) or hasattr(contents, "parts"):
+        return [contents]
+    return []
+
+
 @dont_throw
 async def set_input_attributes(span, args, kwargs, llm_model):
     if not span.is_recording():
@@ -455,8 +464,8 @@ async def set_input_attributes(span, args, kwargs, llm_model):
                     "parts": [{"type": "text", "content": contents}],
                 }
             )
-        elif isinstance(contents, list):
-            for content_item in contents:
+        else:
+            for content_item in _contents_as_list(contents):
                 parts = await _process_content_item(content_item, span)
                 if parts:
                     messages.append(
@@ -506,8 +515,8 @@ def set_input_attributes_sync(span, args, kwargs, llm_model):
                     "parts": [{"type": "text", "content": contents}],
                 }
             )
-        elif isinstance(contents, list):
-            for content in contents:
+        else:
+            for content in _contents_as_list(contents):
                 parts = _process_content_item_sync(content, span)
                 if parts:
                     messages.append(
