@@ -212,12 +212,17 @@ def _is_truthy(value):
     return str(value).strip().lower() in ("true", "1", "yes", "on")
 
 
+OTEL_CAPTURE_MESSAGE_CONTENT = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
+
+
 def should_send_prompts() -> bool:
     """Determine if LLM content tracing should be enabled.
 
     Content includes not only prompts, but also responses.
     """
-    env_setting = os.getenv(TRACELOOP_TRACE_CONTENT, "true")
+    env_setting = os.getenv(TRACELOOP_TRACE_CONTENT)
+    if env_setting is None:
+        env_setting = os.getenv(OTEL_CAPTURE_MESSAGE_CONTENT, "true")
     override = context_api.get_value("override_enable_content_tracing")
     return _is_truthy(env_setting) or _is_truthy(override)
 
