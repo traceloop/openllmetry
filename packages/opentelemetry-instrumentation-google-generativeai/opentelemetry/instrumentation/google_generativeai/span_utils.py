@@ -649,10 +649,14 @@ def _system_instruction_from_kwargs(kwargs):
 
 
 def _system_instruction_to_parts(si, span):
-    """OTel: flat array of parts for gen_ai.system_instructions."""
-    if isinstance(si, list):
-        si = {"parts": si}
-    return _process_content_item_sync(si, span)
+    """OTel: flat array of parts for gen_ai.system_instructions.
+
+    ``si`` may be a string, content (``Content`` or ``{"parts": [...]}``), a single part
+    (``Part`` or ``{"text": ...}``) or a list of parts; parts are wrapped as content.
+    """
+    if isinstance(si, str) or hasattr(si, "parts") or (isinstance(si, dict) and "parts" in si):
+        return _process_content_item_sync(si, span)
+    return _process_content_item_sync({"parts": si if isinstance(si, list) else [si]}, span)
 
 
 def _tool_definitions_from_kwargs(kwargs):
