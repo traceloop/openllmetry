@@ -5,12 +5,25 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from opentelemetry.instrumentation.anthropic import _aset_token_usage
+from opentelemetry.instrumentation.anthropic import (
+    _ahandle_response,
+    _aset_token_usage,
+    _handle_response,
+)
+from opentelemetry.instrumentation.anthropic.config import Config
 from opentelemetry.instrumentation.anthropic.span_utils import aset_response_attributes
 from opentelemetry.instrumentation.anthropic.utils import ashared_metrics_attributes
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+
+
+class _RawResponse:
+    def __init__(self, parsed):
+        self._parsed = parsed
+
+    def parse(self):
+        return self._parsed
 
 
 class _AsyncRawResponse:
@@ -78,3 +91,31 @@ def test_aset_token_usage_awaits_async_parse():
     assert recorded == [7, 12]
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 12
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 7
+
+
+def _choice_events(event_logger):
+    return [
+        call.args[0]
+        for call in event_logger.emit.call_args_list
+        if call.args[0].event_name == "gen_ai.choice"
+    ]
+
+
+def test_ahandle_response_emits_choice_for_async_raw_response(monkeypatch):
+    monkeypatch.setattr(Config, "use_legacy_attributes", False)
+    event_logger = MagicMock()
+
+    asyncio.run(_ahandle_response(_span(), event_logger, _AsyncRawResponse(_message())))
+
+    (choice,) = _choice_events(event_logger)
+    assert choice.body["message"]["content"] == "Hello"
+
+
+def test_handle_response_emits_choice_for_raw_response(monkeypatch):
+    monkeypatch.setattr(Config, "use_legacy_attributes", False)
+    event_logger = MagicMock()
+
+    _handle_response(_span(), event_logger, _RawResponse(_message()))
+
+    (choice,) = _choice_events(event_logger)
+    assert choice.body["message"]["content"] == "Hello"
