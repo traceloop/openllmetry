@@ -1,4 +1,3 @@
-import pytest
 from opentelemetry.instrumentation.ollama.event_emitter import (
     emit_choice_events,
     emit_message_events,
