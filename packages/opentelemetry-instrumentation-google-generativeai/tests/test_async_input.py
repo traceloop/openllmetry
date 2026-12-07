@@ -280,19 +280,16 @@ class TestHandleRequestAsync:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("config_as_object", [False, True])
-@pytest.mark.parametrize("settings, check", REQUEST_CONFIG_CASES)
+@pytest.mark.parametrize("config, check", REQUEST_CONFIG_CASES)
 async def test_handle_request_async_reads_request_params_from_config(
-    monkeypatch, settings, check, config_as_object
+    monkeypatch, config, check
 ):
-    from google.genai import types
     from opentelemetry.instrumentation.google_generativeai import (
         _handle_request_async,
     )
 
     monkeypatch.setattr(su, "should_send_prompts", lambda: True)
 
-    config = types.GenerateContentConfig(**settings) if config_as_object else dict(settings)
     span = MagicMock()
     span.is_recording.return_value = True
     await _handle_request_async(

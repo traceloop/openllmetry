@@ -556,9 +556,11 @@ def set_model_request_attributes(span, kwargs, llm_model):
     _set_span_attribute(
         span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, _request_param(kwargs, "top_p")
     )
-    _set_span_attribute(
-        span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, _request_param(kwargs, "top_k")
-    )
+    top_k = _request_param(kwargs, "top_k")
+    if isinstance(top_k, int) and not isinstance(top_k, bool):
+        # The SDK types top_k as float; keep dict and object configs consistent.
+        top_k = float(top_k)
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, top_k)
     _set_span_attribute(
         span,
         GenAIAttributes.GEN_AI_REQUEST_PRESENCE_PENALTY,
@@ -600,7 +602,7 @@ def set_model_request_attributes(span, kwargs, llm_model):
             pass
 
     if should_send_prompts():
-        si = _system_instruction_from_kwargs(kwargs)
+        si = _request_param(kwargs, "system_instruction")
         if si is not None:
             try:
                 parts = _system_instruction_to_parts(si, span)
@@ -621,7 +623,11 @@ def set_model_request_attributes(span, kwargs, llm_model):
                     GenAIAttributes.GEN_AI_TOOL_DEFINITIONS,
                     json.dumps(
                         tools,
-                        default=lambda o: o.model_dump(exclude_none=True, mode="json"),
+                        default=lambda o: (
+                            o.model_dump(exclude_none=True, mode="json")
+                            if hasattr(o, "model_dump")
+                            else str(o)
+                        ),
                     ),
                 )
             except Exception:
@@ -641,11 +647,6 @@ def _request_param(kwargs, key):
             value = config.get(head + "".join(word.capitalize() for word in rest))
         return value
     return getattr(config, key, None)
-
-
-def _system_instruction_from_kwargs(kwargs):
-    """Top-level kwarg or unified-client ``config.system_instruction``."""
-    return _request_param(kwargs, "system_instruction")
 
 
 def _system_instruction_to_parts(si, span):

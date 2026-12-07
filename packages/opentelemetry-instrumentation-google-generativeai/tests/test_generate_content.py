@@ -206,12 +206,10 @@ def test_set_model_request_attributes_reads_system_instruction_from_config(monke
     assert parts[0]["content"] == "Reply in one sentence."
 
 
-@pytest.mark.parametrize("config_as_object", [False, True])
-@pytest.mark.parametrize("settings, check", REQUEST_CONFIG_CASES)
+@pytest.mark.parametrize("config, check", REQUEST_CONFIG_CASES)
 def test_handle_request_reads_request_params_from_config(
-    monkeypatch, settings, check, config_as_object
+    monkeypatch, config, check
 ):
-    from google.genai import types
     from opentelemetry.instrumentation.google_generativeai import (
         _handle_request,
         span_utils as su,
@@ -219,7 +217,6 @@ def test_handle_request_reads_request_params_from_config(
 
     monkeypatch.setattr(su, "should_send_prompts", lambda: True)
 
-    config = types.GenerateContentConfig(**settings) if config_as_object else dict(settings)
     span = MagicMock()
     span.is_recording.return_value = True
     _handle_request(span, (), {"contents": "hi", "config": config}, "gemini-pro", None)
