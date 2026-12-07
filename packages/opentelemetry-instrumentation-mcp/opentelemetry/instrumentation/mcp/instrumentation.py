@@ -252,25 +252,6 @@ class McpInstrumentor(BaseInstrumentor):
                 method = getattr(root, "method", None)
                 params = getattr(root, "params", None)
 
-                # Handle trace context propagation
-                carrier = {}
-                TraceContextTextMapPropagator().inject(carrier)
-                # inject() writes no traceparent when there is no span current
-                # (an invalid span context) -- there is then no context to
-                # propagate, so leaving the request alone is the right outcome,
-                # not a degraded one. A sampled-out span does still propagate,
-                # with the sampled flag clear.
-                traceparent = carrier.get("traceparent")
-                if params is not None and traceparent is not None:
-                    # The MCP SDK only fills _meta when a progress_callback is
-                    # passed, so an ordinary call has none: create it, and
-                    # otherwise merge into the existing one (progressToken).
-                    if getattr(params, "meta", None) is None:
-                        from mcp.types import RequestParams
-
-                        params.meta = RequestParams.Meta()
-                    params.meta.traceparent = traceparent
-
             # Call the original method. Nothing from here on catches what it
             # raises or returns: a failed extraction above just leaves method
             # None, and the request still goes out.
@@ -280,7 +261,7 @@ class McpInstrumentor(BaseInstrumentor):
                 )
             else:
                 return await self._handle_mcp_method(
-                    tracer, method, request, args, kwargs, wrapped
+                    tracer, method, request, params, args, kwargs, wrapped
                 )
 
         return traced_method
@@ -454,11 +435,14 @@ class McpInstrumentor(BaseInstrumentor):
                             SpanAttributes.TRACELOOP_ENTITY_INPUT, str(clean_input)
                         )
 
+            _inject_trace_context(params)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=True
             )
 
-    async def _handle_mcp_method(self, tracer, method, request, args, kwargs, wrapped):
+    async def _handle_mcp_method(
+        self, tracer, method, request, params, args, kwargs, wrapped
+    ):
         """Handle non-tool MCP methods with simple serialization"""
         with guarded_span(
             logger,
@@ -475,6 +459,7 @@ class McpInstrumentor(BaseInstrumentor):
                     span.set_attribute(
                         SpanAttributes.TRACELOOP_ENTITY_INPUT, f"{serialize(request)}"
                     )
+            _inject_trace_context(params)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=False
             )
@@ -641,6 +626,36 @@ class McpInstrumentor(BaseInstrumentor):
                     return {"result": str(result)}
         except Exception:
             return {}
+
+
+def _inject_trace_context(params):
+    """Write the current trace context into the request's ``_meta``.
+
+    Called inside the client span, so the server's span becomes its child rather
+    than its sibling, and after the input attribute is recorded, so the injected
+    ``_meta`` never shows up as caller input. Guarded: a failure here leaves the
+    request unpropagated, and the call still goes out.
+    """
+    with guard_trace(logger, "mcp.client.send_request inject"):
+        if params is None:
+            return
+        carrier = {}
+        TraceContextTextMapPropagator().inject(carrier)
+        # inject() writes no traceparent when there is no span current (an
+        # invalid span context) -- there is then no context to propagate, so
+        # leaving the request alone is the right outcome, not a degraded one. A
+        # sampled-out span does still propagate, with the sampled flag clear.
+        traceparent = carrier.get("traceparent")
+        if traceparent is None:
+            return
+        # The MCP SDK only fills _meta when a progress_callback is passed, so an
+        # ordinary call has none: create it, and otherwise merge into the
+        # existing one (progressToken).
+        if getattr(params, "meta", None) is None:
+            from mcp.types import RequestParams
+
+            params.meta = RequestParams.Meta()
+        params.meta.traceparent = traceparent
 
 
 def serialize(request, depth=0, max_depth=4):

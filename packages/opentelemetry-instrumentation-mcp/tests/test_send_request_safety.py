@@ -33,7 +33,7 @@ from opentelemetry.instrumentation.mcp.instrumentation import InstrumentedStream
 from opentelemetry.instrumentation.mcp.utils import Config, guarded_span
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
-from opentelemetry.trace import INVALID_SPAN, StatusCode
+from opentelemetry.trace import INVALID_SPAN, NoOpTracer, StatusCode
 
 logger = logging.getLogger(__name__)
 
@@ -224,13 +224,17 @@ async def test_non_tool_method_result_is_returned(tracer_provider):
     assert returned is result
 
 
-async def test_tool_call_with_meta_outside_any_span_returns_the_result(tracer_provider):
-    """inject() writes no traceparent with no span current -- the KeyError path."""
+async def test_tool_call_with_meta_and_no_span_returns_the_result():
+    """inject() writes no traceparent with no valid span current -- the KeyError path.
+
+    The client span is current at injection time, so "no span" needs a tracer that
+    produces none: with a no-op tracer the current span is INVALID_SPAN.
+    """
     result = _ok_result()
     meta = SimpleNamespace(traceparent=None)
     request = _request(meta=meta)
     instrumentor = McpInstrumentor()
-    returned = await instrumentor.patch_mcp_client(tracer_provider.get_tracer(__name__))(
+    returned = await instrumentor.patch_mcp_client(NoOpTracer())(
         _returning(result), None, (request,), {}
     )
     assert returned is result
@@ -265,6 +269,28 @@ def _trace_id(span):
     return format(span.get_span_context().trace_id, "032x")
 
 
+def _span_id(span):
+    return format(span.get_span_context().span_id, "016x")
+
+
+def _finished(span_exporter, name):
+    (span,) = [s for s in span_exporter.get_finished_spans() if s.name == name]
+    return span
+
+
+def _assert_parented_by(traceparent, client_span, caller=None):
+    """The server's parent must be the client span, not the caller's span.
+
+    Comparing trace ids alone cannot tell the two apart: they share a trace.
+    """
+    _, trace_id, span_id, _ = traceparent.split("-")
+    assert span_id == _span_id(client_span)
+    assert trace_id == _trace_id(client_span)
+    if caller is not None:
+        assert trace_id == _trace_id(caller)
+        assert span_id != _span_id(caller)
+
+
 async def test_tool_call_without_meta_gets_traceparent(tracer_provider, span_exporter):
     result = _ok_result()
     request = _call_tool_request()
@@ -277,11 +303,11 @@ async def test_tool_call_without_meta_gets_traceparent(tracer_provider, span_exp
     assert request.root.params.meta is not None
     dumped = request.model_dump(by_alias=True, exclude_none=True)
     traceparent = dumped["params"]["_meta"]["traceparent"]
-    assert traceparent.split("-")[1] == _trace_id(caller)
+    _assert_parented_by(traceparent, _finished(span_exporter, "mytool.tool"), caller)
     assert [s.name for s in span_exporter.get_finished_spans()] == ["mytool.tool", "caller"]
 
 
-async def test_request_keyword_without_meta_gets_traceparent(tracer_provider):
+async def test_request_keyword_without_meta_gets_traceparent(tracer_provider, span_exporter):
     from mcp.types import CallToolRequest, CallToolRequestParams
 
     result = _ok_result()
@@ -294,10 +320,12 @@ async def test_request_keyword_without_meta_gets_traceparent(tracer_provider):
     assert returned is result
     traceparent = request.params.meta.traceparent
     assert traceparent.startswith("00-")
-    assert traceparent.split("-")[1] == _trace_id(caller)
+    _assert_parented_by(traceparent, _finished(span_exporter, "mytool.tool"), caller)
 
 
-async def test_existing_meta_keeps_progress_token_and_gets_traceparent(tracer_provider):
+async def test_existing_meta_keeps_progress_token_and_gets_traceparent(
+    tracer_provider, span_exporter
+):
     from mcp.types import RequestParams
 
     meta = RequestParams.Meta(progressToken="tok-1")
@@ -310,18 +338,32 @@ async def test_existing_meta_keeps_progress_token_and_gets_traceparent(tracer_pr
     assert request.root.params.meta is meta
     dumped = request.model_dump(by_alias=True, exclude_none=True)["params"]["_meta"]
     assert dumped["progressToken"] == "tok-1"
-    assert dumped["traceparent"].split("-")[1] == _trace_id(caller)
+    _assert_parented_by(dumped["traceparent"], _finished(span_exporter, "mytool.tool"), caller)
 
 
-async def test_tool_call_without_meta_outside_any_span_adds_no_meta(tracer_provider):
+async def test_tool_call_without_meta_and_no_span_adds_no_meta():
+    """No valid span current (a no-op tracer): there is nothing to propagate."""
     result = _ok_result()
     request = _call_tool_request()
-    returned = await McpInstrumentor().patch_mcp_client(tracer_provider.get_tracer(__name__))(
+    returned = await McpInstrumentor().patch_mcp_client(NoOpTracer())(
         _returning(result), None, (request,), {}
     )
     assert returned is result
     assert request.root.params.meta is None
     assert "_meta" not in request.model_dump(by_alias=True, exclude_none=True)["params"]
+
+
+async def test_tool_call_outside_any_caller_span_propagates_the_client_span(
+    tracer_provider, span_exporter
+):
+    """With no caller span, the client span is the root, and the server's parent."""
+    request = _call_tool_request()
+    await McpInstrumentor().patch_mcp_client(tracer_provider.get_tracer(__name__))(
+        _returning(_ok_result()), None, (request,), {}
+    )
+    client = _finished(span_exporter, "mytool.tool")
+    assert client.parent is None
+    _assert_parented_by(request.root.params.meta.traceparent, client)
 
 
 async def test_non_tool_request_without_meta_gets_traceparent(tracer_provider, span_exporter):
@@ -335,8 +377,49 @@ async def test_non_tool_request_without_meta_gets_traceparent(tracer_provider, s
             _returning(result), None, (request,), {}
         )
     assert returned is result
-    assert request.root.params.meta.traceparent.split("-")[1] == _trace_id(caller)
+    _assert_parented_by(
+        request.root.params.meta.traceparent, _finished(span_exporter, "prompts/get.mcp"), caller
+    )
     assert [s.name for s in span_exporter.get_finished_spans()] == ["prompts/get.mcp", "caller"]
+
+
+async def test_non_tool_request_input_does_not_record_the_injected_meta(
+    tracer_provider, span_exporter, monkeypatch
+):
+    """The traceparent is propagation data, not caller input: keep it off the input attribute."""
+    from mcp.types import ClientRequest, GetPromptRequest, GetPromptRequestParams
+
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
+    request = ClientRequest(GetPromptRequest(params=GetPromptRequestParams(name="myprompt")))
+    tracer = tracer_provider.get_tracer(__name__)
+    with tracer.start_as_current_span("caller"):
+        await McpInstrumentor().patch_mcp_client(tracer)(
+            _returning(SimpleNamespace(messages=[])), None, (request,), {}
+        )
+    assert request.root.params.meta.traceparent is not None, "the request is still propagated"
+    recorded = _finished(span_exporter, "prompts/get.mcp").attributes[
+        SpanAttributes.TRACELOOP_ENTITY_INPUT
+    ]
+    assert "myprompt" in recorded
+    assert "traceparent" not in recorded
+
+
+async def test_tool_call_input_does_not_record_the_injected_meta(
+    tracer_provider, span_exporter, monkeypatch
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
+    request = _call_tool_request()
+    tracer = tracer_provider.get_tracer(__name__)
+    with tracer.start_as_current_span("caller"):
+        await McpInstrumentor().patch_mcp_client(tracer)(
+            _returning(_ok_result()), None, (request,), {}
+        )
+    assert request.root.params.meta.traceparent is not None, "the request is still propagated"
+    recorded = _finished(span_exporter, "mytool.tool").attributes[
+        SpanAttributes.TRACELOOP_ENTITY_INPUT
+    ]
+    assert "mytool" in recorded
+    assert "traceparent" not in recorded
 
 
 class _FrozenParams:
