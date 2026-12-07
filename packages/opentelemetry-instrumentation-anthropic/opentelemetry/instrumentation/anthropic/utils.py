@@ -18,6 +18,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
 _PYDANTIC_VERSION = version("pydantic")
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
+OTEL_CAPTURE_MESSAGE_CONTENT = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
 
 
 def set_span_attribute(span, name, value):
@@ -28,9 +29,13 @@ def set_span_attribute(span, name, value):
 
 
 def should_send_prompts():
+    env_setting = os.getenv(TRACELOOP_TRACE_CONTENT)
+    if env_setting is None:
+        env_setting = os.getenv(OTEL_CAPTURE_MESSAGE_CONTENT, "true")
     return (
-        os.getenv(TRACELOOP_TRACE_CONTENT) or "true"
-    ).lower() == "true" or context_api.get_value("override_enable_content_tracing")
+        env_setting.strip().lower() in ("true", "1", "yes", "on")
+        or context_api.get_value("override_enable_content_tracing")
+    )
 
 
 def dont_throw(func):
