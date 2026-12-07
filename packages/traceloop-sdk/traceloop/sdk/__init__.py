@@ -127,22 +127,22 @@ class Traceloop:
             use_attributes = use_legacy_attributes
         if use_attributes is None:
             use_attributes = True
-        if not enabled:
+        if not enabled or not is_tracing_enabled():
             TracerWrapper.set_disabled(True)
+            disabled_via = (
+                "init flag" if not enabled else "TRACELOOP_TRACING_ENABLED"
+            )
             print(
                 Fore.YELLOW
-                + "Traceloop instrumentation is disabled via init flag"
+                + f"Traceloop instrumentation is disabled via {disabled_via}"
                 + Fore.RESET
             )
             return
+        TracerWrapper.set_disabled(False)
 
         api_endpoint = os.getenv("TRACELOOP_BASE_URL") or api_endpoint
         api_key = os.getenv("TRACELOOP_API_KEY") or api_key
         Traceloop.__app_name = app_name
-
-        if not is_tracing_enabled():
-            print(Fore.YELLOW + "Tracing is disabled" + Fore.RESET)
-            return
 
         if trace_content is not None:
             os.environ["TRACELOOP_TRACE_CONTENT"] = (
