@@ -120,7 +120,7 @@ class PromptRegistryClient:
                         if content.type == "text":
                             template = self._jinja_env.from_string(content.text)
                             template_variables = meta.find_undeclared_variables(
-                                self._jinja_env.parse(msg.template)
+                                self._jinja_env.parse(content.text)
                             )
                             missing_variables = template_variables.difference(
                                 set(args.keys())
