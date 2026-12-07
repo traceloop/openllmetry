@@ -32,10 +32,12 @@ class _FailingAsyncStream:
         raise RuntimeError("boom")
 
 
-def _assert_error_telemetry(span):
+def _assert_error_telemetry(span, exc):
     span.set_attribute.assert_any_call(ERROR_TYPE, "RuntimeError")
-    span.record_exception.assert_called_once()
-    assert span.set_status.call_args.args[0].status_code.name == "ERROR"
+    span.record_exception.assert_called_once_with(exc)
+    status = span.set_status.call_args.args[0]
+    assert status.status_code.name == "ERROR"
+    assert status.description == "boom"
 
 
 def test_sync_stream_records_error():
@@ -52,10 +54,10 @@ def test_sync_stream_records_error():
 async def test_async_stream_records_error():
     span = Mock()
 
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RuntimeError, match="boom") as excinfo:
         async for _ in _create_async_stream_processor(
             _FailingAsyncStream(), span, Mock(), 0, None, None, None, None, "chat"
         ):
             pass
 
-    _assert_error_telemetry(span)
+    _assert_error_telemetry(span, excinfo.value)
