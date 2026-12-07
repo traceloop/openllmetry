@@ -25,6 +25,8 @@ from opentelemetry.instrumentation.anthropic.streaming import (
     WrappedMessageStreamManager,
 )
 from opentelemetry.instrumentation.anthropic.utils import (
+    _aextract_response_data,
+    _extract_response_data,
     acount_prompt_tokens_from_request,
     count_prompt_tokens_from_request,
     dont_throw,
@@ -507,7 +509,7 @@ async def _ahandle_input(span: Span, event_logger: Optional[Logger], kwargs):
 @dont_throw
 async def _ahandle_response(span: Span, event_logger: Optional[Logger], response):
     if should_emit_events():
-        emit_response_events(event_logger, response)
+        emit_response_events(event_logger, await _aextract_response_data(response))
     else:
         if not span.is_recording():
             return
@@ -521,7 +523,7 @@ async def _ahandle_response(span: Span, event_logger: Optional[Logger], response
 @dont_throw
 def _handle_response(span: Span, event_logger: Optional[Logger], response):
     if should_emit_events():
-        emit_response_events(event_logger, response)
+        emit_response_events(event_logger, _extract_response_data(response))
     else:
         if not span.is_recording():
             return
