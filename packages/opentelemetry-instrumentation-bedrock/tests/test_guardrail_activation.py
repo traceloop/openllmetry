@@ -15,3 +15,7 @@ def test_intervened_guardrail_action_is_activation():
 
 def test_guardrail_stop_reason_is_activation():
     assert is_guardrail_activated({"stopReason": "guardrail_intervened"})
+
+
+def test_guardrail_trace_without_action_is_activation():
+    assert is_guardrail_activated({"trace": {"guardrail": {"inputAssessment": {}}}})

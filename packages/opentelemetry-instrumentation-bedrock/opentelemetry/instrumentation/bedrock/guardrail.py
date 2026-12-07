@@ -31,7 +31,16 @@ def is_guardrail_activated(response):
                 return True
     if response.get("stopReason") == "guardrail_intervened":
         return True
-    return response.get("amazon-bedrock-guardrailAction") not in (None, "NONE")
+    action = response.get("amazon-bedrock-guardrailAction")
+    if action is not None:
+        return action != "NONE"
+    # Some response shapes omit the action key but still carry the guardrail
+    # trace, as in the converse stream path. Treat that trace as activation.
+    for key in ("amazon-bedrock-trace", "trace"):
+        trace = response.get(key)
+        if isinstance(trace, dict) and "guardrail" in trace:
+            return True
+    return False
 
 
 def handle_invoke_metrics(t: Type, guardrail, attrs, metric_params):
