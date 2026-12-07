@@ -389,6 +389,78 @@ async def test_writer_tolerates_non_text_error_content(span_exporter, tracer_pro
     )
 
 
+def _error_response(shape):
+    """An isError response whose result is a raw JSON dict (what a JSONRPCResponse
+    carries), a model object, or a model object wrapped in a RootModel."""
+    from pydantic import RootModel
+
+    if shape == "dict":
+        return JSONRPCMessage(
+            JSONRPCResponse(
+                jsonrpc="2.0",
+                id=1,
+                result={"isError": True, "content": [{"type": "text", "text": "boom"}]},
+            )
+        )
+    result = CallToolResult(content=[TextContent(type="text", text="boom")], isError=True)
+    if shape == "root_model":
+        result = RootModel[CallToolResult](result)
+    return SimpleNamespace(root=SimpleNamespace(id=1, result=result))
+
+
+@pytest.mark.parametrize("shape", ["dict", "object", "root_model"])
+async def test_writer_marks_an_object_error_result(
+    span_exporter, tracer_provider, caplog, shape
+):
+    """isError and the error text are keys on a raw JSON dict and attributes on a
+    model object, read through a RootModel wrapper's .root; `"isError" in result`
+    raises on an object."""
+    sink = _Sink()
+    response = _error_response(shape)
+    with caplog.at_level(logging.WARNING):
+        await InstrumentedStreamWriter(sink, tracer_provider.get_tracer(__name__)).send(response)
+    assert sink.sent == [response]
+    span = span_exporter.get_finished_spans()[0]
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "tool_error"
+    assert "boom" in span.status.description
+    assert _instrumentation_records(caplog) == [], caplog.text
+
+
+async def test_writer_withholds_the_error_text_without_content_capture(
+    span_exporter, tracer_provider, monkeypatch
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+    sink = _Sink()
+    await InstrumentedStreamWriter(sink, tracer_provider.get_tracer(__name__)).send(
+        _error_response("dict")
+    )
+    span = span_exporter.get_finished_spans()[0]
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "tool_error"
+    assert not span.status.description
+
+
+async def test_writer_keeps_the_error_status_for_unreadable_content(
+    span_exporter, tracer_provider
+):
+    """Content that cannot be indexed fails the error-text lookup; the span is
+    still ERROR, because the status is set before the text is read."""
+    sink = _Sink()
+    response = JSONRPCMessage(
+        JSONRPCResponse(
+            jsonrpc="2.0",
+            id=1,
+            result={"isError": True, "content": {"type": "text", "text": "boom"}},
+        )
+    )
+    await InstrumentedStreamWriter(sink, tracer_provider.get_tracer(__name__)).send(response)
+    assert sink.sent == [response]
+    span = span_exporter.get_finished_spans()[0]
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "tool_error"
+
+
 def _task_call(result):
     """fastmcp 3's call_tool(task=True): the request goes in as the `request`
     keyword and the result comes back wrapped in a RootModel union
