@@ -16,11 +16,13 @@ def _failing_stream():
 def test_sync_v2_stream_records_error():
     span = Mock()
 
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RuntimeError, match="boom") as excinfo:
         for _ in process_chat_v2_streaming_response(span, Mock(), LLMRequestTypeValues.CHAT, _failing_stream()):
             pass
 
     span.set_attribute.assert_any_call(ERROR_TYPE, "RuntimeError")
-    span.record_exception.assert_called_once()
-    assert span.set_status.call_args.args[0].status_code.name == "ERROR"
+    span.record_exception.assert_called_once_with(excinfo.value)
+    status = span.set_status.call_args.args[0]
+    assert status.status_code.name == "ERROR"
+    assert status.description == "boom"
     span.end.assert_called_once()
