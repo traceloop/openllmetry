@@ -767,6 +767,9 @@ class _SyncBodyView:
 @dont_throw
 def _handle_converse(span, kwargs, response, metric_params, event_logger):
     (provider, model_vendor, model) = _get_vendor_model(kwargs.get("modelId"))
+    metric_params.vendor = provider
+    metric_params.model = model
+    metric_params.is_stream = False
     guardrail_converse(span, response, provider, model, metric_params)
 
     set_converse_model_span_attributes(span, provider, model, kwargs)
@@ -785,6 +788,9 @@ def _handle_converse(span, kwargs, response, metric_params, event_logger):
 @dont_throw
 def _handle_converse_stream(span, kwargs, response, metric_params, event_logger):
     (provider, model_vendor, model) = _get_vendor_model(kwargs.get("modelId"))
+    metric_params.vendor = provider
+    metric_params.model = model
+    metric_params.is_stream = True
 
     set_converse_model_span_attributes(span, provider, model, kwargs)
 
@@ -861,6 +867,9 @@ def _handle_async_converse_stream(span, kwargs, response, metric_params, event_l
     """Async variant of _handle_converse_stream — `_parse_event` is a coroutine
     in aiobotocore, so the wrapper must await it before inspecting the event."""
     (provider, model_vendor, model) = _get_vendor_model(kwargs.get("modelId"))
+    metric_params.vendor = provider
+    metric_params.model = model
+    metric_params.is_stream = True
 
     set_converse_model_span_attributes(span, provider, model, kwargs)
 

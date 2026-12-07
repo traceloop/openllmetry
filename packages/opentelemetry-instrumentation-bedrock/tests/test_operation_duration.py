@@ -7,6 +7,8 @@ client's age instead of the call's latency (issue #4502).
 """
 
 import time
+
+import pytest
 from typing import Any
 
 from opentelemetry.instrumentation.bedrock import MetricParams, _instrumented_converse
@@ -73,4 +75,61 @@ def test_operation_duration_measures_the_call_not_the_client_age():
     wrapped(modelId=MODEL_ID, messages=[{"role": "user", "content": [{"text": "ping"}]}])
 
     # The call takes microseconds; a client-age based value is ~3600 seconds.
+    assert _duration_sum(reader) < 10
+
+
+class _FakeStream:
+    def _parse_event(self, event):
+        return event
+
+
+class _FakeAsyncStream:
+    async def _parse_event(self, event):
+        return event
+
+
+def test_stream_operation_duration_measures_the_call():
+    from opentelemetry.instrumentation.bedrock import _instrumented_converse_stream
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    meter = provider.get_meter(__name__)
+    metric_params = _metric_params(meter)
+    metric_params.start_time = time.time() - 3600
+
+    response = {"stream": _FakeStream()}
+
+    def fake_converse_stream(**kwargs):
+        return response
+
+    wrapped = _instrumented_converse_stream(
+        fake_converse_stream, TracerProvider().get_tracer(__name__), metric_params, None
+    )
+    wrapped(modelId=MODEL_ID, messages=[])
+    response["stream"]._parse_event({"metadata": CONVERSE_RESPONSE})
+
+    assert _duration_sum(reader) < 10
+
+
+@pytest.mark.asyncio
+async def test_async_stream_operation_duration_measures_the_call():
+    from opentelemetry.instrumentation.bedrock import _instrumented_async_converse_stream
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    meter = provider.get_meter(__name__)
+    metric_params = _metric_params(meter)
+    metric_params.start_time = time.time() - 3600
+
+    response = {"stream": _FakeAsyncStream()}
+
+    async def fake_converse_stream(**kwargs):
+        return response
+
+    wrapped = _instrumented_async_converse_stream(
+        fake_converse_stream, TracerProvider().get_tracer(__name__), metric_params, None
+    )
+    await wrapped(modelId=MODEL_ID, messages=[])
+    await response["stream"]._parse_event({"metadata": CONVERSE_RESPONSE})
+
     assert _duration_sum(reader) < 10
