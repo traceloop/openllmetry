@@ -1,4 +1,4 @@
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -20,7 +20,7 @@ class _FakeAsyncStream:
     def __init__(self):
         self.closed = False
 
-    async def aclose(self):
+    async def close(self):
         self.closed = True
 
 
@@ -41,7 +41,37 @@ async def test_async_aclose_completes_instrumentation():
     stream = AnthropicAsyncStream(Mock(), wrapped, Mock(), 0)
     stream._complete_instrumentation = Mock()
 
-    await stream.aclose()
+    await stream.close()
 
     assert wrapped.closed
     stream._complete_instrumentation.assert_called_once()
+
+
+def test_sync_close_failure_is_recorded():
+    class _BrokenStream:
+        def close(self):
+            raise RuntimeError("close failed")
+
+    stream = AnthropicStream(Mock(), _BrokenStream(), Mock(), 0)
+    stream._complete_instrumentation = Mock()
+
+    with (
+        pytest.raises(RuntimeError, match="close failed"),
+        patch("opentelemetry.instrumentation.anthropic.streaming._handle_stream_error") as handle_stream_error,
+    ):
+        stream.close()
+
+    handle_stream_error.assert_called_once()
+    stream._complete_instrumentation.assert_not_called()
+
+
+def test_sync_close_ends_span_when_completion_raises():
+    stream = AnthropicStream(Mock(), _FakeStream(), Mock(), 0)
+
+    with patch(
+        "opentelemetry.instrumentation.anthropic.streaming._handle_streaming_response",
+        side_effect=RuntimeError("partial tool args"),
+    ):
+        stream.close()
+
+    stream._span.end.assert_called_once()

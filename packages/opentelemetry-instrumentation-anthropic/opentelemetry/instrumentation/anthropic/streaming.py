@@ -1,3 +1,4 @@
+import inspect
 import logging
 import time
 from typing import Optional
@@ -229,10 +230,14 @@ class AnthropicStream(ObjectProxy):
 
     def close(self):
         try:
-            return self.__wrapped__.close()
-        finally:
+            result = self.__wrapped__.close()
+        except Exception as e:
+            _handle_stream_error(self, e)
+            raise
+        else:
             if not self._instrumentation_completed:
                 self._complete_instrumentation()
+            return result
 
 
     def __getattr__(self, name):
@@ -287,42 +292,45 @@ class AnthropicStream(ObjectProxy):
         _process_response_item(item, self._complete_response)
         return item
 
+    @dont_throw
     def _handle_completion(self):
         """Handle completion logic"""
-        metric_attributes = shared_metrics_attributes(self._complete_response)
-        set_span_attribute(self._span, GenAIAttributes.GEN_AI_RESPONSE_ID, self._complete_response.get("id"))
-
-        if self._duration_histogram:
-            duration = time.time() - self._start_time
-            self._duration_histogram.record(
-                duration,
-                attributes=metric_attributes,
-            )
-
         try:
-            prompt_tokens, completion_tokens = _resolve_stream_token_usage(
-                self._complete_response, self._instance, self._kwargs
-            )
-            if prompt_tokens is not None:
-                _set_token_usage(
-                    self._span,
-                    self._complete_response,
-                    prompt_tokens,
-                    completion_tokens or 0,
-                    metric_attributes,
-                    self._token_histogram,
-                    self._choice_counter,
+            metric_attributes = shared_metrics_attributes(self._complete_response)
+            set_span_attribute(self._span, GenAIAttributes.GEN_AI_RESPONSE_ID, self._complete_response.get("id"))
+
+            if self._duration_histogram:
+                duration = time.time() - self._start_time
+                self._duration_histogram.record(
+                    duration,
+                    attributes=metric_attributes,
                 )
-        except Exception as e:
-            logger.warning("Failed to set token usage, error: %s", str(e))
 
-        _handle_streaming_response(self._span, self._event_logger, self._complete_response)
+            try:
+                prompt_tokens, completion_tokens = _resolve_stream_token_usage(
+                    self._complete_response, self._instance, self._kwargs
+                )
+                if prompt_tokens is not None:
+                    _set_token_usage(
+                        self._span,
+                        self._complete_response,
+                        prompt_tokens,
+                        completion_tokens or 0,
+                        metric_attributes,
+                        self._token_histogram,
+                        self._choice_counter,
+                    )
+            except Exception as e:
+                logger.warning("Failed to set token usage, error: %s", str(e))
 
-        if self._span.is_recording():
-            self._span.set_status(Status(StatusCode.OK))
-            self._span.end()
-
-        self._instrumentation_completed = True
+            _handle_streaming_response(
+                self._span, self._event_logger, self._complete_response
+            )
+        finally:
+            if self._span.is_recording():
+                self._span.set_status(Status(StatusCode.OK))
+                self._span.end()
+            self._instrumentation_completed = True
 
     def _complete_instrumentation(self):
         """Complete the instrumentation when stream is fully consumed"""
@@ -362,12 +370,25 @@ class AnthropicAsyncStream(ObjectProxy):
         self._complete_response = {"events": [], "model": "", "usage": {}, "id": ""}
         self._instrumentation_completed = False
 
-    async def aclose(self):
+    async def close(self):
         try:
-            return await self.__wrapped__.aclose()
-        finally:
+            close = getattr(self.__wrapped__, "close", None)
+            if close is not None:
+                result = close()
+                if inspect.isawaitable(result):
+                    result = await result
+            else:
+                result = await self.__wrapped__.aclose()
+        except Exception as e:
+            _handle_stream_error(self, e)
+            raise
+        else:
             if not self._instrumentation_completed:
                 self._complete_instrumentation()
+            return result
+
+    async def aclose(self):
+        return await self.close()
 
 
     def __getattr__(self, name):
@@ -427,46 +448,49 @@ class AnthropicAsyncStream(ObjectProxy):
             _process_response_item(item, self._complete_response)
             return item
 
+    @dont_throw
     def _complete_instrumentation(self):
         """Complete the instrumentation when stream is fully consumed"""
         if self._instrumentation_completed:
             return
 
-        # This mirrors the logic from abuild_from_streaming_response
-        metric_attributes = shared_metrics_attributes(self._complete_response)
-        set_span_attribute(self._span, GenAIAttributes.GEN_AI_RESPONSE_ID, self._complete_response.get("id"))
-
-        if self._duration_histogram:
-            duration = time.time() - self._start_time
-            self._duration_histogram.record(
-                duration,
-                attributes=metric_attributes,
-            )
-
         try:
-            prompt_tokens, completion_tokens = _resolve_stream_token_usage(
-                self._complete_response, self._instance, self._kwargs
-            )
-            if prompt_tokens is not None:
-                _set_token_usage(
-                    self._span,
-                    self._complete_response,
-                    prompt_tokens,
-                    completion_tokens or 0,
-                    metric_attributes,
-                    self._token_histogram,
-                    self._choice_counter,
+            # This mirrors the logic from abuild_from_streaming_response
+            metric_attributes = shared_metrics_attributes(self._complete_response)
+            set_span_attribute(self._span, GenAIAttributes.GEN_AI_RESPONSE_ID, self._complete_response.get("id"))
+
+            if self._duration_histogram:
+                duration = time.time() - self._start_time
+                self._duration_histogram.record(
+                    duration,
+                    attributes=metric_attributes,
                 )
-        except Exception as e:
-            logger.warning("Failed to set token usage, error: %s", str(e))
 
-        _handle_streaming_response(self._span, self._event_logger, self._complete_response)
+            try:
+                prompt_tokens, completion_tokens = _resolve_stream_token_usage(
+                    self._complete_response, self._instance, self._kwargs
+                )
+                if prompt_tokens is not None:
+                    _set_token_usage(
+                        self._span,
+                        self._complete_response,
+                        prompt_tokens,
+                        completion_tokens or 0,
+                        metric_attributes,
+                        self._token_histogram,
+                        self._choice_counter,
+                    )
+            except Exception as e:
+                logger.warning("Failed to set token usage, error: %s", str(e))
 
-        if self._span.is_recording():
-            self._span.set_status(Status(StatusCode.OK))
-            self._span.end()
-
-        self._instrumentation_completed = True
+            _handle_streaming_response(
+                self._span, self._event_logger, self._complete_response
+            )
+        finally:
+            if self._span.is_recording():
+                self._span.set_status(Status(StatusCode.OK))
+                self._span.end()
+            self._instrumentation_completed = True
 
 
 class WrappedMessageStreamManager:
