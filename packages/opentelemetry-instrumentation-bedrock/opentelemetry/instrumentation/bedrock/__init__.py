@@ -23,6 +23,7 @@ from opentelemetry.instrumentation.bedrock.event_emitter import (
 from opentelemetry.instrumentation.bedrock.guardrail import (
     guardrail_converse,
     guardrail_handling,
+    is_guardrail_activated,
 )
 from opentelemetry.instrumentation.bedrock.prompt_caching import prompt_caching_handling
 from opentelemetry.instrumentation.bedrock.reusable_streaming_body import (
@@ -768,6 +769,9 @@ def _handle_converse_stream(span, kwargs, response, metric_params, event_logger)
 
     stream = response.get("stream")
     role = "unknown"
+    stop_reason = None
+    metadata_payload = None
+    guardrail_applied = False
     if stream:
 
         def handler(func):
@@ -777,7 +781,7 @@ def _handle_converse_stream(span, kwargs, response, metric_params, event_logger)
                 reasoning_blocks = kwargs.pop("reasoning_blocks")
                 span = kwargs.pop("span")
                 event = func(*args, **kwargs)
-                nonlocal role
+                nonlocal role, stop_reason, metadata_payload, guardrail_applied
                 if "contentBlockDelta" in event:
                     delta = event["contentBlockDelta"].get("delta", {})
                     if "text" in delta:
@@ -799,11 +803,34 @@ def _handle_converse_stream(span, kwargs, response, metric_params, event_logger)
                     role = event["messageStart"]["role"]
                 elif "metadata" in event:
                     # last message sent
-                    guardrail_converse(span, event["metadata"], provider, model, metric_params)
-                    converse_usage_record(span, event["metadata"], metric_params)
+                    metadata_payload = event["metadata"]
+                    if (
+                        stop_reason == "guardrail_intervened"
+                        and "stopReason" not in metadata_payload
+                    ):
+                        metadata_payload = {
+                            **metadata_payload,
+                            "stopReason": stop_reason,
+                        }
+                    guardrail_converse(
+                        span, metadata_payload, provider, model, metric_params
+                    )
+                    if is_guardrail_activated(metadata_payload):
+                        guardrail_applied = True
+                    converse_usage_record(span, metadata_payload, metric_params)
                     span.end()
                 elif "messageStop" in event:
                     stop_reason = event.get("messageStop", {}).get("stopReason")
+                    if (
+                        stop_reason == "guardrail_intervened"
+                        and not guardrail_applied
+                        and metadata_payload is not None
+                    ):
+                        payload = {**metadata_payload, "stopReason": stop_reason}
+                        guardrail_converse(
+                            span, payload, provider, model, metric_params
+                        )
+                        guardrail_applied = is_guardrail_activated(payload)
                     if should_emit_events() and event_logger:
                         emit_streaming_converse_response_event(
                             event_logger,
@@ -844,6 +871,9 @@ def _handle_async_converse_stream(span, kwargs, response, metric_params, event_l
 
     stream = response.get("stream")
     role = "unknown"
+    stop_reason = None
+    metadata_payload = None
+    guardrail_applied = False
     if stream:
         # Track whether span.end() has been called inside the metadata branch.
         # If the caller breaks out of `async for` early, metadata never arrives
@@ -867,7 +897,7 @@ def _handle_async_converse_stream(span, kwargs, response, metric_params, event_l
                 reasoning_blocks = kwargs.pop("reasoning_blocks")
                 span = kwargs.pop("span")
                 event = await func(*args, **kwargs)
-                nonlocal role
+                nonlocal role, stop_reason, metadata_payload, guardrail_applied
                 if "contentBlockDelta" in event:
                     delta = event["contentBlockDelta"].get("delta", {})
                     if "text" in delta:
@@ -887,13 +917,36 @@ def _handle_async_converse_stream(span, kwargs, response, metric_params, event_l
                 elif "messageStart" in event:
                     role = event["messageStart"]["role"]
                 elif "metadata" in event:
-                    guardrail_converse(span, event["metadata"], provider, model, metric_params)
-                    converse_usage_record(span, event["metadata"], metric_params)
+                    metadata_payload = event["metadata"]
+                    if (
+                        stop_reason == "guardrail_intervened"
+                        and "stopReason" not in metadata_payload
+                    ):
+                        metadata_payload = {
+                            **metadata_payload,
+                            "stopReason": stop_reason,
+                        }
+                    guardrail_converse(
+                        span, metadata_payload, provider, model, metric_params
+                    )
+                    if is_guardrail_activated(metadata_payload):
+                        guardrail_applied = True
+                    converse_usage_record(span, metadata_payload, metric_params)
                     span_state["ended"] = True
                     span.end()
                 elif "messageStop" in event:
                     span_state["saw_message_stop"] = True
                     stop_reason = event.get("messageStop", {}).get("stopReason")
+                    if (
+                        stop_reason == "guardrail_intervened"
+                        and not guardrail_applied
+                        and metadata_payload is not None
+                    ):
+                        payload = {**metadata_payload, "stopReason": stop_reason}
+                        guardrail_converse(
+                            span, payload, provider, model, metric_params
+                        )
+                        guardrail_applied = is_guardrail_activated(payload)
                     if should_emit_events() and event_logger:
                         emit_streaming_converse_response_event(
                             event_logger,
