@@ -227,6 +227,14 @@ class AnthropicStream(ObjectProxy):
         self._complete_response = {"events": [], "model": "", "usage": {}, "id": ""}
         self._instrumentation_completed = False
 
+    def close(self):
+        try:
+            return self.__wrapped__.close()
+        finally:
+            if not self._instrumentation_completed:
+                self._complete_instrumentation()
+
+
     def __getattr__(self, name):
         """Override helper methods to ensure they go through our instrumented iteration"""
         if name == 'get_final_message':
@@ -353,6 +361,14 @@ class AnthropicAsyncStream(ObjectProxy):
 
         self._complete_response = {"events": [], "model": "", "usage": {}, "id": ""}
         self._instrumentation_completed = False
+
+    async def aclose(self):
+        try:
+            return await self.__wrapped__.aclose()
+        finally:
+            if not self._instrumentation_completed:
+                self._complete_instrumentation()
+
 
     def __getattr__(self, name):
         """Override helper methods to ensure they go through our instrumented iteration"""
