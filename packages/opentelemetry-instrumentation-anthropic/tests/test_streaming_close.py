@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import Mock, patch
 
 import pytest
@@ -75,3 +76,50 @@ def test_sync_close_ends_span_when_completion_raises():
         stream.close()
 
     stream._span.end.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_async_close_failure_is_recorded():
+    class _BrokenAsyncStream:
+        async def close(self):
+            raise RuntimeError("close failed")
+
+    stream = AnthropicAsyncStream(Mock(), _BrokenAsyncStream(), Mock(), 0)
+    stream._complete_instrumentation = Mock()
+
+    with (
+        pytest.raises(RuntimeError, match="close failed"),
+        patch("opentelemetry.instrumentation.anthropic.streaming._handle_stream_error") as handle_stream_error,
+    ):
+        await stream.close()
+
+    handle_stream_error.assert_called_once()
+    stream._complete_instrumentation.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_async_close_ends_span_when_completion_raises():
+    stream = AnthropicAsyncStream(Mock(), _FakeAsyncStream(), Mock(), 0)
+
+    with patch(
+        "opentelemetry.instrumentation.anthropic.streaming._handle_streaming_response",
+        side_effect=RuntimeError("partial tool args"),
+    ):
+        await stream.close()
+
+    stream._span.end.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_async_cancelled_close_completes_instrumentation():
+    class _CancelledStream:
+        async def close(self):
+            raise asyncio.CancelledError()
+
+    stream = AnthropicAsyncStream(Mock(), _CancelledStream(), Mock(), 0)
+    stream._complete_instrumentation = Mock()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stream.close()
+
+    stream._complete_instrumentation.assert_called_once()

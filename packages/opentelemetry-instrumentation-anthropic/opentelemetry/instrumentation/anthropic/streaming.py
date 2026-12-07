@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import logging
 import time
@@ -379,6 +380,10 @@ class AnthropicAsyncStream(ObjectProxy):
                     result = await result
             else:
                 result = await self.__wrapped__.aclose()
+        except asyncio.CancelledError:
+            if not self._instrumentation_completed:
+                self._complete_instrumentation()
+            raise
         except Exception as e:
             _handle_stream_error(self, e)
             raise
