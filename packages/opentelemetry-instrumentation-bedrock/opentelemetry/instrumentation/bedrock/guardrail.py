@@ -35,11 +35,27 @@ def is_guardrail_activated(response):
     if action is not None:
         return action != "NONE"
     # Some response shapes omit the action key but still carry the guardrail
-    # trace, as in the converse stream path. Treat that trace as activation.
+    # trace. A trace alone is not an intervention: inspect assessment actions
+    # and only treat BLOCKED/ANONYMIZED (or another non-NONE action) as one.
     for key in ("amazon-bedrock-trace", "trace"):
-        trace = response.get(key)
-        if isinstance(trace, dict) and "guardrail" in trace:
+        if _trace_has_intervention(response.get(key)):
             return True
+    return False
+
+
+def _trace_has_intervention(value):
+    if isinstance(value, dict):
+        for item_key, item_value in value.items():
+            if (
+                item_key == "action"
+                and isinstance(item_value, str)
+                and item_value not in ("", "NONE")
+            ):
+                return True
+            if _trace_has_intervention(item_value):
+                return True
+    elif isinstance(value, list):
+        return any(_trace_has_intervention(item) for item in value)
     return False
 
 
