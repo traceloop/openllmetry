@@ -12,7 +12,6 @@ from opentelemetry.instrumentation.utils import unwrap
 from opentelemetry.trace import get_tracer, Tracer
 from wrapt import ObjectProxy, register_post_import_hook, wrap_function_wrapper
 from opentelemetry.trace.status import Status, StatusCode
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 
 from opentelemetry.instrumentation.mcp.version import __version__
@@ -635,27 +634,31 @@ def _inject_trace_context(params):
     than its sibling, and after the input attribute is recorded, so the injected
     ``_meta`` never shows up as caller input. Guarded: a failure here leaves the
     request unpropagated, and the call still goes out.
+
+    Uses the global propagator, as the server-side reader and
+    ``InstrumentedStreamWriter`` do, so every configured field (``traceparent``,
+    ``tracestate``, ``baggage`` by default) goes out, not only ``traceparent``.
     """
     with guard_trace(logger, "mcp.client.send_request inject"):
         if params is None:
             return
         carrier = {}
-        TraceContextTextMapPropagator().inject(carrier)
-        # inject() writes no traceparent when there is no span current (an
-        # invalid span context) -- there is then no context to propagate, so
-        # leaving the request alone is the right outcome, not a degraded one. A
-        # sampled-out span does still propagate, with the sampled flag clear.
-        traceparent = carrier.get("traceparent")
-        if traceparent is None:
+        propagate.get_global_textmap().inject(carrier)
+        # inject() writes nothing when there is no valid span current and no
+        # baggage -- there is then no context to propagate, so leaving the
+        # request alone is the right outcome, not a degraded one. A sampled-out
+        # span does still propagate, with the sampled flag clear.
+        if not carrier:
             return
         # The MCP SDK only fills _meta when a progress_callback is passed, so an
         # ordinary call has none: create it, and otherwise merge into the
-        # existing one (progressToken).
+        # existing one (progressToken). Meta allows extra fields.
         if getattr(params, "meta", None) is None:
             from mcp.types import RequestParams
 
             params.meta = RequestParams.Meta()
-        params.meta.traceparent = traceparent
+        for key, value in carrier.items():
+            setattr(params.meta, key, value)
 
 
 def serialize(request, depth=0, max_depth=4):

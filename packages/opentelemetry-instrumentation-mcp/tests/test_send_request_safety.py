@@ -422,6 +422,61 @@ async def test_tool_call_input_does_not_record_the_injected_meta(
     assert "traceparent" not in recorded
 
 
+def _caller_context_with_trace_state():
+    """A remote caller span carrying tracestate, as an upstream service would send it."""
+    from opentelemetry import trace
+    from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, TraceState
+
+    caller = SpanContext(
+        trace_id=0x4BF92F3577B34DA6A3CE929D0E0E4736,
+        span_id=0x00F067AA0BA902B7,
+        is_remote=True,
+        trace_flags=TraceFlags(TraceFlags.SAMPLED),
+        trace_state=TraceState([("vendor", "value")]),
+    )
+    return trace.set_span_in_context(NonRecordingSpan(caller))
+
+
+async def test_tool_call_propagates_trace_state_and_baggage(tracer_provider, span_exporter):
+    """Every field of the configured propagator goes out, not only traceparent."""
+    from opentelemetry import baggage, context
+
+    ctx = baggage.set_baggage("tenant", "acme", _caller_context_with_trace_state())
+    token = context.attach(ctx)
+    try:
+        request = _call_tool_request()
+        await McpInstrumentor().patch_mcp_client(tracer_provider.get_tracer(__name__))(
+            _returning(_ok_result()), None, (request,), {}
+        )
+    finally:
+        context.detach(token)
+    wire = request.model_dump(by_alias=True, exclude_none=True)["params"]["_meta"]
+    _assert_parented_by(wire["traceparent"], _finished(span_exporter, "mytool.tool"))
+    assert wire["tracestate"] == "vendor=value"
+    assert wire["baggage"] == "tenant=acme"
+
+
+async def test_existing_meta_keeps_progress_token_alongside_trace_state_and_baggage(
+    tracer_provider,
+):
+    from mcp.types import RequestParams
+    from opentelemetry import baggage, context
+
+    ctx = baggage.set_baggage("tenant", "acme", _caller_context_with_trace_state())
+    token = context.attach(ctx)
+    try:
+        request = _call_tool_request(meta=RequestParams.Meta(progressToken="tok-1"))
+        await McpInstrumentor().patch_mcp_client(tracer_provider.get_tracer(__name__))(
+            _returning(_ok_result()), None, (request,), {}
+        )
+    finally:
+        context.detach(token)
+    wire = request.model_dump(by_alias=True, exclude_none=True)["params"]["_meta"]
+    assert wire["progressToken"] == "tok-1"
+    assert wire["tracestate"] == "vendor=value"
+    assert wire["baggage"] == "tenant=acme"
+
+
 class _FrozenParams:
     """Params whose meta cannot be assigned: building the Meta must fail open."""
 
