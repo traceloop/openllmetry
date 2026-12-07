@@ -6,7 +6,6 @@ from opentelemetry.instrumentation.bedrock import (
     _instrumented_async_converse_stream,
     _instrumented_converse_stream,
 )
-from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.trace import TracerProvider
 
 
