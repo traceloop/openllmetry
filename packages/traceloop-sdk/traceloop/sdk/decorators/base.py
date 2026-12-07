@@ -122,29 +122,42 @@ def _detach_tokens(ctx_tokens) -> None:
     _safe_detach(name_token)
 
 
-def _handle_generator(span, ctx_tokens, res):
-    # for some reason the SPAN_KEY is not being set in the context of the generator, so we re-set it
-    # Capture this re-attach's token so it can be detached on cleanup; otherwise
-    # this frame is left on the context stack (unbalanced attach).
-    gen_span_token = context_api.attach(trace.set_span_in_context(span))
+def _handle_generator(span, entity_ctx, res):
+    """Drive the wrapped sync generator one step at a time inside ``entity_ctx``.
+
+    ``entity_ctx`` (the entity's span, agent/workflow name and entity path) is
+    attached only while ``res`` runs, and detached before each item is handed
+    back to the caller. Holding it attached across a ``yield`` leaks it: a
+    generator closed or dropped before its first item never runs a ``finally``,
+    and two generators consumed one after the other detach out of order and bring
+    back the first one's name. Attaching per step also keeps working when each
+    ``next()`` runs in a fresh context copy (e.g. Starlette's
+    ``iterate_in_threadpool``), because attach and detach happen in the same copy.
+    """
     try:
-        for item in res:
+        while True:
+            token = context_api.attach(entity_ctx)
+            try:
+                item = next(res)
+            except StopIteration as stop:
+                return stop.value
+            finally:
+                _safe_detach(token)
             yield item
     except Exception as e:
         span.set_status(Status(StatusCode.ERROR, str(e)))
         span.record_exception(e)
         raise
     finally:
-        span.end()
-        # Best-effort detach: closing a generator on a different task/thread than
-        # the one that attached the tokens makes detach fail
-        # (https://github.com/open-telemetry/opentelemetry-python/issues/2606).
-        # _safe_detach swallows that, so this stops the name/path from leaking in
-        # the common case and degrades quietly otherwise (context is reclaimed
-        # during garbage collection). Detach the re-attached span first (LIFO:
-        # it was attached after the tokens in ctx_tokens).
-        _safe_detach(gen_span_token)
-        _detach_tokens(ctx_tokens)
+        # Close the wrapped generator before ending the span, so its own cleanup
+        # (a `finally` or `with` block) runs inside the entity's span and context.
+        # It is a no-op if the generator is already exhausted or failed.
+        token = context_api.attach(entity_ctx)
+        try:
+            res.close()
+        finally:
+            _safe_detach(token)
+            span.end()
 
 
 async def _ahandle_generator(span, ctx_tokens, res):
@@ -156,8 +169,13 @@ async def _ahandle_generator(span, ctx_tokens, res):
         span.record_exception(e)
         raise
     finally:
-        span.end()
-        _detach_tokens(ctx_tokens)
+        try:
+            # Close the wrapped generator first, so its own cleanup runs inside
+            # the entity's span and context rather than whenever it is finalized.
+            await res.aclose()
+        finally:
+            span.end()
+            _detach_tokens(ctx_tokens)
 
 
 def _should_send_prompts():
@@ -337,9 +355,12 @@ def entity_method(
                     _cleanup_span(span, ctx_tokens)
                     raise
 
-                # span will be ended in the generator
+                # The span is ended by the generator. Restore the caller's context
+                # now; the generator re-attaches the entity context per step.
                 if isinstance(res, types.GeneratorType):
-                    return _handle_generator(span, ctx_tokens, res)
+                    entity_ctx = context_api.get_current()
+                    _detach_tokens(ctx_tokens)
+                    return _handle_generator(span, entity_ctx, res)
 
                 _handle_span_output(span, res, cls=JSONEncoder)
                 _cleanup_span(span, ctx_tokens)
