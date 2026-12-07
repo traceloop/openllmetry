@@ -43,7 +43,7 @@ from opentelemetry.semconv_ai import (
 from opentelemetry.trace import Span, SpanKind, Tracer, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from wrapt import wrap_function_wrapper
+from wrapt import ObjectProxy, wrap_function_wrapper
 
 from groq._streaming import AsyncStream, Stream
 from groq.types.completion_usage import CompletionUsage
@@ -73,6 +73,62 @@ WRAPPED_AMETHODS = [
 
 def is_streaming_response(response):
     return isinstance(response, Stream) or isinstance(response, AsyncStream)
+
+
+class _GroqStream(ObjectProxy):
+    """Wraps a groq ``Stream`` so it keeps its own interface (``with``, ``close()``,
+    ``response``) while iteration goes through the telemetry processor."""
+
+    def __init__(self, stream, processor, span):
+        super().__init__(stream)
+        self._self_processor = processor
+        self._self_span = span
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._self_processor)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+
+    def close(self):
+        # Closing the processor ends the span if iteration started; otherwise end it here.
+        self._self_processor.close()
+        if self._self_span.is_recording():
+            self._self_span.end()
+        self.__wrapped__.close()
+
+
+class _GroqAsyncStream(ObjectProxy):
+    """Async counterpart of ``_GroqStream`` for groq ``AsyncStream``."""
+
+    def __init__(self, stream, processor, span):
+        super().__init__(stream)
+        self._self_processor = processor
+        self._self_span = span
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self._self_processor.__anext__()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.close()
+
+    async def close(self):
+        await self._self_processor.aclose()
+        if self._self_span.is_recording():
+            self._self_span.end()
+        await self.__wrapped__.close()
 
 
 def _with_chat_telemetry_wrapper(func):
@@ -427,14 +483,18 @@ def _wrap(
 
     if is_streaming_response(response):
         try:
-            return _create_stream_processor(
+            return _GroqStream(
                 response,
+                _create_stream_processor(
+                    response,
+                    span,
+                    event_logger,
+                    token_histogram,
+                    duration_histogram,
+                    start_time,
+                    llm_model,
+                ),
                 span,
-                event_logger,
-                token_histogram,
-                duration_histogram,
-                start_time,
-                llm_model,
             )
         except Exception as ex:
             logger.warning(
@@ -515,14 +575,18 @@ async def _awrap(
 
     if is_streaming_response(response):
         try:
-            return _create_async_stream_processor(
+            return _GroqAsyncStream(
                 response,
+                _create_async_stream_processor(
+                    response,
+                    span,
+                    event_logger,
+                    token_histogram,
+                    duration_histogram,
+                    start_time,
+                    llm_model,
+                ),
                 span,
-                event_logger,
-                token_histogram,
-                duration_histogram,
-                start_time,
-                llm_model,
             )
         except Exception as ex:
             logger.warning(
