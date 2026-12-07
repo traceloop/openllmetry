@@ -44,3 +44,20 @@ def test_completion_attributes_record_file_output_urls():
     span.set_attribute.assert_called_once_with(
         f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content", "https://replicate.delivery/a.png"
     )
+
+
+def test_choice_event_keeps_structured_prediction_output(monkeypatch):
+    from replicate.prediction import Prediction
+
+    monkeypatch.setattr(Config, "use_legacy_attributes", False)
+    event_logger = MagicMock()
+    prediction = MagicMock(spec=Prediction)
+    prediction.output = ["a", {"image": _FileOutput("https://replicate.delivery/a.png")}]
+
+    emit_choice_events(prediction, event_logger)
+
+    (call,) = event_logger.emit.call_args_list
+    assert call.args[0].body["message"]["content"] == [
+        "a",
+        {"image": "https://replicate.delivery/a.png"},
+    ]
