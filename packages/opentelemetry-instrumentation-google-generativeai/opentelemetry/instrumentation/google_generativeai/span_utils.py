@@ -580,23 +580,15 @@ def set_model_request_attributes(span, kwargs, llm_model):
             span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, stop_sequences
         )
 
-    generation_config = kwargs.get("generation_config")
-    if generation_config and hasattr(generation_config, "response_schema"):
+    schema = _request_param(kwargs, "response_schema")
+    if schema is None:
+        schema = _request_param(kwargs, "response_json_schema")
+    if schema is not None:
         try:
             _set_span_attribute(
                 span,
                 SpanAttributes.GEN_AI_REQUEST_STRUCTURED_OUTPUT_SCHEMA,
-                json.dumps(generation_config.response_schema),
-            )
-        except Exception:
-            pass
-
-    if "response_schema" in kwargs:
-        try:
-            _set_span_attribute(
-                span,
-                SpanAttributes.GEN_AI_REQUEST_STRUCTURED_OUTPUT_SCHEMA,
-                json.dumps(kwargs.get("response_schema")),
+                _schema_to_json(schema),
             )
         except Exception:
             pass
@@ -621,24 +613,33 @@ def set_model_request_attributes(span, kwargs, llm_model):
                 _set_span_attribute(
                     span,
                     GenAIAttributes.GEN_AI_TOOL_DEFINITIONS,
-                    json.dumps(
-                        tools,
-                        default=lambda o: (
-                            o.model_dump(exclude_none=True, mode="json")
-                            if hasattr(o, "model_dump")
-                            else getattr(o, "__name__", str(o))
-                        ),
-                    ),
+                    json.dumps(tools, default=_json_default),
                 )
             except Exception:
                 pass
 
 
+def _json_default(o):
+    """``json.dumps`` fallback: dump SDK (pydantic) objects; record anything else by name."""
+    if hasattr(o, "model_dump"):
+        return o.model_dump(exclude_none=True, mode="json")
+    return getattr(o, "__name__", str(o))
+
+
+def _schema_to_json(schema):
+    """Serialize a response schema: a dict, an SDK ``Schema``, or a type such as a pydantic class."""
+    if isinstance(schema, type) or not (isinstance(schema, dict) or hasattr(schema, "model_dump")):
+        from pydantic import TypeAdapter  # google-genai depends on pydantic
+
+        schema = TypeAdapter(schema).json_schema()
+    return json.dumps(schema, default=_json_default)
+
+
 def _request_param(kwargs, key):
-    """Top-level kwarg, else ``config[key]`` or its camelCase alias (dict) or ``config.key`` (object)."""
-    value = kwargs.get(key)
-    if value is not None:
-        return value
+    """``config[key]`` or its camelCase alias (dict config), else ``config.key`` (object config).
+
+    google-genai's ``generate_content`` methods take request params only through ``config``.
+    """
     config = kwargs.get("config")
     if isinstance(config, dict):
         value = config.get(key)

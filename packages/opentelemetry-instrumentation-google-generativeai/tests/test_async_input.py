@@ -267,7 +267,7 @@ class TestHandleRequestAsync:
         span.is_recording.return_value = True
 
         await _handle_request_async(
-            span, (), {"contents": "x", "temperature": 0.5}, "gemini-pro", None
+            span, (), {"contents": "x", "config": {"temperature": 0.5}}, "gemini-pro", None
         )
 
         temp_calls = [

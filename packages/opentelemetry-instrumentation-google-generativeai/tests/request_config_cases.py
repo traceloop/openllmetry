@@ -12,6 +12,8 @@ from google.genai import types
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv_ai import SpanAttributes
+from pydantic import BaseModel
 
 _SNAKE_CASE_SETTINGS = {
     "temperature": 0.3,
@@ -86,6 +88,25 @@ def _get_weather():
     pass
 
 
+class _City(BaseModel):
+    name: str
+
+
+_CITY_JSON_SCHEMA = {
+    "properties": {"name": {"title": "Name", "type": "string"}},
+    "required": ["name"],
+    "title": "_City",
+    "type": "object",
+}
+
+
+def _structured_output_schema(expected):
+    def check(attrs):
+        assert json.loads(attrs[SpanAttributes.GEN_AI_REQUEST_STRUCTURED_OUTPUT_SCHEMA]) == expected
+
+    return check
+
+
 # (id, settings, check, dict_only): dict_only cases have no GenerateContentConfig form.
 _CASES = [
     ("snake_case", _SNAKE_CASE_SETTINGS, _all_snake_case, False),
@@ -129,6 +150,48 @@ _CASES = [
             ]
         },
         _unserializable_tool_keeps_other_tools,
+        True,
+    ),
+    (
+        "response_schema_dict",
+        {"response_schema": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}}},
+        _structured_output_schema({"type": "OBJECT", "properties": {"name": {"type": "STRING"}}}),
+        False,
+    ),
+    (
+        "response_schema_sdk_object",
+        {"response_schema": types.Schema(type="STRING")},
+        _structured_output_schema({"type": "STRING"}),
+        False,
+    ),
+    (
+        "response_schema_pydantic_class",
+        {"response_schema": _City},
+        _structured_output_schema(_CITY_JSON_SCHEMA),
+        False,
+    ),
+    (
+        "response_schema_list_of_pydantic_class",
+        {"response_schema": list[_City]},
+        _structured_output_schema(
+            {
+                "$defs": {"_City": _CITY_JSON_SCHEMA},
+                "items": {"$ref": "#/$defs/_City"},
+                "type": "array",
+            }
+        ),
+        False,
+    ),
+    (
+        "response_json_schema",
+        {"response_json_schema": {"type": "object", "properties": {"name": {"type": "string"}}}},
+        _structured_output_schema({"type": "object", "properties": {"name": {"type": "string"}}}),
+        False,
+    ),
+    (
+        "response_json_schema_camel_case",
+        {"responseJsonSchema": {"type": "string"}},
+        _structured_output_schema({"type": "string"}),
         True,
     ),
 ]
