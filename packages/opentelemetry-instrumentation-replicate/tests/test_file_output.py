@@ -61,3 +61,14 @@ def test_choice_event_keeps_structured_prediction_output(monkeypatch):
         "a",
         {"image": "https://replicate.delivery/a.png"},
     ]
+
+
+def test_completion_attributes_record_structured_items_as_strings():
+    span = MagicMock()
+
+    set_response_attributes(span, [{"image": _FileOutput("https://replicate.delivery/a.png")}])
+
+    span.set_attribute.assert_called_once_with(
+        f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content",
+        '{"image": "https://replicate.delivery/a.png"}',
+    )
