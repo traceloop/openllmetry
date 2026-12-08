@@ -28,8 +28,9 @@ def metric_points(reader):
 
 @pytest.fixture
 def poll_interval(vcr):
-    # Only a live recording has to wait for the background response; a replayed cassette doesn't.
-    return 0 if vcr.write_protected else 3
+    # Only a live call has to wait for the background response; a replayed cassette doesn't.
+    # vcr is None under --disable-recording, where the calls go to the live API.
+    return 3 if vcr is None or not vcr.write_protected else 0
 
 
 def _assert_one_duration(points, span_exporter, finished_ns, response_model):

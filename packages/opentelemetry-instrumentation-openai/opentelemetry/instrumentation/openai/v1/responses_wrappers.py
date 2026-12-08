@@ -195,8 +195,9 @@ class TracedData(pydantic.BaseModel):
     # Trace context - to maintain trace continuity across async operations
     trace_context: Any = pydantic.Field(default=None)
 
-    # False when first seen by a retrieve(), e.g. another worker's response: its metrics are not ours to record
-    started_here: bool = pydantic.Field(default=True)
+    # True only when this process created the response. One first seen by a retrieve(), e.g. another worker's,
+    # is not ours to record metrics for. False by default, so a path that forgets to set it can't double count.
+    started_here: bool = pydantic.Field(default=False)
 
     class Config:
         arbitrary_types_allowed = True
@@ -599,6 +600,7 @@ def responses_get_or_create_wrapper(
                 start_time=start_time,
                 request_kwargs=non_sentinel_kwargs,
                 tracer=tracer,
+                started_here=not is_poll,
             )
     except Exception as e:
         response_id = non_sentinel_kwargs.get("response_id")
@@ -801,6 +803,7 @@ async def async_responses_get_or_create_wrapper(
                 start_time=start_time,
                 request_kwargs=non_sentinel_kwargs,
                 tracer=tracer,
+                started_here=not is_poll,
             )
     except Exception as e:
         response_id = non_sentinel_kwargs.get("response_id")
@@ -973,8 +976,9 @@ async def async_responses_get_or_create_wrapper(
 @dont_throw
 @_with_responses_telemetry_wrapper
 def responses_cancel_wrapper(
-    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
+    # is_poll is unused: a cancel always ends the operation.
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return wrapped(*args, **kwargs)
 
@@ -1014,8 +1018,9 @@ def responses_cancel_wrapper(
 @dont_throw
 @_with_responses_telemetry_wrapper
 async def async_responses_cancel_wrapper(
-    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
+    # is_poll is unused: a cancel always ends the operation.
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return await wrapped(*args, **kwargs)
 
@@ -1069,6 +1074,7 @@ class ResponseStream(ObjectProxy):
         request_kwargs=None,
         tracer=None,
         traced_data=None,
+        started_here=False,
     ):
         super().__init__(response)
         self._span = span
@@ -1096,6 +1102,7 @@ class ResponseStream(ObjectProxy):
             response_reasoning_effort=None,
             request_service_tier=self._request_kwargs.get("service_tier"),
             response_service_tier=None,
+            started_here=started_here,
         )
 
         self._complete_response_data = None

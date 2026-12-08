@@ -1,3 +1,4 @@
+import json
 import time
 import uuid
 
@@ -49,6 +50,22 @@ def _background(*statuses):
             # A queued, in-progress or cancelled background response has no output or usage yet.
             body |= {"output": [], "usage": None}
         return httpx.Response(200, json=body)
+
+    return response_id, respond
+
+
+def _background_stream():
+    """Serve a background stream the client leaves while queued, then the completed response on retrieve()."""
+    response_id = f"resp_{uuid.uuid4().hex}"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = _respond(request).json() | {"id": response_id}
+        if request.method == "GET":
+            return httpx.Response(200, json=body)
+        event = {"type": "response.created", "sequence_number": 0,
+                 "response": body | {"status": "queued", "output": [], "usage": None}}
+        sse = f"event: response.created\ndata: {json.dumps(event)}\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode())
 
     return response_id, respond
 
@@ -268,4 +285,30 @@ async def test_async_failed_poll_records_no_duration(instrument_legacy, span_exp
 
     _assert_failed_poll_span_only(metric_points(), span_exporter)
     await retrieve(client.responses, response_id)
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+def test_background_stream_polled_here_records_duration(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background_stream()
+    client = _client(respond)
+    list(client.responses.create(model="gpt-4.1-nano", input="hello", background=True, stream=True))
+    assert not metric_points().get(Meters.LLM_OPERATION_DURATION)
+    span_exporter.clear()
+
+    client.responses.retrieve(response_id)
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+@pytest.mark.asyncio
+async def test_async_background_stream_polled_here_records_duration(
+    instrument_legacy, span_exporter, metric_points
+):
+    response_id, respond = _background_stream()
+    client = _async_client(respond)
+    stream = await client.responses.create(model="gpt-4.1-nano", input="hello", background=True, stream=True)
+    [_ async for _ in stream]
+    assert not metric_points().get(Meters.LLM_OPERATION_DURATION)
+    span_exporter.clear()
+
+    await client.responses.retrieve(response_id)
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
