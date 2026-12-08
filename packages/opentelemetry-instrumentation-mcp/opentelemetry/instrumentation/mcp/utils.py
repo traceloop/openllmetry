@@ -57,6 +57,30 @@ def error_status(description: str) -> Status:
     return Status(StatusCode.ERROR)
 
 
+def is_create_task_result(result) -> bool:
+    """Whether `result` is a task-augmented call's reply (CreateTaskResult).
+
+    It carries the accepted task, not the tool's result: the tool runs later
+    and its outcome is fetched separately with tasks/result.
+    """
+    return getattr(result, "task", None) is not None and not hasattr(result, "content")
+
+
+def record_tool_error(span, content) -> None:
+    """Mark `span` failed for a tool that returned an error result.
+
+    Not an exception: the tool ran and reported failure in its result
+    (``isError`` / ``is_error``), with the error text in its content.
+    """
+    span.set_attribute(ERROR_TYPE, "tool_error")
+    # Status first: content that cannot be read must not cost the span its
+    # ERROR. The detail, when there is one, only adds a description.
+    span.set_status(Status(StatusCode.ERROR))
+    detail = error_detail(content)
+    if detail is not None:
+        span.set_status(error_status(detail))
+
+
 def error_detail(content) -> Optional[str]:
     """The error text of an MCP result's first content block, or a marker for one
     that has none.
@@ -72,16 +96,31 @@ def error_detail(content) -> Optional[str]:
     if not content:
         return None
     block = content[0]
-
-    def field(name):
-        if isinstance(block, dict):
-            return block.get(name)
-        return getattr(block, name, None)
-
-    text = field("text")
+    text = field(block, "text")
     if text is not None:
         return f"{text}"
-    return f"non-text content: {field('type') or type(block).__name__}"
+    return f"non-text content: {field(block, 'type') or type(block).__name__}"
+
+
+def unwrap_root(result):
+    """`result`'s ``.root`` when it is a pydantic RootModel wrapper, else `result`.
+
+    fastmcp 3's call_tool(task=True) asks for a RootModel union
+    (ToolTaskResponseUnion), and ``ServerResult`` wraps a result the same way;
+    the span data lives on the wrapped model. (pydantic marks RootModel classes
+    with ``__pydantic_root_model__``.)
+    """
+    if getattr(type(result), "__pydantic_root_model__", False):
+        return result.root
+    return result
+
+
+def field(obj, name):
+    """`obj`'s `name`, read as a key from a raw JSON dict or as an attribute from
+    a model object; ``None`` when it has none."""
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
 
 
 def record_error(span, exc) -> None:
