@@ -6,8 +6,8 @@ from openai import OpenAI
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
-from traceloop.sdk.prompts import get_prompt
 from pydantic.warnings import PydanticDeprecatedSince20
+from traceloop.sdk.prompts import get_prompt
 from traceloop.sdk.prompts.client import PromptRegistryClient
 from traceloop.sdk.prompts.model import PromptVersion
 
