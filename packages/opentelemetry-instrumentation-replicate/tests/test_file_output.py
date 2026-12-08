@@ -22,6 +22,7 @@ class _FileOutput:
 
 def test_choice_events_record_file_output_urls(monkeypatch):
     monkeypatch.setattr(Config, "use_legacy_attributes", False)
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
     event_logger = MagicMock()
 
     emit_choice_events(
@@ -36,7 +37,8 @@ def test_choice_events_record_file_output_urls(monkeypatch):
     ]
 
 
-def test_completion_attributes_record_file_output_urls():
+def test_completion_attributes_record_file_output_urls(monkeypatch):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
     span = MagicMock()
 
     set_response_attributes(span, [_FileOutput("https://replicate.delivery/a.png")])
@@ -50,6 +52,7 @@ def test_choice_event_keeps_structured_prediction_output(monkeypatch):
     from replicate.prediction import Prediction
 
     monkeypatch.setattr(Config, "use_legacy_attributes", False)
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
     event_logger = MagicMock()
     prediction = MagicMock(spec=Prediction)
     prediction.output = ["a", {"image": _FileOutput("https://replicate.delivery/a.png")}]
@@ -63,7 +66,8 @@ def test_choice_event_keeps_structured_prediction_output(monkeypatch):
     ]
 
 
-def test_completion_attributes_record_structured_items_as_strings():
+def test_completion_attributes_record_structured_items_as_strings(monkeypatch):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
     span = MagicMock()
 
     set_response_attributes(span, [{"image": _FileOutput("https://replicate.delivery/a.png")}])
@@ -71,4 +75,15 @@ def test_completion_attributes_record_structured_items_as_strings():
     span.set_attribute.assert_called_once_with(
         f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content",
         '{"image": "https://replicate.delivery/a.png"}',
+    )
+
+
+def test_completion_attributes_keep_primitive_arrays(monkeypatch):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
+    span = MagicMock()
+
+    set_response_attributes(span, [["red", "blue"]])
+
+    span.set_attribute.assert_called_once_with(
+        f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content", ["red", "blue"]
     )
