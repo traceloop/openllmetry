@@ -87,6 +87,32 @@ def _sanitize_copy_messages(wrapped, instance, args, kwargs):
     return wrapped(sanitized)
 
 
+def _merge_streaming_tool_calls(current, incoming):
+    """Accumulate streamed tool-call entries, merging by list position."""
+    merged = [dict(call) for call in (current or [])]
+    for position, call in enumerate(incoming or []):
+        call = dict(call)
+        while len(merged) <= position:
+            merged.append({})
+        entry = merged[position]
+        if call.get("id"):
+            entry["id"] = call["id"]
+        if call.get("type"):
+            entry["type"] = call["type"]
+        function = entry.setdefault("function", {})
+        incoming_function = call.get("function") or {}
+        if incoming_function.get("name"):
+            function["name"] = incoming_function["name"]
+        arguments = incoming_function.get("arguments")
+        if arguments is not None:
+            existing = function.get("arguments")
+            if isinstance(existing, dict) and isinstance(arguments, dict):
+                existing.update(arguments)
+            else:
+                function["arguments"] = arguments
+    return merged
+
+
 def _accumulate_streaming_response(
     span,
     event_logger,
@@ -127,6 +153,11 @@ def _accumulate_streaming_response(
                     accumulated_response["message"]["content"] += message["content"]
                 if "role" in message and message["role"]:
                     accumulated_response["message"]["role"] = message["role"]
+                if message.get("tool_calls"):
+                    accumulated_response["message"]["tool_calls"] = _merge_streaming_tool_calls(
+                        accumulated_response["message"].get("tool_calls"),
+                        message["tool_calls"],
+                    )
             elif llm_request_type == LLMRequestTypeValues.COMPLETION:
                 text = res.get("response", "")
                 accumulated_response["response"] += text
@@ -203,6 +234,11 @@ async def _aaccumulate_streaming_response(
                     accumulated_response["message"]["content"] += message["content"]
                 if "role" in message and message["role"]:
                     accumulated_response["message"]["role"] = message["role"]
+                if message.get("tool_calls"):
+                    accumulated_response["message"]["tool_calls"] = _merge_streaming_tool_calls(
+                        accumulated_response["message"].get("tool_calls"),
+                        message["tool_calls"],
+                    )
             elif llm_request_type == LLMRequestTypeValues.COMPLETION:
                 text = res.get("response", "")
                 accumulated_response["response"] += text

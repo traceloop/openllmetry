@@ -64,6 +64,16 @@ def test_streaming_chat_tool_chunk_without_content(
         spans[0].attributes.get(f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content")
         == "Sunny"
     )
+    assert (
+        spans[0].attributes.get(f"{GenAIAttributes.GEN_AI_COMPLETION}.0.tool_calls.0.name")
+        == "get_weather"
+    )
+    assert (
+        spans[0].attributes.get(
+            f"{GenAIAttributes.GEN_AI_COMPLETION}.0.tool_calls.0.arguments"
+        )
+        == '{"city": "London"}'
+    )
 
 
 @pytest.mark.asyncio
@@ -93,3 +103,41 @@ async def test_async_streaming_chat_tool_chunk_without_content(
         spans[0].attributes.get(f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content")
         == "Sunny"
     )
+    assert (
+        spans[0].attributes.get(f"{GenAIAttributes.GEN_AI_COMPLETION}.0.tool_calls.0.name")
+        == "get_weather"
+    )
+    assert (
+        spans[0].attributes.get(
+            f"{GenAIAttributes.GEN_AI_COMPLETION}.0.tool_calls.0.arguments"
+        )
+        == '{"city": "London"}'
+    )
+
+
+def test_streaming_chat_tool_chunk_emits_choice_event_with_tool_calls(
+    instrument_with_content, log_exporter
+):
+    client = _mock_chat_client(_tool_then_text_chunks())
+    contents = [
+        chunk.message.content for chunk in client.chat(model="qwen3", stream=True)
+    ]
+
+    assert contents == [None, "Sunny"]
+
+    logs = log_exporter.get_finished_logs()
+    choice_events = [
+        log.log_record for log in logs if log.log_record.event_name == "gen_ai.choice"
+    ]
+    assert len(choice_events) == 1
+    assert choice_events[0].body["message"] == {"content": "Sunny"}
+    assert choice_events[0].body["tool_calls"] == [
+        {
+            "id": "",
+            "function": {
+                "name": "get_weather",
+                "arguments": {"city": "London"},
+            },
+            "type": "function",
+        }
+    ]

@@ -82,6 +82,31 @@ def set_response_attributes(span, token_histogram, llm_request_type, response):
             _set_span_attribute(
                 span, f"{prefix}.role", response.get("message").get("role")
             )
+            tool_calls = response.get("message").get("tool_calls")
+            if tool_calls:
+                for i, tool_call in enumerate(tool_calls):
+                    function = tool_call.get("function") or {}
+                    _set_span_attribute(
+                        span,
+                        f"{prefix}.tool_calls.{i}.id",
+                        tool_call.get("id"),
+                    )
+                    _set_span_attribute(
+                        span,
+                        f"{prefix}.tool_calls.{i}.name",
+                        function.get("name"),
+                    )
+                    # record arguments: ensure it's a JSON string for span attributes
+                    raw_args = function.get("arguments")
+                    if isinstance(raw_args, dict):
+                        arg_str = json.dumps(raw_args)
+                    else:
+                        arg_str = raw_args
+                    _set_span_attribute(
+                        span,
+                        f"{prefix}.tool_calls.{i}.arguments",
+                        arg_str,
+                    )
 
 
 @dont_throw
