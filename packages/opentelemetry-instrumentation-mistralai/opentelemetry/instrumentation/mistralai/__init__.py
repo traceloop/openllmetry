@@ -319,8 +319,14 @@ def _merge_streaming_tool_calls(current, delta_calls):
             # An empty object is a valid value the SDK can send; only a missing
             # argument should leave the entry untouched.
             if arguments is not None:
-                existing = entry["function"]["arguments"]
-                if isinstance(arguments, str) and isinstance(existing, str):
+                existing = entry["function"].get("arguments")
+                if isinstance(existing, dict) and isinstance(arguments, dict):
+                    entry["function"]["arguments"] = {**existing, **arguments}
+                elif isinstance(existing, dict):
+                    # A complete object must not be overwritten by a later
+                    # string fragment.
+                    pass
+                elif isinstance(existing, str) and isinstance(arguments, str):
                     entry["function"]["arguments"] = existing + arguments
                 else:
                     entry["function"]["arguments"] = arguments

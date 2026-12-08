@@ -110,6 +110,32 @@ def test_merge_streaming_tool_calls_keeps_object_arguments():
     assert merged[0]["function"]["arguments"] == {"city": "Paris"}
 
 
+def test_merge_streaming_tool_calls_keeps_object_against_later_fragment():
+    from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
+
+    merged = _merge_streaming_tool_calls(
+        None, [FakeDeltaToolCall(0, id="call_1", name="f", arguments={"city": "Paris"})]
+    )
+    # An object followed by a string fragment must keep the complete object,
+    # not replace it with the fragment.
+    merged = _merge_streaming_tool_calls(merged, [FakeDeltaToolCall(0, arguments='"}}')])
+
+    assert merged[0]["function"]["arguments"] == {"city": "Paris"}
+
+
+def test_merge_streaming_tool_calls_merges_object_deltas():
+    from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
+
+    merged = _merge_streaming_tool_calls(
+        None, [FakeDeltaToolCall(0, id="call_1", name="f", arguments={"city": "Paris"})]
+    )
+    merged = _merge_streaming_tool_calls(
+        merged, [FakeDeltaToolCall(0, arguments={"unit": "celsius"})]
+    )
+
+    assert merged[0]["function"]["arguments"] == {"city": "Paris", "unit": "celsius"}
+
+
 def test_parse_tool_calls_keeps_empty_object_arguments():
     parsed = _parse_tool_calls([{"id": "call_3", "function": {"name": "lookup", "arguments": {}}}])
 
