@@ -1,9 +1,11 @@
+import json
 import time
 import uuid
 
 import httpx
 import openai
 import pytest
+from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -33,6 +35,25 @@ def _respond(request: httpx.Request) -> httpx.Response:
 
 def _fail(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError("connection refused", request=request)
+
+
+def _unparseable(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, headers={"content-type": "application/json"}, content=b"{not json")
+
+
+_RAW_CALLS = [
+    ("create", (), {"model": "gpt-4.1-nano", "input": "hello"}),
+    ("parse", (), {"model": "gpt-4.1-nano", "input": "Alice is 30", "text_format": Person}),
+    ("retrieve", ("resp_1",), {}),
+    ("cancel", ("resp_1",), {}),
+]
+
+
+@pytest.fixture
+def reported_exceptions(monkeypatch):
+    reported = []
+    monkeypatch.setattr(Config, "exception_logger", reported.append)
+    return reported
 
 
 @pytest.fixture
@@ -146,3 +167,65 @@ async def test_async_responses_create_error_records_duration_with_error_type(
         await _async_client(_fail).responses.create(model="gpt-4.1-nano", input="hello", stream=stream)
 
     _assert_error_metrics(metric_points(), span_exporter, stream, time.time_ns())
+
+
+def _assert_raw_untraced(response, points, span_exporter):
+    assert response.status_code == 200
+    assert span_exporter.get_finished_spans() == ()
+    assert Meters.LLM_OPERATION_DURATION not in points
+    assert Meters.LLM_TOKEN_USAGE not in points
+
+
+def _assert_parse_failure_reported(reported):
+    assert len(reported) == 1
+    assert isinstance(reported[0], json.JSONDecodeError)
+
+
+@pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
+def test_responses_raw_unparseable_body_returns_untraced(
+    instrument_legacy, span_exporter, metric_points, reported_exceptions, method, args, kwargs
+):
+    raw = _client(_unparseable).responses.with_raw_response
+    response = getattr(raw, method)(*args, **kwargs)
+
+    _assert_raw_untraced(response, metric_points(), span_exporter)
+    _assert_parse_failure_reported(reported_exceptions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
+async def test_async_responses_raw_unparseable_body_returns_untraced(
+    instrument_legacy, span_exporter, metric_points, reported_exceptions, method, args, kwargs
+):
+    raw = _async_client(_unparseable).responses.with_raw_response
+    response = await getattr(raw, method)(*args, **kwargs)
+
+    _assert_raw_untraced(response, metric_points(), span_exporter)
+    _assert_parse_failure_reported(reported_exceptions)
+
+
+def _raising_exception_logger(e):
+    raise RuntimeError("exception_logger failed")
+
+
+@pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
+def test_responses_raw_unparseable_body_survives_failing_exception_logger(
+    instrument_legacy, span_exporter, metric_points, monkeypatch, method, args, kwargs
+):
+    monkeypatch.setattr(Config, "exception_logger", _raising_exception_logger)
+    raw = _client(_unparseable).responses.with_raw_response
+    response = getattr(raw, method)(*args, **kwargs)
+
+    _assert_raw_untraced(response, metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
+async def test_async_responses_raw_unparseable_body_survives_failing_exception_logger(
+    instrument_legacy, span_exporter, metric_points, monkeypatch, method, args, kwargs
+):
+    monkeypatch.setattr(Config, "exception_logger", _raising_exception_logger)
+    raw = _async_client(_unparseable).responses.with_raw_response
+    response = await getattr(raw, method)(*args, **kwargs)
+
+    _assert_raw_untraced(response, metric_points(), span_exporter)
