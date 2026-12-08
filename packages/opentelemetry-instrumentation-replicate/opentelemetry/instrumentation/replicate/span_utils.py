@@ -10,6 +10,17 @@ from opentelemetry.semconv._incubating.attributes import (
 )
 
 
+def _attribute_content(content):
+    """Keep scalars and arrays of one scalar type, which span attributes hold, and JSON-encode the rest."""
+    if isinstance(content, dict):
+        return json.dumps(content)
+    if isinstance(content, list):
+        types = {type(item) for item in content}
+        if len(types) > 1 or not types <= {str, bool, int, float}:
+            return json.dumps(content)
+    return content
+
+
 def _set_span_attribute(span, name, value):
     if value is not None:
         if value != "":
@@ -59,10 +70,9 @@ def set_response_attributes(span, response):
         if isinstance(response, list):
             for index, item in enumerate(response):
                 prefix = f"{GenAIAttributes.GEN_AI_COMPLETION}.{index}"
-                content = output_content(item)
-                if isinstance(content, (dict, list)):
-                    content = json.dumps(content)
-                _set_span_attribute(span, f"{prefix}.content", content)
+                _set_span_attribute(
+                    span, f"{prefix}.content", _attribute_content(output_content(item))
+                )
         elif isinstance(response, str):
             _set_span_attribute(
                 span, f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content", response
