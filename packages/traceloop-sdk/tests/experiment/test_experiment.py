@@ -20,6 +20,26 @@ def experiment():
     return Experiment(mock_http_client, mock_async_http_client, experiment_slug)
 
 
+@pytest.mark.asyncio
+async def test_github_actions_run_forwards_experiment_metadata(experiment, monkeypatch):
+    """``run()`` must pass experiment_metadata to the CI path too."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    experiment._run_in_github = AsyncMock(return_value=([], []))
+    metadata = {"team": "search"}
+
+    async def task(row):
+        return {}
+
+    await experiment.run(
+        task=task,
+        evaluators=[],
+        experiment_slug="test-experiment",
+        experiment_metadata=metadata,
+    )
+
+    assert experiment._run_in_github.call_args.kwargs["experiment_metadata"] == metadata
+
+
 def test_parse_jsonl_to_rows_valid_data(experiment):
     """Test parsing valid JSONL data"""
     jsonl_data = """{"columns":{"name":{"name":"Name","type":"string"},
