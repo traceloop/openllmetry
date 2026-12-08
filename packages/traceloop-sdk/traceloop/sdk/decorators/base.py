@@ -15,7 +15,11 @@ import types
 from opentelemetry import trace
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry import context as context_api
-from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
+from opentelemetry.semconv_ai import (
+    SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
+    SpanAttributes,
+    TraceloopSpanKindValues,
+)
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_TOOL_NAME,
 )
@@ -122,60 +126,130 @@ def _detach_tokens(ctx_tokens) -> None:
     _safe_detach(name_token)
 
 
-def _handle_generator(span, entity_ctx, res):
-    """Drive the wrapped sync generator one step at a time inside ``entity_ctx``.
+# Suppression the caller sets between generator steps must reach the next step.
+_SUPPRESSION_KEYS = (
+    context_api._SUPPRESS_INSTRUMENTATION_KEY,
+    SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
+)
 
-    ``entity_ctx`` (the entity's span, agent/workflow name and entity path) is
-    attached only while ``res`` runs, and detached before each item is handed
-    back to the caller. Holding it attached across a ``yield`` leaks it: a
-    generator closed or dropped before its first item never runs a ``finally``,
-    and two generators consumed one after the other detach out of order and bring
-    back the first one's name. Attaching per step also keeps working when each
-    ``next()`` runs in a fresh context copy (e.g. Starlette's
+
+def _attach_step(gen_ctx):
+    """Attach a generator's own context for one step.
+
+    Any suppression flag the caller has set since the generator was created is
+    added, so a step the caller suppresses stays suppressed. Returns the detach
+    token and the flags added, for ``_detach_step``.
+    """
+    added = {}
+    step_ctx = gen_ctx
+    for key in _SUPPRESSION_KEYS:
+        value = context_api.get_value(key)
+        original = context_api.get_value(key, gen_ctx)
+        if value and not original:
+            added[key] = (value, original)
+            step_ctx = context_api.set_value(key, value, step_ctx)
+    return context_api.attach(step_ctx), added
+
+
+def _detach_step(token, added):
+    """Detach a step and return the generator's context for its next step.
+
+    That context keeps whatever the body attached during the step (a span left
+    open across the ``yield``, association properties), without the caller's
+    suppression flags that ``_attach_step`` added.
+    """
+    gen_ctx = context_api.get_current()
+    for key, (value, original) in added.items():
+        if context_api.get_value(key, gen_ctx) is value:
+            gen_ctx = context_api.set_value(key, original, gen_ctx)
+    _safe_detach(token)
+    return gen_ctx
+
+
+def _record_error(span, e):
+    span.set_status(Status(StatusCode.ERROR, str(e)))
+    span.record_exception(e)
+
+
+def _handle_generator(span, gen_ctx, res):
+    """Drive the wrapped sync generator one step at a time inside its own context.
+
+    ``gen_ctx`` starts as the entity's context (its span, agent/workflow name and
+    entity path). It is attached only while ``res`` runs, and detached before
+    each item is handed back to the caller. Holding it attached across a
+    ``yield`` leaks it: a generator closed or dropped before its first item never
+    runs a ``finally``, and two generators consumed in turn detach out of order
+    and bring back the first one's name. Attaching per step also keeps working
+    when each ``next()`` runs in a fresh context copy (e.g. Starlette's
     ``iterate_in_threadpool``), because attach and detach happen in the same copy.
+
+    The context current at the end of a step becomes ``gen_ctx`` for the next
+    one, so whatever the body attached is still there when it resumes.
     """
     try:
+        # sync_wrap advances past this bare yield before returning the generator,
+        # so closing or dropping it before the first item still runs the finally
+        # below and ends the span. No user code runs before the first next().
+        yield
         while True:
-            token = context_api.attach(entity_ctx)
+            token, added = _attach_step(gen_ctx)
             try:
                 item = next(res)
             except StopIteration as stop:
                 return stop.value
             finally:
-                _safe_detach(token)
+                gen_ctx = _detach_step(token, added)
             yield item
     except Exception as e:
-        span.set_status(Status(StatusCode.ERROR, str(e)))
-        span.record_exception(e)
+        _record_error(span, e)
         raise
     finally:
         # Close the wrapped generator before ending the span, so its own cleanup
         # (a `finally` or `with` block) runs inside the entity's span and context.
         # It is a no-op if the generator is already exhausted or failed.
-        token = context_api.attach(entity_ctx)
+        token, added = _attach_step(gen_ctx)
         try:
             res.close()
+        except Exception as e:
+            _record_error(span, e)
+            raise
         finally:
-            _safe_detach(token)
+            _detach_step(token, added)
             span.end()
 
 
-async def _ahandle_generator(span, ctx_tokens, res):
+async def _ahandle_generator(span, gen_ctx, res):
+    """Async version of ``_handle_generator``.
+
+    Async generators share their task's context, so holding the entity context
+    across a ``yield`` would let two generators stepped in turn in one task see
+    each other's names and detach out of order.
+    """
     try:
-        async for part in res:
-            yield part
+        while True:
+            token, added = _attach_step(gen_ctx)
+            try:
+                item = await res.__anext__()
+            except StopAsyncIteration:
+                return
+            finally:
+                gen_ctx = _detach_step(token, added)
+            yield item
     except Exception as e:
-        span.set_status(Status(StatusCode.ERROR, str(e)))
-        span.record_exception(e)
+        _record_error(span, e)
         raise
     finally:
+        # Close the wrapped generator first, so its own cleanup runs inside the
+        # entity's span and context rather than whenever it is finalized.
+        token, added = _attach_step(gen_ctx)
         try:
-            # Close the wrapped generator first, so its own cleanup runs inside
-            # the entity's span and context rather than whenever it is finalized.
             await res.aclose()
+        except Exception as e:
+            _record_error(span, e)
+            raise
         finally:
+            _detach_step(token, added)
             span.end()
-            _detach_tokens(ctx_tokens)
 
 
 def _should_send_prompts():
@@ -293,21 +367,22 @@ def entity_method(
                         entity_name, tlp_span_kind, version
                     )
                     _handle_span_input(span, args, kwargs, cls=JSONEncoder)
+                    # Restore the caller's context now; _ahandle_generator attaches
+                    # the entity context only while each step runs.
+                    gen_ctx = context_api.get_current()
+                    _detach_tokens(ctx_tokens)
                     # Delegating with `async for` does not propagate close, so the
-                    # inner generator's finally (end span + detach tokens) would
-                    # only run whenever it happens to be finalized. Closing it
-                    # explicitly ties that cleanup to this wrapper's own close.
+                    # inner generator's finally (close the user's generator, end the
+                    # span) would only run whenever it happens to be finalized.
+                    # Closing it explicitly ties that cleanup to this wrapper's own
+                    # close.
                     #
-                    # KNOWN LIMITATION -- abandoning an async generator (`break`
-                    # without `aclose`) still leaks the entity name. Python defers
-                    # finalizing the wrapper to the event loop, so by the time this
-                    # finally runs we are on a different context: the detach
-                    # succeeds against the finalizer's own contextvars copy and
-                    # leaves the caller's untouched. It cannot be fixed from inside
-                    # the generator; callers who exit early should use
-                    # `contextlib.aclosing()` (or drain the generator) to get
-                    # deterministic cleanup, which this try/finally then honours.
-                    inner = _ahandle_generator(span, ctx_tokens, fn(*args, **kwargs))
+                    # Abandoning an async generator (`break` without `aclose`) defers
+                    # that cleanup to the event loop's finalizer, so the span ends
+                    # late. The name does not leak: nothing stays attached to the
+                    # caller's context between steps. Callers who exit early should
+                    # use `contextlib.aclosing()` for deterministic cleanup.
+                    inner = _ahandle_generator(span, gen_ctx, fn(*args, **kwargs))
                     try:
                         async for item in inner:
                             yield item
@@ -358,9 +433,11 @@ def entity_method(
                 # The span is ended by the generator. Restore the caller's context
                 # now; the generator re-attaches the entity context per step.
                 if isinstance(res, types.GeneratorType):
-                    entity_ctx = context_api.get_current()
+                    gen_ctx = context_api.get_current()
                     _detach_tokens(ctx_tokens)
-                    return _handle_generator(span, entity_ctx, res)
+                    gen = _handle_generator(span, gen_ctx, res)
+                    next(gen)  # run to the priming yield, see _handle_generator
+                    return gen
 
                 _handle_span_output(span, res, cls=JSONEncoder)
                 _cleanup_span(span, ctx_tokens)
