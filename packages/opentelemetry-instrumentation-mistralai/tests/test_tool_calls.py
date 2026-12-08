@@ -41,9 +41,7 @@ def test_parse_tool_calls_from_models():
 def test_parse_tool_calls_from_dicts_fills_defaults():
     parsed = _parse_tool_calls([{"id": "call_2", "function": {"name": "lookup"}}])
 
-    assert parsed == [
-        {"id": "call_2", "type": "function", "function": {"name": "lookup", "arguments": ""}}
-    ]
+    assert parsed == [{"id": "call_2", "type": "function", "function": {"name": "lookup", "arguments": ""}}]
 
 
 def test_parse_tool_calls_empty():
@@ -104,7 +102,7 @@ def test_merge_streaming_tool_calls_ignores_sdk_null_id():
     merged = _merge_streaming_tool_calls(merged, [FakeDeltaToolCall(0, id="null", arguments='{"a"')])
 
     assert merged[0]["id"] == "call_1"
-    assert merged[0]["function"]["arguments"] == '{}' + '{"a"'
+    assert merged[0]["function"]["arguments"] == "{}" + '{"a"'
 
 
 def test_merge_streaming_tool_calls_keeps_object_arguments():
@@ -136,9 +134,7 @@ def test_merge_streaming_tool_calls_merges_object_deltas():
     merged = _merge_streaming_tool_calls(
         None, [FakeDeltaToolCall(0, id="call_1", name="f", arguments={"city": "Paris"})]
     )
-    merged = _merge_streaming_tool_calls(
-        merged, [FakeDeltaToolCall(0, arguments={"unit": "celsius"})]
-    )
+    merged = _merge_streaming_tool_calls(merged, [FakeDeltaToolCall(0, arguments={"unit": "celsius"})])
 
     assert merged[0]["function"]["arguments"] == {"city": "Paris", "unit": "celsius"}
 
@@ -152,9 +148,7 @@ def test_parse_tool_calls_keeps_empty_object_arguments():
 def test_merge_streaming_tool_calls_keeps_empty_object_delta():
     from opentelemetry.instrumentation.mistralai import _merge_streaming_tool_calls
 
-    merged = _merge_streaming_tool_calls(
-        None, [FakeDeltaToolCall(0, id="call_1", name="f", arguments={})]
-    )
+    merged = _merge_streaming_tool_calls(None, [FakeDeltaToolCall(0, id="call_1", name="f", arguments={})])
 
     assert merged[0]["function"]["arguments"] == {}
 
@@ -242,10 +236,7 @@ def _assert_legacy_tool_call_attributes(span_exporter):
         call_prefix = f"{GenAIAttributes.GEN_AI_COMPLETION}.0.tool_calls.{call_index}"
         assert attributes.get(f"{call_prefix}.id") == expected["id"]
         assert attributes.get(f"{call_prefix}.name") == expected["function"]["name"]
-        assert (
-            attributes.get(f"{call_prefix}.arguments")
-            == expected["function"]["arguments"]
-        )
+        assert attributes.get(f"{call_prefix}.arguments") == expected["function"]["arguments"]
 
 
 def _assert_choice_event_tool_calls(log_exporter):
@@ -264,11 +255,7 @@ def test_sync_streaming_wrapper_merges_split_tool_calls_into_span_attributes(
 
     stream = _stream_with_split_tool_calls()
     span = tracer_provider.get_tracer("test").start_span("mistralai.chat")
-    events = list(
-        _accumulate_streaming_response(
-            span, None, LLMRequestTypeValues.CHAT, iter(stream)
-        )
-    )
+    events = list(_accumulate_streaming_response(span, None, LLMRequestTypeValues.CHAT, iter(stream)))
     assert len(events) == 3, "every event must still reach the caller"
     _assert_legacy_tool_call_attributes(span_exporter)
 
@@ -285,12 +272,7 @@ async def test_async_streaming_wrapper_merges_split_tool_calls_into_span_attribu
             yield event
 
     span = tracer_provider.get_tracer("test").start_span("mistralai.chat")
-    events = [
-        e
-        async for e in _aaccumulate_streaming_response(
-            span, None, LLMRequestTypeValues.CHAT, stream()
-        )
-    ]
+    events = [e async for e in _aaccumulate_streaming_response(span, None, LLMRequestTypeValues.CHAT, stream())]
     assert len(events) == 3, "every event must still reach the caller"
     _assert_legacy_tool_call_attributes(span_exporter)
 
