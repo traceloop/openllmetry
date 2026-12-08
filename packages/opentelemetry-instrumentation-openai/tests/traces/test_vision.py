@@ -467,6 +467,41 @@ async def test_vision_base64_default_uploader_keeps_inline_blob_async(
     assert_inline_base64_image(span)
 
 
+def sync_uploader(trace_id, span_id, image_name, base64_string):
+    return "https://cdn.example.com/sync.png"
+
+
+def assert_uploaded_image_uri(span, uri):
+    input_messages = get_input_messages(span)
+    assert input_messages[0]["role"] == "user"
+    parts = input_messages[0]["parts"]
+    assert parts[0] == {"type": "text", "content": "What is in this image?"}
+    uri_parts = [p for p in parts if p.get("type") == "uri"]
+    assert len(uri_parts) == 1
+    assert uri_parts[0]["uri"] == uri
+    assert not [p for p in parts if p.get("type") == "blob"]
+
+
+def test_vision_base64_sync_uploader(default_uploader, tracer_provider, openai_client):
+    Config.upload_base64_image = sync_uploader
+    span = tracer_provider.get_tracer(__name__).start_span("openai.chat")
+    run_async(_handle_request(span, BASE64_IMAGE_KWARGS, openai_client.chat.completions))
+    span.end()
+
+    assert_uploaded_image_uri(span, "https://cdn.example.com/sync.png")
+
+
+async def test_vision_base64_sync_uploader_async(
+    default_uploader, tracer_provider, async_openai_client
+):
+    Config.upload_base64_image = sync_uploader
+    span = tracer_provider.get_tracer(__name__).start_span("openai.chat")
+    await _handle_request(span, BASE64_IMAGE_KWARGS, async_openai_client.chat.completions)
+    span.end()
+
+    assert_uploaded_image_uri(span, "https://cdn.example.com/sync.png")
+
+
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
     assert log.log_record.event_name == event_name
     assert (

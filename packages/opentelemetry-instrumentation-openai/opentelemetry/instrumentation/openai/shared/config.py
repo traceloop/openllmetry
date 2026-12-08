@@ -1,4 +1,4 @@
-from typing import Callable, Coroutine, Optional
+from typing import Awaitable, Callable, Optional, Union
 
 from opentelemetry._logs import Logger
 
@@ -8,7 +8,7 @@ class Config:
     exception_logger = None
     get_common_metrics_attributes: Callable[[], dict] = lambda: {}
     upload_base64_image: Optional[
-        Callable[[str, str, str, str], Coroutine[None, None, str]]
+        Callable[[str, str, str, str], Union[str, Awaitable[str]]]
     ] = None
     enable_trace_context_propagation: bool = True
     use_legacy_attributes = True
