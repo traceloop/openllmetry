@@ -438,6 +438,80 @@ def test_trace_content_not_applied_when_tracing_disabled(
     assert os.environ["TRACELOOP_TRACE_CONTENT"] == "true"
 
 
+@pytest.fixture
+def tracing_disabled_env_init(isolated_tracer_wrapper, monkeypatch, capsys):
+    monkeypatch.setenv("TRACELOOP_TRACING_ENABLED", "false")
+    monkeypatch.delenv("TRACELOOP_SUPPRESS_WARNINGS", raising=False)
+    TracerWrapper.set_disabled(False)
+
+    Traceloop.init(exporter=InMemorySpanExporter(), disable_batch=True)
+
+    return capsys.readouterr().out
+
+
+def test_tracing_disabled_env_marks_tracer_disabled(tracing_disabled_env_init, capsys):
+    assert (
+        "Traceloop instrumentation is disabled via TRACELOOP_TRACING_ENABLED"
+        in tracing_disabled_env_init
+    )
+    assert not hasattr(TracerWrapper, "instance")
+    assert TracerWrapper.verify_initialized() is False
+    assert "Traceloop not initialized" not in capsys.readouterr().out
+
+
+def test_enabled_init_after_tracing_disabled_env_exports_spans(
+    tracing_disabled_env_init, monkeypatch
+):
+    monkeypatch.setenv("TRACELOOP_TRACING_ENABLED", "true")
+    exporter = InMemorySpanExporter()
+    Traceloop.init(exporter=exporter, disable_batch=True)
+
+    @workflow(name="hello-world")
+    def hello_world():
+        return "hello world!"
+
+    assert hello_world() == "hello world!"
+    assert [span.name for span in exporter.get_finished_spans()] == [
+        "hello-world.workflow"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tracing_disabled_env_decorators_are_silent_noop(
+    tracing_disabled_env_init, capsys
+):
+    @workflow(name="hello-world")
+    def hello_world():
+        return "hello world!"
+
+    @workflow(name="async-hello-world")
+    async def async_hello_world():
+        return "async hello world!"
+
+    @workflow(name="gen")
+    def gen():
+        yield from [1, 2]
+
+    @workflow(name="async-gen")
+    async def async_gen():
+        for item in [3, 4]:
+            yield item
+
+    @workflow(name="failing")
+    def failing():
+        raise ValueError("user error")
+
+    assert hello_world() == "hello world!"
+    assert await async_hello_world() == "async hello world!"
+    assert list(gen()) == [1, 2]
+    assert [item async for item in async_gen()] == [3, 4]
+    with pytest.raises(ValueError, match="user error"):
+        failing()
+
+    assert "Traceloop not initialized" not in capsys.readouterr().out
+    assert not hasattr(TracerWrapper, "instance")
+
+
 def test_trace_content_last_explicit_call_wins(isolated_tracer_wrapper, monkeypatch):
     """A later init() call with trace_content=None doesn't reset the env var —
     it leaves whatever the last explicit trace_content call set."""
@@ -471,3 +545,20 @@ def test_trace_content_propagates_across_instrumentation_packages(
 
     assert not openai_should_send_prompts()
     assert not anthropic_should_send_prompts()
+
+
+def test_together_instrumentor_gets_common_metrics_attributes():
+    """Traceloop.init() must hand the Together instrumentor the SDK's common metric
+    attributes (workflow/entity names, association properties), as it does for
+    openai and anthropic, so Together's gen_ai.client.* metrics can be sliced the same way."""
+    from traceloop.sdk.tracing import tracing
+
+    with patch.object(tracing, "is_package_installed", return_value=True), patch(
+        "opentelemetry.instrumentation.together.TogetherAiInstrumentor"
+    ) as instrumentor_cls:
+        assert tracing.init_together_instrumentor(use_attributes=False) is True
+
+    instrumentor_cls.assert_called_once_with(
+        get_common_metrics_attributes=tracing.metrics_common_attributes,
+        use_attributes=False,
+    )

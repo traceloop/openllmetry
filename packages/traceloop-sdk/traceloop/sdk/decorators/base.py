@@ -229,7 +229,9 @@ def _handle_span_input(span, args, kwargs, cls=None):
                 SpanAttributes.TRACELOOP_ENTITY_INPUT,
                 truncated_json,
             )
-    except TypeError:
+    # JSONEncoder calls the object's own to_json()/dict()/json(), which can raise
+    # anything; json.dumps itself raises ValueError on circular references.
+    except Exception:
         pass
 
 
@@ -243,7 +245,7 @@ def _handle_span_output(span, res, cls=None):
                 SpanAttributes.TRACELOOP_ENTITY_OUTPUT,
                 truncated_json,
             )
-    except TypeError:
+    except Exception:
         pass
 
 
