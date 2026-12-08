@@ -1,0 +1,99 @@
+interactions:
+- request:
+    body: '{"messages": [{"role": "user", "content": "What''s the weather in Paris?
+      Use the tool."}], "model": "zai-org/GLM-5.3-Flash", "stream": true, "tools":
+      [{"type": "function", "function": {"description": "Get the current weather in
+      a city", "name": "get_weather", "parameters": {"type": "object", "properties":
+      {"city": {"type": "string"}}, "required": ["city"]}}}], "tool_choice": "required",
+      "stream_options": {"include_usage": true}}'
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '431'
+      Content-Type:
+      - application/json
+      User-Agent:
+      - Together/v1 PythonBindings/1.6.0
+    method: POST
+    uri: https://api.together.xyz/v1/chat/completions
+  response:
+    body:
+      string: 'data: {"id":"0d8124fd661a48dfae403c25d8af8956-aws_ec1","object":"chat.completion.chunk","created":1796153026,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"0d8124fd661a48dfae403c25d8af8956-aws_ec1","object":"chat.completion.chunk","created":1796153026,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"reasoning_content":"The
+        user wants to"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"0d8124fd661a48dfae403c25d8af8956-aws_ec1","object":"chat.completion.chunk","created":1796153026,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"reasoning_content":"
+        know the weather in Paris. I have a get_weather tool available"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"0d8124fd661a48dfae403c25d8af8956-aws_ec1","object":"chat.completion.chunk","created":1796153026,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"reasoning_content":".
+        Let me call it with the city \"Paris\"."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"0d8124fd661a48dfae403c25d8af8956-aws_ec1","object":"chat.completion.chunk","created":1796153026,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_01a233102b057f50bc092fb3","type":"function","function":{"name":"get_weather"}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"0d8124fd661a48dfae403c25d8af8956-aws_ec1","object":"chat.completion.chunk","created":1796153026,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"0d8124fd661a48dfae403c25d8af8956-aws_ec1","object":"chat.completion.chunk","created":1796153026,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"tool_calls","matched_stop":"154829"}],"usage":null}
+
+
+        data: {"id":"0d8124fd661a48dfae403c25d8af8956-aws_ec1","object":"chat.completion.chunk","created":1796153026,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[],"usage":{"prompt_tokens":167,"completion_tokens":40,"total_tokens":207,"prompt_tokens_details":{"cached_tokens":64,"audio_tokens":0},"completion_tokens_details":{"reasoning_tokens":25,"audio_tokens":0,"accepted_prediction_tokens":0,"rejected_prediction_tokens":0}}}
+
+
+        data: [DONE]
+
+
+        '
+    headers:
+      Access-Control-Allow-Origin:
+      - '*'
+      CF-Cache-Status:
+      - DYNAMIC
+      Cache-Control:
+      - no-cache
+      Connection:
+      - keep-alive
+      Content-Type:
+      - text/event-stream
+      Date:
+      - Tue, 01 Dec 2026 19:23:47 GMT
+      Server:
+      - cloudflare
+      Strict-Transport-Security:
+      - max-age=15552000; includeSubDomains
+      Transfer-Encoding:
+      - chunked
+      Vary:
+      - origin, access-control-request-method, access-control-request-headers, accept-encoding
+      access-control-expose-headers:
+      - '*'
+      alt-svc:
+      - h3=":443"; ma=86400
+      x-api-received:
+      - '2026-12-01T19:23:46.989Z'
+      x-smg-parser:
+      - legacy
+      x-smg-routed-worker-id:
+      - grpc://127.0.0.1:9001
+      x-together-path-policy-mode:
+      - enforce
+      x-together-path-policy-source:
+      - eu-central-1
+      x-together-path-policy-version:
+      - '254'
+      x-together-routing:
+      - de2
+    status:
+      code: 200
+      message: OK
+version: 1
