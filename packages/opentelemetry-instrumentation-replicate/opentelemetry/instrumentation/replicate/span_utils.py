@@ -1,3 +1,5 @@
+import json
+
 from opentelemetry.instrumentation.replicate.utils import (
     dont_throw,
     output_content,
@@ -57,7 +59,10 @@ def set_response_attributes(span, response):
         if isinstance(response, list):
             for index, item in enumerate(response):
                 prefix = f"{GenAIAttributes.GEN_AI_COMPLETION}.{index}"
-                _set_span_attribute(span, f"{prefix}.content", output_content(item))
+                content = output_content(item)
+                if isinstance(content, (dict, list)):
+                    content = json.dumps(content)
+                _set_span_attribute(span, f"{prefix}.content", content)
         elif isinstance(response, str):
             _set_span_attribute(
                 span, f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content", response
