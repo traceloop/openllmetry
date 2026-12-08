@@ -383,6 +383,80 @@ async def test_non_tool_request_without_meta_gets_traceparent(tracer_provider, s
     assert [s.name for s in span_exporter.get_finished_spans()] == ["prompts/get.mcp", "caller"]
 
 
+def _paramless_requests():
+    """Requests mcp.ClientSession sends with params=None: send_ping() and an un-paginated list."""
+    from mcp.types import (
+        ClientRequest,
+        ListResourceTemplatesRequest,
+        ListToolsRequest,
+        PaginatedRequestParams,
+        PingRequest,
+        RequestParams,
+    )
+
+    return [
+        pytest.param(lambda: ClientRequest(PingRequest()), "ping", RequestParams, id="ping"),
+        pytest.param(
+            lambda: ClientRequest(ListToolsRequest(params=None)),
+            "tools/list",
+            PaginatedRequestParams,
+            id="tools-list",
+        ),
+        pytest.param(
+            lambda: ClientRequest(ListResourceTemplatesRequest(params=None)),
+            "resources/templates/list",
+            PaginatedRequestParams,
+            id="resource-templates-list",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("make_request, method, params_type", _paramless_requests())
+async def test_request_without_params_gets_traceparent(
+    tracer_provider, span_exporter, make_request, method, params_type
+):
+    request = make_request()
+    tracer = tracer_provider.get_tracer(__name__)
+    with tracer.start_as_current_span("caller") as caller:
+        await McpInstrumentor().patch_mcp_client(tracer)(
+            _returning(SimpleNamespace()), None, (request,), {}
+        )
+    assert type(request.root.params) is params_type
+    # warnings="error": the created params must be the type the request declares.
+    dumped = request.model_dump(by_alias=True, exclude_none=True, warnings="error")
+    assert dumped["method"] == method
+    _assert_parented_by(
+        dumped["params"]["_meta"]["traceparent"], _finished(span_exporter, f"{method}.mcp"), caller
+    )
+
+
+async def test_request_keyword_without_params_gets_traceparent(tracer_provider, span_exporter):
+    """fastmcp 3 passes the bare request model, with no ClientRequest around it."""
+    from mcp.types import ListToolsRequest
+
+    request = ListToolsRequest(params=None)
+    tracer = tracer_provider.get_tracer(__name__)
+    with tracer.start_as_current_span("caller") as caller:
+        await McpInstrumentor().patch_mcp_client(tracer)(
+            _returning(SimpleNamespace()), None, (), {"request": request}
+        )
+    _assert_parented_by(
+        request.params.meta.traceparent, _finished(span_exporter, "tools/list.mcp"), caller
+    )
+
+
+@pytest.mark.parametrize("make_request, method, params_type", _paramless_requests())
+async def test_request_without_params_and_no_span_stays_unchanged(make_request, method, params_type):
+    """No valid span current (a no-op tracer): nothing to propagate, so no params are added."""
+    request = make_request()
+    before = request.model_dump(by_alias=True, exclude_none=True)
+    await McpInstrumentor().patch_mcp_client(NoOpTracer())(
+        _returning(SimpleNamespace()), None, (request,), {}
+    )
+    assert request.root.params is None
+    assert request.model_dump(by_alias=True, exclude_none=True) == before == {"method": method}
+
+
 async def test_non_tool_request_input_does_not_record_the_injected_meta(
     tracer_provider, span_exporter, monkeypatch
 ):

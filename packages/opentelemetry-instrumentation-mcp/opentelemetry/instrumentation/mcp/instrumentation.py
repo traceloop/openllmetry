@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncGenerator, Optional, Callable, Collection, Tuple, Union, cast
+from typing import Any, AsyncGenerator, Optional, Callable, Collection, Tuple, Union, cast, get_args
 import json
 import logging
 import weakref
@@ -458,7 +458,7 @@ class McpInstrumentor(BaseInstrumentor):
                     span.set_attribute(
                         SpanAttributes.TRACELOOP_ENTITY_INPUT, f"{serialize(request)}"
                     )
-            _inject_trace_context(params)
+            _inject_trace_context(params, getattr(request, "root", request))
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=False
             )
@@ -621,7 +621,7 @@ class McpInstrumentor(BaseInstrumentor):
             return {}
 
 
-def _inject_trace_context(params):
+def _inject_trace_context(params, request=None):
     """Write the current trace context into the request's ``_meta``.
 
     Called inside the client span, so the server's span becomes its child rather
@@ -632,9 +632,13 @@ def _inject_trace_context(params):
     Uses the global propagator, as the server-side reader and
     ``InstrumentedStreamWriter`` do, so every configured field (``traceparent``,
     ``tracestate``, ``baggage`` by default) goes out, not only ``traceparent``.
+
+    ``request`` is the request model ``params`` came from. Requests sent with
+    ``params=None`` (``send_ping()``, ``list_tools()`` without a cursor) have no
+    object to carry ``_meta``, so one is created on it, of the declared type.
     """
     with guard_trace(logger, "mcp.client.send_request inject"):
-        if params is None:
+        if params is None and request is None:
             return
         carrier = {}
         propagate.get_global_textmap().inject(carrier)
@@ -644,6 +648,9 @@ def _inject_trace_context(params):
         # span does still propagate, with the sampled flag clear.
         if not carrier:
             return
+        if params is None:
+            params = _empty_params(request)
+            request.params = params
         # The MCP SDK only fills _meta when a progress_callback is passed, so an
         # ordinary call has none: create it, and otherwise merge into the
         # existing one (progressToken). Meta allows extra fields.
@@ -653,6 +660,22 @@ def _inject_trace_context(params):
             params.meta = RequestParams.Meta()
         for key, value in carrier.items():
             setattr(params.meta, key, value)
+
+
+def _empty_params(request):
+    """An empty params object of the type ``request`` declares for its ``params``.
+
+    ``PingRequest`` takes ``RequestParams`` and the list requests take
+    ``PaginatedRequestParams``; building the declared type keeps the request
+    serializing as the MCP SDK expects.
+    """
+    from mcp.types import RequestParams
+
+    field = getattr(type(request), "model_fields", {}).get("params")
+    for cls in get_args(field.annotation) if field is not None else ():
+        if isinstance(cls, type) and issubclass(cls, RequestParams):
+            return cls()
+    return RequestParams()
 
 
 def serialize(request, depth=0, max_depth=4):
