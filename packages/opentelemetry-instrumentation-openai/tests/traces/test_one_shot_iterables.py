@@ -7,6 +7,7 @@ import openai
 import pytest
 
 from opentelemetry.instrumentation.openai.utils import TRACELOOP_TRACE_CONTENT
+from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
 
 MESSAGES = [
     {"role": "system", "content": "be brief"},
@@ -102,7 +103,7 @@ def async_client(received):
 def _input_messages(span_exporter):
     span = span_exporter.get_finished_spans()[-1]
     assert span.name == "openai.chat"
-    return json.loads(span.attributes["gen_ai.input.messages"])
+    return json.loads(span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
 
 
 def _assert_messages_sent_and_recorded(received, span_exporter):
@@ -114,13 +115,41 @@ def _assert_tools_sent_and_recorded(received, span_exporter):
     assert received[-1]["messages"] == MESSAGES
     assert received[-1]["tools"] == TOOLS
     span = span_exporter.get_finished_spans()[-1]
-    assert "get_weather" in span.attributes["gen_ai.tool.definitions"]
+    assert "get_weather" in span.attributes[GenAIAttributes.GEN_AI_TOOL_DEFINITIONS]
 
 
 def _assert_message_events(received, log_exporter):
     assert received[-1]["messages"] == MESSAGES
     events = [log.log_record.event_name for log in log_exporter.get_finished_logs()]
     assert events[:2] == ["gen_ai.system.message", "gen_ai.user.message"]
+
+
+TOOL_CALLS = [
+    {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}},
+]
+
+TOOL_CALL_MESSAGES = [
+    {"role": "user", "content": "weather?"},
+    {"role": "assistant", "tool_calls": TOOL_CALLS},
+    {"role": "tool", "tool_call_id": "call_1", "content": "sunny"},
+]
+
+
+def _tool_call_messages_with_generator():
+    return [
+        TOOL_CALL_MESSAGES[0],
+        {"role": "assistant", "tool_calls": (t for t in TOOL_CALLS)},
+        TOOL_CALL_MESSAGES[2],
+    ]
+
+
+def _reused_dict_messages():
+    # Yields the same dict twice, changing it in between. Without instrumentation the
+    # SDK copies each message as it reads it, so both states reach the API.
+    message = {"role": "user", "content": "first"}
+    yield message
+    message["content"] = "second"
+    yield message
 
 
 def _raising_messages():
@@ -219,23 +248,45 @@ async def test_chat_raising_messages_generator_propagates_async(
     assert span_exporter.get_finished_spans() == ()
 
 
-def test_chat_list_messages_passed_through_unchanged(
-    instrument_legacy, span_exporter, client, received, monkeypatch
-):
+def test_chat_list_messages_passed_through_unchanged(instrument_legacy, span_exporter, client, received):
     client.chat.completions.create(
         model="gpt-4o-mini", messages=MESSAGES, tools=tuple(TOOLS), functions=openai.NOT_GIVEN
     )
     assert "functions" not in received[-1]
     _assert_tools_sent_and_recorded(received, span_exporter)
 
+
+def test_chat_generator_messages_sent_intact_content_off(
+    instrument_legacy, span_exporter, client, received, monkeypatch
+):
     monkeypatch.setenv(TRACELOOP_TRACE_CONTENT, "false")
     client.chat.completions.create(model="gpt-4o-mini", messages=(m for m in MESSAGES))
     assert received[-1]["messages"] == MESSAGES
 
 
+@pytest.mark.parametrize("trace_content", ["true", "false"])
+def test_chat_reused_dict_generator_keeps_each_yielded_state(
+    instrument_legacy, span_exporter, client, received, monkeypatch, trace_content
+):
+    monkeypatch.setenv(TRACELOOP_TRACE_CONTENT, trace_content)
+    client.chat.completions.create(model="gpt-4o-mini", messages=_reused_dict_messages())
+    assert [m["content"] for m in received[-1]["messages"]] == ["first", "second"]
+
+
+def test_chat_generator_tool_calls_sent_intact(instrument_legacy, span_exporter, client, received):
+    client.chat.completions.create(model="gpt-4o-mini", messages=_tool_call_messages_with_generator())
+    assert received[-1]["messages"] == TOOL_CALL_MESSAGES
+    assert [m["role"] for m in _input_messages(span_exporter)] == ["user", "assistant", "tool"]
+
+
+def test_chat_generator_tool_calls_sent_intact_with_events(instrument_with_content, log_exporter, client, received):
+    client.chat.completions.create(model="gpt-4o-mini", messages=_tool_call_messages_with_generator())
+    assert received[-1]["messages"] == TOOL_CALL_MESSAGES
+
+
 @pytest.mark.asyncio
 async def test_chat_list_messages_passed_through_unchanged_async(
-    instrument_legacy, span_exporter, async_client, received, monkeypatch
+    instrument_legacy, span_exporter, async_client, received
 ):
     await async_client.chat.completions.create(
         model="gpt-4o-mini", messages=MESSAGES, tools=tuple(TOOLS), functions=openai.NOT_GIVEN
@@ -243,9 +294,39 @@ async def test_chat_list_messages_passed_through_unchanged_async(
     assert "functions" not in received[-1]
     _assert_tools_sent_and_recorded(received, span_exporter)
 
+
+@pytest.mark.asyncio
+async def test_chat_generator_messages_sent_intact_content_off_async(
+    instrument_legacy, span_exporter, async_client, received, monkeypatch
+):
     monkeypatch.setenv(TRACELOOP_TRACE_CONTENT, "false")
     await async_client.chat.completions.create(model="gpt-4o-mini", messages=(m for m in MESSAGES))
     assert received[-1]["messages"] == MESSAGES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trace_content", ["true", "false"])
+async def test_chat_reused_dict_generator_keeps_each_yielded_state_async(
+    instrument_legacy, span_exporter, async_client, received, monkeypatch, trace_content
+):
+    monkeypatch.setenv(TRACELOOP_TRACE_CONTENT, trace_content)
+    await async_client.chat.completions.create(model="gpt-4o-mini", messages=_reused_dict_messages())
+    assert [m["content"] for m in received[-1]["messages"]] == ["first", "second"]
+
+
+@pytest.mark.asyncio
+async def test_chat_generator_tool_calls_sent_intact_async(instrument_legacy, span_exporter, async_client, received):
+    await async_client.chat.completions.create(model="gpt-4o-mini", messages=_tool_call_messages_with_generator())
+    assert received[-1]["messages"] == TOOL_CALL_MESSAGES
+    assert [m["role"] for m in _input_messages(span_exporter)] == ["user", "assistant", "tool"]
+
+
+@pytest.mark.asyncio
+async def test_chat_generator_tool_calls_sent_intact_with_events_async(
+    instrument_with_content, log_exporter, async_client, received
+):
+    await async_client.chat.completions.create(model="gpt-4o-mini", messages=_tool_call_messages_with_generator())
+    assert received[-1]["messages"] == TOOL_CALL_MESSAGES
 
 
 def test_chat_generator_messages_sent_intact_with_events(instrument_with_content, log_exporter, client, received):

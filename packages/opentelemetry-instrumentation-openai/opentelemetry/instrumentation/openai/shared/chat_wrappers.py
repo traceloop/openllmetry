@@ -275,9 +275,11 @@ def _materialize_one_shot_iterables(kwargs):
     # Generators and map objects can be read only once. The request handling reads them
     # before the SDK does, so both must see the same list. Runs outside dont_throw so an
     # error raised by the caller's own iterator reaches the caller unchanged.
+    # Each dict entry is copied as it is read, as the SDK does, so a generator that yields
+    # the same dict again after changing it still sends every state it yielded.
     for key in ("messages", "tools", "functions"):
         if isinstance(kwargs.get(key), Iterator):
-            kwargs[key] = list(kwargs[key])
+            kwargs[key] = [dict(item) if isinstance(item, dict) else item for item in kwargs[key]]
 
 
 @dont_throw
@@ -1077,6 +1079,9 @@ def _parse_tool_calls(
     """
     if tool_calls is None:
         return tool_calls
+    if isinstance(tool_calls, Iterator):
+        # Reading a one-shot iterable here would empty it before the SDK sends it.
+        return None
 
     result = []
 
