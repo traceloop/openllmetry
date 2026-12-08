@@ -78,7 +78,7 @@ def _no_stop_sequences(attrs):
 def _unserializable_tool_keeps_other_tools(attrs):
     tools = json.loads(attrs[GenAIAttributes.GEN_AI_TOOL_DEFINITIONS])
     assert len(tools) == 2
-    assert isinstance(tools[0]["function_declarations"][0], str)
+    assert tools[0]["function_declarations"][0] == "_get_weather"
     assert tools[1]["function_declarations"][0]["name"] == "get_weather"
 
 

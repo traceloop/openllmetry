@@ -626,7 +626,7 @@ def set_model_request_attributes(span, kwargs, llm_model):
                         default=lambda o: (
                             o.model_dump(exclude_none=True, mode="json")
                             if hasattr(o, "model_dump")
-                            else str(o)
+                            else getattr(o, "__name__", str(o))
                         ),
                     ),
                 )
