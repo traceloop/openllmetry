@@ -32,8 +32,18 @@ SSE_BODY = (
 )
 
 
+class _SSEStream(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """Streamed body, so the response stays open until the stream is closed (``text=`` would close it at once)."""
+
+    def __iter__(self):
+        yield SSE_BODY.encode()
+
+    async def __aiter__(self):
+        yield SSE_BODY.encode()
+
+
 def _handler(request):
-    return httpx.Response(200, text=SSE_BODY, headers={"content-type": "text/event-stream"})
+    return httpx.Response(200, stream=_SSEStream(), headers={"content-type": "text/event-stream"})
 
 
 @pytest.fixture
@@ -72,6 +82,7 @@ def test_stream_context_manager_exited_early(instrument_legacy, mock_groq_client
     with _create(mock_groq_client) as stream:
         for _ in stream:
             break
+        assert not stream.response.is_closed
 
     assert stream.response.is_closed
     span = _single_span(span_exporter)
@@ -80,6 +91,7 @@ def test_stream_context_manager_exited_early(instrument_legacy, mock_groq_client
 
 def test_stream_closed_before_iteration(instrument_legacy, mock_groq_client, span_exporter):
     stream = _create(mock_groq_client)
+    assert not stream.response.is_closed
     stream.close()
 
     assert stream.response.is_closed
@@ -104,6 +116,7 @@ async def test_async_stream_context_manager_exited_early(instrument_legacy, mock
     async with await _create(mock_async_groq_client) as stream:
         async for _ in stream:
             break
+        assert not stream.response.is_closed
 
     assert stream.response.is_closed
     span = _single_span(span_exporter)
@@ -113,6 +126,7 @@ async def test_async_stream_context_manager_exited_early(instrument_legacy, mock
 @pytest.mark.asyncio
 async def test_async_stream_closed_before_iteration(instrument_legacy, mock_async_groq_client, span_exporter):
     stream = await _create(mock_async_groq_client)
+    assert not stream.response.is_closed
     await stream.close()
 
     assert stream.response.is_closed
