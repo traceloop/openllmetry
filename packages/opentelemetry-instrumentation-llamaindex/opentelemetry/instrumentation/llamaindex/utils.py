@@ -1,4 +1,5 @@
 import dataclasses
+import inspect
 import json
 import logging
 import os
@@ -6,7 +7,7 @@ import traceback
 from contextlib import asynccontextmanager
 
 from opentelemetry import context as context_api
-from opentelemetry._events import EventLogger
+from opentelemetry._logs import Logger
 from opentelemetry.instrumentation.llamaindex.config import Config
 from opentelemetry.semconv_ai import SpanAttributes
 
@@ -64,10 +65,31 @@ class JSONEncoder(json.JSONEncoder):
     def default(self, o):
         if dataclasses.is_dataclass(o):
             return dataclasses.asdict(o)
-        elif hasattr(o, "json"):
-            return o.json()
-        elif hasattr(o, "to_json"):
+        if hasattr(o, "to_json"):
             return o.to_json()
+        if hasattr(o, "model_dump"):
+            return o.model_dump()
+        if hasattr(o, "dict"):
+            dict_method = o.dict
+            if callable(dict_method) and not inspect.iscoroutinefunction(dict_method):
+                result = dict_method()
+                if not inspect.iscoroutine(result):
+                    return result
+                result.close()
+        if hasattr(o, "json"):
+            json_method = o.json
+            if callable(json_method) and not inspect.iscoroutinefunction(json_method):
+                result = json_method()
+                if inspect.iscoroutine(result):
+                    result.close()
+                elif isinstance(result, str):
+                    # .json() returns a JSON string; parse to avoid double-encoding.
+                    try:
+                        return json.loads(result)
+                    except (ValueError, TypeError):
+                        return result
+                else:
+                    return result
         return super().default(o)
 
 
@@ -100,5 +122,5 @@ def should_emit_events() -> bool:
     """
 
     return not Config.use_legacy_attributes and isinstance(
-        Config.event_logger, EventLogger
+        Config.event_logger, Logger
     )

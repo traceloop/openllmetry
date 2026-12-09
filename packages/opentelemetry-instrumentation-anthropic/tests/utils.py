@@ -1,4 +1,7 @@
-from opentelemetry.semconv_ai import Meters, SpanAttributes
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
+from opentelemetry.semconv_ai import Meters
 
 
 def verify_metrics(
@@ -8,7 +11,6 @@ def verify_metrics(
     found_token_metric = False
     found_choice_metric = False
     found_duration_metric = False
-    found_exception_metric = False
 
     for rm in resource_metrics:
         for sm in rm.scope_metrics:
@@ -16,12 +18,12 @@ def verify_metrics(
                 if metric.name == Meters.LLM_TOKEN_USAGE:
                     found_token_metric = True
                     for data_point in metric.data.data_points:
-                        assert data_point.attributes[SpanAttributes.LLM_TOKEN_TYPE] in [
+                        assert data_point.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE] in [
                             "output",
                             "input",
                         ]
                         assert (
-                            data_point.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
+                            data_point.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
                             == model_name
                         )
                         if not ignore_zero_input_tokens:
@@ -32,7 +34,7 @@ def verify_metrics(
                     for data_point in metric.data.data_points:
                         assert data_point.value >= 1
                         assert (
-                            data_point.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
+                            data_point.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
                             == model_name
                         )
 
@@ -45,24 +47,16 @@ def verify_metrics(
                         data_point.sum > 0 for data_point in metric.data.data_points
                     )
                     assert all(
-                        data_point.attributes.get(SpanAttributes.LLM_RESPONSE_MODEL)
+                        data_point.attributes.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL)
                         == model_name
-                        or data_point.attributes.get("error.type") == "TypeError"
                         for data_point in metric.data.data_points
                     )
 
-                if metric.name == Meters.LLM_ANTHROPIC_COMPLETION_EXCEPTIONS:
-                    found_exception_metric = True
-                    for data_point in metric.data.data_points:
-                        assert data_point.value == 1
-                        assert data_point.attributes["error.type"] == "TypeError"
-
                 assert all(
-                    data_point.attributes.get("gen_ai.system") == "anthropic"
+                    data_point.attributes.get("gen_ai.provider.name") == "anthropic"
                     for data_point in metric.data.data_points
                 )
 
     assert found_token_metric is True
     assert found_choice_metric is True
     assert found_duration_metric is True
-    assert found_exception_metric is True

@@ -1,5 +1,10 @@
+import contextvars
+import datetime
 import json
 import time
+from decimal import Decimal
+from enum import Enum
+from pathlib import PurePath
 from typing import Any, Dict, List, Optional, Type, Union
 from uuid import UUID
 
@@ -27,6 +32,7 @@ from langchain_core.outputs import (
     LLMResult,
 )
 from opentelemetry import context as context_api
+from opentelemetry.instrumentation.langchain.config import Config
 from opentelemetry.instrumentation.langchain.event_emitter import emit_event
 from opentelemetry.instrumentation.langchain.event_models import (
     ChoiceEvent,
@@ -35,6 +41,7 @@ from opentelemetry.instrumentation.langchain.event_models import (
 )
 from opentelemetry.instrumentation.langchain.span_utils import (
     SpanHolder,
+    _map_finish_reason,
     _set_span_attribute,
     extract_model_name_from_response_metadata,
     _extract_model_name_from_association_metadata,
@@ -55,19 +62,33 @@ from opentelemetry.instrumentation.langchain.utils import (
 )
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.metrics import Histogram
-from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
-    GEN_AI_RESPONSE_ID,
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import GenAiOperationNameValues
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
+    GenAICustomOperationName,
     LLMRequestTypeValues,
     SpanAttributes,
     TraceloopSpanKindValues,
 )
 from opentelemetry.trace import SpanKind, Tracer, set_span_in_context
+from opentelemetry.instrumentation.langchain.patch import (
+    LANGGRAPH_FLOW_KEY,
+    LANGGRAPH_GRAPH_SPAN_KEY,
+    LANGGRAPH_FIRST_CHILD_PENDING_KEY,
+)
 from opentelemetry.trace.span import Span
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+
+# Context variable for tracking current LangGraph node (for Command source tracking)
+# Using ContextVar instead of OTel context to avoid detach issues in async scenarios
+_langgraph_current_node: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    'langgraph_current_node',
+    default=None
+)
 
 
 def _extract_class_name_from_serialized(serialized: Optional[dict[str, Any]]) -> str:
@@ -89,23 +110,65 @@ def _extract_class_name_from_serialized(serialized: Optional[dict[str, Any]]) ->
         return ""
 
 
+_METADATA_PRIMITIVES = (bool, str, bytes, int, float)
+
+# Stdlib scalars whose str() is the value itself rather than constructor state,
+# so they carry no credential risk. session_id as a UUID is the common case.
+_METADATA_SCALARS = (UUID, datetime.date, datetime.time, Decimal, PurePath, Enum)
+
+
+def _metadata_scalar(value: Any) -> Any:
+    """Return `value` as a span-attribute scalar, or None if it is not one."""
+    if isinstance(value, _METADATA_PRIMITIVES):
+        return value
+    if isinstance(value, _METADATA_SCALARS):
+        return str(value)
+    return None
+
+
 def _sanitize_metadata_value(value: Any) -> Any:
-    """Convert metadata values to OpenTelemetry-compatible types."""
+    """Convert metadata values to OpenTelemetry-compatible types.
+
+    Only plain data is forwarded. An arbitrary object is dropped rather than
+    stringified: ``str()`` on a model, client or config object renders its
+    constructor state, which routinely includes credentials the caller never
+    meant to export. Association properties are also copied onto every
+    descendant span, so a single such value spreads across the whole trace.
+
+    Returns ``None`` for anything that is not plain data; callers drop those
+    keys rather than recording a placeholder.
+    """
     if value is None:
         return None
-    if isinstance(value, (bool, str, bytes, int, float)):
-        return value
+    scalar = _metadata_scalar(value)
+    if scalar is not None:
+        return scalar
     if isinstance(value, (list, tuple)):
-        return [str(_sanitize_metadata_value(v)) for v in value]
-    # Convert other types to strings
-    return str(value)
+        # Keep the scalar elements, drop the object ones, preserving the
+        # existing "sequence of strings" attribute shape.
+        return [str(v) for v in value if _metadata_scalar(v) is not None]
+    if isinstance(value, dict):
+        # A mapping of plain data is legitimate metadata, so keep it as JSON.
+        # Drop the entries JSON cannot carry, the way the list branch does: a
+        # non-string key or a bytes value would raise, and this runs before the
+        # span is started, so the whole chain would go untraced over one key.
+        kept = {
+            key: scalar
+            for key, item in value.items()
+            if isinstance(key, str)
+            and isinstance(scalar := _metadata_scalar(item), (bool, str, int, float))
+        }
+        return json.dumps(kept) if kept else None
+    return None
 
 
 def valid_role(role: str) -> bool:
+    """Return whether a role is valid for emitted GenAI message events."""
     return role in ["user", "assistant", "system", "tool"]
 
 
 def get_message_role(message: Type[BaseMessage]) -> str:
+    """Map a LangChain message object or chunk to a GenAI semantic role."""
     if isinstance(message, (SystemMessage, SystemMessageChunk)):
         return "system"
     elif isinstance(message, (HumanMessage, HumanMessageChunk)):
@@ -121,6 +184,7 @@ def get_message_role(message: Type[BaseMessage]) -> str:
 def _extract_tool_call_data(
     tool_calls: Optional[List[dict[str, Any]]],
 ) -> Union[List[ToolCall], None]:
+    """Normalize LangChain tool call payloads into ToolCall event objects."""
     if tool_calls is None:
         return tool_calls
 
@@ -145,9 +209,12 @@ def _extract_tool_call_data(
 
 
 class TraceloopCallbackHandler(BaseCallbackHandler):
+    """LangChain callback handler that records chain, tool and LLM runs as spans."""
+
     def __init__(
         self, tracer: Tracer, duration_histogram: Histogram, token_histogram: Histogram
     ) -> None:
+        """Initialize the callback handler state used to track active LangChain spans."""
         super().__init__()
         self.tracer = tracer
         self.duration_histogram = duration_histogram
@@ -158,7 +225,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
 
     @staticmethod
     def _get_name_from_callback(
-        serialized: dict[str, Any],
+        serialized: Optional[dict[str, Any]],
         _tags: Optional[list[str]] = None,
         _metadata: Optional[dict[str, Any]] = None,
         **kwargs: Any,
@@ -168,26 +235,42 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             return serialized["kwargs"]["name"]
         if kwargs.get("name"):
             return kwargs["name"]
-        if serialized.get("name"):
+        if serialized and serialized.get("name"):
             return serialized["name"]
-        if "id" in serialized:
+        if serialized and "id" in serialized:
             return serialized["id"][-1]
 
         return "unknown"
 
     def _get_span(self, run_id: UUID) -> Span:
+        """Return the active span currently registered for the given run id."""
         return self.spans[run_id].span
 
+    def _detach_holder_contexts(self, span_holder: SpanHolder | None) -> None:
+        """Detach any tracked context tokens stored on a span holder."""
+        if span_holder is None:
+            return
+
+        if span_holder.token:
+            self._safe_detach_context(span_holder.token)
+            span_holder.token = None
+        if span_holder.association_properties_token:
+            self._safe_detach_context(span_holder.association_properties_token)
+            span_holder.association_properties_token = None
+
     def _end_span(self, span: Span, run_id: UUID) -> None:
-        for child_id in self.spans[run_id].children:
+        """End a span and clean up any tracked context tokens for it and its children."""
+        for child_id in list(self.spans[run_id].children):
             if child_id in self.spans:
-                child_span = self.spans[child_id].span
+                child_holder = self.spans[child_id]
+                child_span = child_holder.span
+                self._detach_holder_contexts(child_holder)
                 if child_span.end_time is None:  # avoid warning on ended spans
                     child_span.end()
-        span.end()
-        token = self.spans[run_id].token
-        if token:
-            self._safe_detach_context(token)
+                del self.spans[child_id]
+        self._detach_holder_contexts(self.spans[run_id])
+        if span.end_time is None:  # avoid warning on ended spans
+            span.end()
 
         del self.spans[run_id]
 
@@ -249,18 +332,27 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         entity_path: str = "",
         metadata: Optional[dict[str, Any]] = None,
     ) -> Span:
+        """Create and register a span holder, replacing any existing holder for the run id."""
+        old_holder = self.spans.get(run_id)
+        if old_holder is not None:
+            self._detach_holder_contexts(old_holder)
+
+        association_properties_token = None
         if metadata is not None:
             current_association_properties = (
                 context_api.get_value("association_properties") or {}
             )
-            # Sanitize metadata values to ensure they're compatible with OpenTelemetry
+            # Sanitize metadata values to ensure they're compatible with
+            # OpenTelemetry. Values that are not plain data sanitize to None
+            # and are dropped.
             sanitized_metadata = {
-                k: _sanitize_metadata_value(v)
+                k: sanitized
                 for k, v in metadata.items()
                 if v is not None
+                and (sanitized := _sanitize_metadata_value(v)) is not None
             }
             try:
-                context_api.attach(
+                association_properties_token = context_api.attach(
                     context_api.set_value(
                         "association_properties",
                         {**current_association_properties, **sanitized_metadata},
@@ -278,7 +370,25 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
                 kind=kind,
             )
         else:
-            span = self.tracer.start_span(span_name, kind=kind)
+            # Check if we're in a LangGraph flow and this is the first child
+            graph_span_holder = context_api.get_value(LANGGRAPH_GRAPH_SPAN_KEY)
+            first_child_pending = context_api.get_value(LANGGRAPH_FIRST_CHILD_PENDING_KEY)
+
+            if graph_span_holder is not None and first_child_pending and first_child_pending[0]:
+                # This is the first child of the graph span - parent it using
+                # the SpanHolder's stored context for correct span parenting
+                span = self.tracer.start_span(
+                    span_name,
+                    context=graph_span_holder.context,
+                    kind=kind,
+                )
+                # Flip the flag so subsequent spans use normal parenting.
+                # Note: This mutable list pattern is intentional. LangGraph callbacks
+                # are single-threaded per graph invocation, so this is safe.
+                # The mutable list is used because OTel context values are immutable.
+                first_child_pending[0] = False
+            else:
+                span = self.tracer.start_span(span_name, kind=kind)
 
         token = self._safe_attach_context(span)
 
@@ -290,12 +400,19 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             for key, value in sanitized_metadata.items():
                 _set_span_attribute(
                     span,
-                    f"{SpanAttributes.TRACELOOP_ASSOCIATION_PROPERTIES}.{key}",
+                    f"{Config.metadata_key_prefix}.{key}",
                     value,
                 )
 
         self.spans[run_id] = SpanHolder(
-            span, token, None, [], workflow_name, entity_name, entity_path
+            span,
+            token,
+            None,
+            [],
+            workflow_name,
+            entity_name,
+            entity_path,
+            association_properties_token=association_properties_token,
         )
 
         if parent_run_id is not None and parent_run_id in self.spans:
@@ -313,8 +430,26 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         entity_name: str = "",
         entity_path: str = "",
         metadata: Optional[dict[str, Any]] = None,
+        serialized: Optional[dict[str, Any]] = None,
     ) -> Span:
-        span_name = f"{name}.{kind.value}"
+        """Create a workflow, task, or tool span with LangChain and GenAI attributes."""
+        # Determine span type
+        is_agent = kind in (
+            TraceloopSpanKindValues.WORKFLOW,
+            TraceloopSpanKindValues.AGENT,
+        )
+        is_tool = kind == TraceloopSpanKindValues.TOOL
+
+        if is_agent:
+            # Keep existing workflow span naming
+            span_name = f"{name}.{kind.value}"
+        elif is_tool:
+            # Use OpenTelemetry GenAI spec naming for tools
+            span_name = f"execute_tool {name}"
+        else:
+            # Use OpenTelemetry GenAI spec naming for tasks
+            span_name = f"execute_task {name}"
+
         span = self._create_span(
             run_id,
             parent_run_id,
@@ -325,8 +460,52 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             metadata=metadata,
         )
 
+        # Set traceloop attributes for backwards compatibility
         _set_span_attribute(span, SpanAttributes.TRACELOOP_SPAN_KIND, kind.value)
         _set_span_attribute(span, SpanAttributes.TRACELOOP_ENTITY_NAME, entity_name)
+
+        # Set GenAI semantic convention attributes
+        # Check LangGraph flow context to set appropriate provider
+        langgraph_flow = context_api.get_value(LANGGRAPH_FLOW_KEY)
+        provider_name = "langgraph" if langgraph_flow else "langchain"
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_PROVIDER_NAME, provider_name)
+
+        if is_agent:
+            # Set agent-specific attributes
+            _set_span_attribute(
+                span,
+                GenAIAttributes.GEN_AI_OPERATION_NAME,
+                GenAiOperationNameValues.INVOKE_AGENT.value,
+            )
+            _set_span_attribute(span, GenAIAttributes.GEN_AI_AGENT_NAME, name)
+            _set_span_attribute(span, GenAIAttributes.GEN_AI_AGENT_ID, str(run_id))
+        elif is_tool:
+            # Set tool-specific attributes
+            _set_span_attribute(
+                span,
+                GenAIAttributes.GEN_AI_OPERATION_NAME,
+                GenAiOperationNameValues.EXECUTE_TOOL.value,
+            )
+            _set_span_attribute(span, GenAIAttributes.GEN_AI_TOOL_NAME, name)
+            _set_span_attribute(span, GenAIAttributes.GEN_AI_TOOL_TYPE, "function")
+
+            # Extract tool description if available
+            description = (serialized or {}).get("description", "")
+            if description:
+                _set_span_attribute(span, GenAIAttributes.GEN_AI_TOOL_DESCRIPTION, description)
+        else:
+            # Set task-specific attributes
+            _set_span_attribute(
+                span,
+                GenAIAttributes.GEN_AI_OPERATION_NAME,
+                GenAICustomOperationName.EXECUTE_TASK.value,
+            )
+            _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_NAME, name)
+            _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_ID, str(run_id))
+            if parent_run_id:
+                _set_span_attribute(
+                    span, SpanAttributes.GEN_AI_TASK_PARENT_ID, str(parent_run_id)
+                )
 
         return span
 
@@ -339,9 +518,15 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         metadata: Optional[dict[str, Any]] = None,
         serialized: Optional[dict[str, Any]] = None,
     ) -> Span:
+        """Create an LLM client span and swap span attachment for suppression context."""
         workflow_name = self.get_workflow_name(parent_run_id)
         entity_path = self.get_entity_path(parent_run_id)
 
+        # _create_span is responsible for detaching any existing SpanHolder for
+        # this run_id via _detach_holder_contexts before it overwrites
+        # self.spans[run_id]. Callers should rely on _create_span to manage
+        # existing suppression tokens and other context cleanup for duplicate run_id
+        # lifecycles.
         span = self._create_span(
             run_id,
             parent_run_id,
@@ -356,8 +541,24 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             _extract_class_name_from_serialized(serialized)
         )
 
-        _set_span_attribute(span, SpanAttributes.LLM_SYSTEM, vendor)
-        _set_span_attribute(span, SpanAttributes.LLM_REQUEST_TYPE, request_type.value)
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_PROVIDER_NAME, vendor)
+        operation_name = (
+            GenAiOperationNameValues.CHAT.value
+            if request_type == LLMRequestTypeValues.CHAT
+            else GenAiOperationNameValues.TEXT_COMPLETION.value
+        )
+        _set_span_attribute(
+            span, GenAIAttributes.GEN_AI_OPERATION_NAME, operation_name
+        )
+
+        # _create_span has already attached the span context and stored a new
+        # SpanHolder(span, span_token, ...). Detach that span_token before
+        # attaching suppression so the suppression layers on top of the clean
+        # baseline context. If we detached after attaching suppression,
+        # ContextVar.reset() would wipe the suppression flag.
+        current_holder = self.spans.get(run_id)
+        if current_holder is not None and current_holder.token is not None:
+            self._safe_detach_context(current_holder.token)
 
         # we already have an LLM span by this point,
         # so skip any downstream instrumentation from here
@@ -370,7 +571,16 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             token = None
 
         self.spans[run_id] = SpanHolder(
-            span, token, None, [], workflow_name, None, entity_path
+            span,
+            token,
+            None,
+            [],
+            workflow_name,
+            None,
+            entity_path,
+            association_properties_token=(
+                current_holder.association_properties_token if current_holder else None
+            ),
         )
 
         return span
@@ -427,11 +637,44 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
                         "metadata": metadata,
                         "kwargs": kwargs,
                     },
+                    ensure_ascii=False,
                     cls=CallbackFilteredJSONEncoder,
                 ),
             )
 
-        # The start_time is now automatically set when creating the SpanHolder
+        # Extract conversation ID from config (LangGraph thread_id)
+        config = kwargs.get("config") or (metadata.get("config", {}) if metadata else {})
+        if config:
+            configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+            thread_id = configurable.get("thread_id")
+            if thread_id:
+                _set_span_attribute(
+                    span, GenAIAttributes.GEN_AI_CONVERSATION_ID, str(thread_id)
+                )
+
+        # Set current node in context for Command source tracking.
+        # Using ContextVar instead of OTel context to avoid detach issues in async scenarios.
+        # ContextVars are automatically scoped to the current context.
+        if metadata and metadata.get("langgraph_node") == name:
+            try:
+                _langgraph_current_node.set(name)
+            except Exception:
+                pass
+
+        if not should_emit_events() and should_send_prompts():
+            input_json = json.dumps(
+                {
+                    "inputs": inputs,
+                    "tags": tags,
+                    "metadata": metadata,
+                    "kwargs": kwargs,
+                },
+                ensure_ascii=False,
+                cls=CallbackFilteredJSONEncoder,
+            )
+            # Set both for backwards compatibility
+            span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_INPUT, input_json)
+            span.set_attribute(SpanAttributes.GEN_AI_TASK_INPUT, input_json)
 
     @dont_throw
     def on_chain_end(
@@ -448,26 +691,21 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
 
         span_holder = self.spans[run_id]
         span = span_holder.span
+
+        # Set task status to success
+        _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_STATUS, "success")
+
         if not should_emit_events() and should_send_prompts():
-            span.set_attribute(
-                SpanAttributes.TRACELOOP_ENTITY_OUTPUT,
-                json.dumps(
-                    {"outputs": outputs, "kwargs": kwargs},
-                    cls=CallbackFilteredJSONEncoder,
-                ),
+            output_json = json.dumps(
+                {"outputs": outputs, "kwargs": kwargs},
+                ensure_ascii=False,
+                cls=CallbackFilteredJSONEncoder,
             )
+            # Set both for backwards compatibility
+            span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_OUTPUT, output_json)
+            span.set_attribute(SpanAttributes.GEN_AI_TASK_OUTPUT, output_json)
 
         self._end_span(span, run_id)
-        if parent_run_id is None:
-            try:
-                context_api.attach(
-                    context_api.set_value(
-                        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, False
-                    )
-                )
-            except Exception:
-                # If context reset fails, it's not critical for functionality
-                pass
 
     @dont_throw
     def on_chat_model_start(
@@ -540,6 +778,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         parent_run_id: Union[UUID, None] = None,
         **kwargs: Any,
     ):
+        """Finalize an LLM span with response metadata, usage, and output content."""
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return
 
@@ -552,16 +791,16 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             ) or response.llm_output.get("model_id")
             if model_name is not None:
                 _set_span_attribute(
-                    span, SpanAttributes.LLM_RESPONSE_MODEL, model_name or "unknown"
+                    span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, model_name or "unknown"
                 )
 
                 if self.spans[run_id].request_model is None:
                     _set_span_attribute(
-                        span, SpanAttributes.LLM_REQUEST_MODEL, model_name
+                        span, GenAIAttributes.GEN_AI_REQUEST_MODEL, model_name
                     )
             id = response.llm_output.get("id")
             if id is not None and id != "":
-                _set_span_attribute(span, GEN_AI_RESPONSE_ID, id)
+                _set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_ID, id)
         if model_name is None:
             model_name = extract_model_name_from_response_metadata(response)
         if model_name is None and hasattr(context_api, "get_value"):
@@ -590,24 +829,24 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             )
 
             _set_span_attribute(
-                span, SpanAttributes.LLM_USAGE_PROMPT_TOKENS, prompt_tokens
+                span, GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, prompt_tokens
             )
             _set_span_attribute(
-                span, SpanAttributes.LLM_USAGE_COMPLETION_TOKENS, completion_tokens
+                span, GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, completion_tokens
             )
             _set_span_attribute(
-                span, SpanAttributes.LLM_USAGE_TOTAL_TOKENS, total_tokens
+                span, SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, total_tokens
             )
 
             # Record token usage metrics
-            vendor = span.attributes.get(SpanAttributes.LLM_SYSTEM, "Langchain")
+            vendor = span.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME, "langchain")
             if prompt_tokens > 0:
                 self.token_histogram.record(
                     prompt_tokens,
                     attributes={
-                        SpanAttributes.LLM_SYSTEM: vendor,
-                        SpanAttributes.LLM_TOKEN_TYPE: "input",
-                        SpanAttributes.LLM_RESPONSE_MODEL: model_name or "unknown",
+                        GenAIAttributes.GEN_AI_PROVIDER_NAME: vendor,
+                        GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
+                        GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name or "unknown",
                     },
                 )
 
@@ -615,9 +854,9 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
                 self.token_histogram.record(
                     completion_tokens,
                     attributes={
-                        SpanAttributes.LLM_SYSTEM: vendor,
-                        SpanAttributes.LLM_TOKEN_TYPE: "output",
-                        SpanAttributes.LLM_RESPONSE_MODEL: model_name or "unknown",
+                        GenAIAttributes.GEN_AI_PROVIDER_NAME: vendor,
+                        GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
+                        GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name or "unknown",
                     },
                 )
         set_chat_response_usage(
@@ -625,17 +864,19 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         )
         if should_emit_events():
             self._emit_llm_end_events(response)
+            # Also set span attributes for backward compatibility
+            set_chat_response(span, response)
         else:
             set_chat_response(span, response)
 
         # Record duration before ending span
         duration = time.time() - self.spans[run_id].start_time
-        vendor = span.attributes.get(SpanAttributes.LLM_SYSTEM, "Langchain")
+        vendor = span.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME, "langchain")
         self.duration_histogram.record(
             duration,
             attributes={
-                SpanAttributes.LLM_SYSTEM: vendor,
-                SpanAttributes.LLM_RESPONSE_MODEL: model_name or "unknown",
+                GenAIAttributes.GEN_AI_PROVIDER_NAME: vendor,
+                GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name or "unknown",
             },
         )
 
@@ -670,21 +911,24 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             workflow_name,
             name,
             entity_path,
+            metadata=metadata,
+            serialized=serialized,
         )
         if not should_emit_events() and should_send_prompts():
-            span.set_attribute(
-                SpanAttributes.TRACELOOP_ENTITY_INPUT,
-                json.dumps(
-                    {
-                        "input_str": input_str,
-                        "tags": tags,
-                        "metadata": metadata,
-                        "inputs": inputs,
-                        "kwargs": kwargs,
-                    },
-                    cls=CallbackFilteredJSONEncoder,
-                ),
+            input_json = json.dumps(
+                {
+                    "input_str": input_str,
+                    "tags": tags,
+                    "metadata": metadata,
+                    "inputs": inputs,
+                    "kwargs": kwargs,
+                },
+                ensure_ascii=False,
+                cls=CallbackFilteredJSONEncoder,
             )
+            # Set both for backwards compatibility
+            span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_INPUT, input_json)
+            span.set_attribute(GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS, input_json)
 
     @dont_throw
     def on_tool_end(
@@ -700,22 +944,129 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             return
 
         span = self._get_span(run_id)
+
+        # Set task status to success
+        _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_STATUS, "success")
+
         if not should_emit_events() and should_send_prompts():
-            span.set_attribute(
-                SpanAttributes.TRACELOOP_ENTITY_OUTPUT,
-                json.dumps(
-                    {"output": output, "kwargs": kwargs},
-                    cls=CallbackFilteredJSONEncoder,
-                ),
+            output_json = json.dumps(
+                {"output": output, "kwargs": kwargs},
+                ensure_ascii=False,
+                cls=CallbackFilteredJSONEncoder,
             )
+            # Set both for backwards compatibility
+            span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_OUTPUT, output_json)
+            span.set_attribute(GenAIAttributes.GEN_AI_TOOL_CALL_RESULT, output_json)
+        self._end_span(span, run_id)
+
+    @dont_throw
+    def on_retriever_start(
+        self,
+        serialized: dict[str, Any],
+        query: str,
+        *,
+        run_id: UUID,
+        parent_run_id: Optional[UUID] = None,
+        tags: Optional[list[str]] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """Run when retriever starts running."""
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            return
+
+        name = self._get_name_from_callback(serialized, **kwargs)
+        workflow_name = self.get_workflow_name(parent_run_id)
+        entity_path = self.get_entity_path(parent_run_id)
+
+        # Create span with vector_db_retrieve naming convention
+        span_name = f"vector_db_retrieve {name}"
+        span = self._create_span(
+            run_id,
+            parent_run_id,
+            span_name,
+            SpanKind.CLIENT,
+            workflow_name=workflow_name,
+            entity_name=name,
+            entity_path=entity_path,
+            metadata=metadata,
+        )
+
+        # Set GenAI semantic convention attributes
+        _set_span_attribute(
+            span, GenAIAttributes.GEN_AI_OPERATION_NAME, GenAICustomOperationName.VECTOR_DB_RETRIEVE.value
+        )
+        # Set provider name based on LangGraph flow context
+        langgraph_flow = context_api.get_value(LANGGRAPH_FLOW_KEY)
+        provider_name = "langgraph" if langgraph_flow else "langchain"
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_PROVIDER_NAME, provider_name)
+        _set_span_attribute(span, SpanAttributes.TRACELOOP_SPAN_KIND, TraceloopSpanKindValues.TASK.value)
+        _set_span_attribute(span, SpanAttributes.TRACELOOP_ENTITY_NAME, name)
+
+        # Set task input (query and parameters)
+        if not should_emit_events() and should_send_prompts():
+            input_json = json.dumps(
+                {
+                    "query": query,
+                    "tags": tags,
+                    "metadata": metadata,
+                    "kwargs": kwargs,
+                },
+                ensure_ascii=False,
+                cls=CallbackFilteredJSONEncoder,
+            )
+            _set_span_attribute(span, SpanAttributes.TRACELOOP_ENTITY_INPUT, input_json)
+            _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_INPUT, input_json)
+
+    @dont_throw
+    def on_retriever_end(
+        self,
+        documents: list,
+        *,
+        run_id: UUID,
+        parent_run_id: Optional[UUID] = None,
+        **kwargs: Any,
+    ) -> None:
+        """Run when retriever ends running."""
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            return
+
+        span = self._get_span(run_id)
+
+        # Set task status to success
+        _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_STATUS, "success")
+
+        # Set task output (documents)
+        if not should_emit_events() and should_send_prompts():
+            # Extract document content for output
+            docs_output = []
+            for doc in documents:
+                if hasattr(doc, 'page_content'):
+                    docs_output.append({
+                        "page_content": doc.page_content,
+                        "metadata": getattr(doc, 'metadata', {})
+                    })
+                else:
+                    docs_output.append(str(doc))
+
+            output_json = json.dumps(
+                {"documents": docs_output, "count": len(documents)},
+                ensure_ascii=False,
+                cls=CallbackFilteredJSONEncoder,
+            )
+            _set_span_attribute(span, SpanAttributes.TRACELOOP_ENTITY_OUTPUT, output_json)
+            _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_OUTPUT, output_json)
+
         self._end_span(span, run_id)
 
     def get_parent_span(self, parent_run_id: Optional[str] = None):
+        """Return the tracked parent span holder for a run id, if it exists."""
         if parent_run_id is None:
             return None
         return self.spans[parent_run_id]
 
     def get_workflow_name(self, parent_run_id: str):
+        """Resolve the workflow name inherited from a parent run."""
         parent_span = self.get_parent_span(parent_run_id)
 
         if parent_span is None:
@@ -724,6 +1075,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         return parent_span.workflow_name
 
     def get_entity_path(self, parent_run_id: str):
+        """Build the child entity path inherited from the parent span holder."""
         parent_span = self.get_parent_span(parent_run_id)
 
         if parent_span is None:
@@ -750,7 +1102,10 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             return
 
         span = self._get_span(run_id)
-        span.set_status(Status(StatusCode.ERROR))
+        # Set task status to failure
+        _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_STATUS, "failure")
+        span.set_attribute(ERROR_TYPE, type(error).__name__)
+        span.set_status(Status(StatusCode.ERROR, str(error)))
         span.record_exception(error)
         self._end_span(span, run_id)
 
@@ -788,8 +1143,6 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Run when tool errors."""
-        span = self._get_span(run_id)
-        span.set_attribute(ERROR_TYPE, type(error).__name__)
         self._handle_error(error, run_id, parent_run_id, **kwargs)
 
     @dont_throw
@@ -817,6 +1170,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         self._handle_error(error, run_id, parent_run_id, **kwargs)
 
     def _emit_chat_input_events(self, messages):
+        """Emit message events for each chat-model input message."""
         for message_list in messages:
             for message in message_list:
                 if hasattr(message, "tool_calls") and message.tool_calls:
@@ -832,6 +1186,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
                 )
 
     def _emit_llm_end_events(self, response):
+        """Emit choice events for all generations contained in an LLM response."""
         for generation_list in response.generations:
             for i, generation in enumerate(generation_list):
                 self._emit_generation_choice_event(index=i, generation=generation)
@@ -843,14 +1198,13 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             ChatGeneration, ChatGenerationChunk, Generation, GenerationChunk
         ],
     ):
+        """Emit the appropriate GenAI choice event for a single generation."""
         if isinstance(generation, (ChatGeneration, ChatGenerationChunk)):
             # Get finish reason
+            raw_finish_reason = None
             if hasattr(generation, "generation_info") and generation.generation_info:
-                finish_reason = generation.generation_info.get(
-                    "finish_reason", "unknown"
-                )
-            else:
-                finish_reason = "unknown"
+                raw_finish_reason = generation.generation_info.get("finish_reason")
+            finish_reason = _map_finish_reason(raw_finish_reason) if raw_finish_reason else None
 
             # Get tool calls
             if (
@@ -891,12 +1245,10 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
                 )
         elif isinstance(generation, (Generation, GenerationChunk)):
             # Get finish reason
+            raw_finish_reason = None
             if hasattr(generation, "generation_info") and generation.generation_info:
-                finish_reason = generation.generation_info.get(
-                    "finish_reason", "unknown"
-                )
-            else:
-                finish_reason = "unknown"
+                raw_finish_reason = generation.generation_info.get("finish_reason")
+            finish_reason = _map_finish_reason(raw_finish_reason) if raw_finish_reason else None
 
             # Emit the event
             emit_event(

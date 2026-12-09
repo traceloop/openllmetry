@@ -1,16 +1,13 @@
 """Test span context propagation to events."""
 
 import pytest
-from opentelemetry.sdk._logs import LogData
-from opentelemetry.semconv._incubating.attributes import (
-    event_attributes as EventAttributes,
-)
+from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 
 
-def assert_event_has_span_context(log: LogData, expected_trace_id: int, expected_span_id: int):
+def assert_event_has_span_context(log: ReadableLogRecord, expected_trace_id: int, expected_span_id: int):
     """Assert that an event log has the expected trace and span context."""
     log_record = log.log_record
 
@@ -23,7 +20,8 @@ def assert_event_has_span_context(log: LogData, expected_trace_id: int, expected
     )
 
     # Verify it's a proper OpenAI event
-    assert log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == GenAIAttributes.GenAiSystemValues.OPENAI.value
+    provider = log_record.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME)
+    assert provider == GenAIAttributes.GenAiSystemValues.OPENAI.value
 
 
 def test_span_context_propagation_with_mock_client(
@@ -54,7 +52,7 @@ def test_span_context_propagation_with_mock_client(
             assert_event_has_span_context(user_event, span.context.trace_id, span.context.span_id)
 
             # Verify it's the expected event type
-            assert user_event.log_record.attributes.get(EventAttributes.EVENT_NAME) == "gen_ai.user.message"
+            assert user_event.log_record.event_name == "gen_ai.user.message"
         else:
             pytest.skip("No events generated - may be due to test configuration")
     else:

@@ -4,10 +4,11 @@ import logging
 import os
 import time
 import types
+import warnings
 from typing import Collection, Optional, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._events import EventLogger, get_event_logger
+from opentelemetry._logs import Logger, get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
@@ -25,6 +26,9 @@ from opentelemetry.instrumentation.watsonx.utils import (
 )
 from opentelemetry.instrumentation.watsonx.version import __version__
 from opentelemetry.metrics import Counter, Histogram, get_meter
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     LLMRequestTypeValues,
@@ -122,32 +126,41 @@ def is_metrics_enabled() -> bool:
     return (os.getenv("TRACELOOP_METRICS_ENABLED") or "true").lower() == "true"
 
 
-def _set_input_attributes(span, instance, kwargs):
+def _set_input_attributes(span, args=None, kwargs=None):
     if not span.is_recording():
         return
 
-    if should_send_prompts() and kwargs is not None and len(kwargs) > 0:
-        prompt = kwargs.get("prompt")
-        if isinstance(prompt, list):
-            for index, input in enumerate(prompt):
-                _set_span_attribute(
-                    span,
-                    f"{SpanAttributes.LLM_PROMPTS}.{index}.user",
-                    input,
-                )
-        else:
+    args = args or ()
+    kwargs = kwargs or {}
+    prompt = kwargs.get("prompt")
+    if not prompt and args:
+        first_arg = args[0]
+        if isinstance(first_arg, (str, list)):
+            prompt = first_arg
+
+    if not prompt:
+        return
+
+    if isinstance(prompt, list):
+        for index, input_text in enumerate(prompt):
             _set_span_attribute(
                 span,
-                f"{SpanAttributes.LLM_PROMPTS}.0.user",
-                prompt,
+                f"{SpanAttributes.GEN_AI_PROMPT}.{index}.user",
+                str(input_text).strip(),
             )
+    else:
+        _set_span_attribute(
+            span,
+            f"{SpanAttributes.LLM_PROMPTS}.0.user",
+            str(prompt).strip(),
+        )
 
 
 def set_model_input_attributes(span, instance):
     if not span.is_recording():
         return
 
-    _set_span_attribute(span, SpanAttributes.LLM_REQUEST_MODEL, instance.model_id)
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, instance.model_id)
     # Set other attributes
     modelParameters = instance.params
     if modelParameters is not None:
@@ -172,7 +185,7 @@ def set_model_input_attributes(span, instance):
             modelParameters.get("min_new_tokens", None),
         )
         _set_span_attribute(
-            span, SpanAttributes.LLM_TOP_K, modelParameters.get("top_k", None)
+            span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, modelParameters.get("top_k", None)
         )
         _set_span_attribute(
             span,
@@ -181,11 +194,11 @@ def set_model_input_attributes(span, instance):
         )
         _set_span_attribute(
             span,
-            SpanAttributes.LLM_REQUEST_TEMPERATURE,
+            GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE,
             modelParameters.get("temperature", None),
         )
         _set_span_attribute(
-            span, SpanAttributes.LLM_REQUEST_TOP_P, modelParameters.get("top_p", None)
+            span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, modelParameters.get("top_p", None)
         )
 
 
@@ -194,7 +207,7 @@ def _set_stream_response_attributes(span, stream_response):
         return
     _set_span_attribute(
         span,
-        f"{SpanAttributes.LLM_COMPLETIONS}.0.content",
+        f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content",
         stream_response.get("generated_text"),
     )
 
@@ -203,16 +216,16 @@ def _set_model_stream_response_attributes(span, stream_response):
     if not span.is_recording():
         return
     _set_span_attribute(
-        span, SpanAttributes.LLM_RESPONSE_MODEL, stream_response.get("model_id")
+        span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, stream_response.get("model_id")
     )
     _set_span_attribute(
         span,
-        SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
+        GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS,
         stream_response.get("input_token_count"),
     )
     _set_span_attribute(
         span,
-        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS,
         stream_response.get("generated_token_count"),
     )
     total_token = stream_response.get("input_token_count") + stream_response.get(
@@ -235,14 +248,14 @@ def _set_completion_content_attributes(
         if should_send_prompts():
             _set_span_attribute(
                 span,
-                f"{SpanAttributes.LLM_COMPLETIONS}.{index}.content",
+                f"{GenAIAttributes.GEN_AI_COMPLETION}.{index}.content",
                 results[0]["generated_text"],
             )
         model_id = response.get("model_id")
 
         if response_counter:
             attributes_with_reason = {
-                SpanAttributes.LLM_RESPONSE_MODEL: model_id,
+                GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_id,
                 SpanAttributes.LLM_RESPONSE_STOP_REASON: results[0]["stop_reason"],
             }
             response_counter.add(1, attributes=attributes_with_reason)
@@ -289,7 +302,7 @@ def _set_response_attributes(
 
     if model_id is None:
         return
-    _set_span_attribute(span, SpanAttributes.LLM_RESPONSE_MODEL, model_id)
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, model_id)
 
     shared_attributes = _metric_shared_attributes(response_model=model_id)
 
@@ -298,12 +311,12 @@ def _set_response_attributes(
     if token_histogram:
         attributes_with_token_type = {
             **shared_attributes,
-            SpanAttributes.LLM_TOKEN_TYPE: "output",
+            GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
         }
         token_histogram.record(completion_token, attributes=attributes_with_token_type)
         attributes_with_token_type = {
             **shared_attributes,
-            SpanAttributes.LLM_TOKEN_TYPE: "input",
+            GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
         }
         token_histogram.record(prompt_token, attributes=attributes_with_token_type)
 
@@ -321,12 +334,12 @@ def set_model_response_attributes(
     if (prompt_token + completion_token) != 0:
         _set_span_attribute(
             span,
-            SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
+            GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS,
             completion_token,
         )
         _set_span_attribute(
             span,
-            SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
+            GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS,
             prompt_token,
         )
         _set_span_attribute(
@@ -409,14 +422,14 @@ def _build_and_set_stream_response(
     if token_histogram:
         attributes_with_token_type = {
             **shared_attributes,
-            SpanAttributes.LLM_TOKEN_TYPE: "output",
+            GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
         }
         token_histogram.record(
             stream_generated_token_count, attributes=attributes_with_token_type
         )
         attributes_with_token_type = {
             **shared_attributes,
-            SpanAttributes.LLM_TOKEN_TYPE: "input",
+            GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
         }
         token_histogram.record(
             stream_input_token_count, attributes=attributes_with_token_type
@@ -436,8 +449,8 @@ def _build_and_set_stream_response(
 
 def _metric_shared_attributes(response_model: str, is_streaming: bool = False):
     return {
-        SpanAttributes.LLM_RESPONSE_MODEL: response_model,
-        SpanAttributes.LLM_SYSTEM: "watsonx",
+        GenAIAttributes.GEN_AI_RESPONSE_MODEL: response_model,
+        GenAIAttributes.GEN_AI_SYSTEM: "watsonx",
         "stream": is_streaming,
     }
 
@@ -480,11 +493,11 @@ def _handle_input(span, event_logger, name, instance, response_counter, args, kw
 
     if "generate" in name:
         set_model_input_attributes(span, instance)
+        if should_send_prompts():
+            _set_input_attributes(span, args=args, kwargs=kwargs)
 
     if should_emit_events() and event_logger:
         _emit_input_events(args, kwargs, event_logger)
-    elif "generate" in name:
-        _set_input_attributes(span, instance, kwargs)
 
 
 @dont_throw
@@ -543,7 +556,7 @@ def _wrap(
     response_counter: Counter,
     duration_histogram: Histogram,
     exception_counter: Counter,
-    event_logger: Union[EventLogger, None],
+    event_logger: Union[Logger, None],
     wrapped,
     instance,
     args,
@@ -561,7 +574,7 @@ def _wrap(
         name,
         kind=SpanKind.CLIENT,
         attributes={
-            SpanAttributes.LLM_SYSTEM: "Watsonx",
+            GenAIAttributes.GEN_AI_SYSTEM: "Watsonx",
             SpanAttributes.LLM_REQUEST_TYPE: LLMRequestTypeValues.COMPLETION.value,
         },
     )
@@ -630,10 +643,34 @@ class WatsonxSpanAttributes:
 class WatsonxInstrumentor(BaseInstrumentor):
     """An instrumentor for Watsonx's client library."""
 
-    def __init__(self, exception_logger=None, use_legacy_attributes: bool = True):
+    def __init__(
+        self,
+        exception_logger=None,
+        use_attributes: Optional[bool] = None,
+        use_legacy_attributes: Optional[bool] = None,
+    ):
         super().__init__()
+        if use_attributes is not None and use_legacy_attributes is not None:
+            raise TypeError(
+                "Cannot pass both `use_attributes` and `use_legacy_attributes`; "
+                "`use_legacy_attributes` is deprecated, use `use_attributes` instead."
+            )
+        if use_legacy_attributes is not None:
+            warnings.warn(
+                "`use_legacy_attributes` is deprecated and will be removed in a "
+                "future release; use `use_attributes` instead. The current OTel "
+                "GenAI spec emits prompts/completions as span attributes "
+                "(`gen_ai.input.messages` / `gen_ai.output.messages`), which is "
+                "what `use_attributes=True` (the default) does. "
+                "`use_attributes=False` opts into the events path instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            use_attributes = use_legacy_attributes
+        if use_attributes is None:
+            use_attributes = True
         Config.exception_logger = exception_logger
-        Config.use_legacy_attributes = use_legacy_attributes
+        Config.use_legacy_attributes = use_attributes
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
@@ -685,9 +722,9 @@ class WatsonxInstrumentor(BaseInstrumentor):
         event_logger = None
 
         if not Config.use_legacy_attributes:
-            event_logger_provider = kwargs.get("event_logger_provider")
-            event_logger = get_event_logger(
-                __name__, __version__, event_logger_provider=event_logger_provider
+            logger_provider = kwargs.get("logger_provider")
+            event_logger = get_logger(
+                __name__, __version__, logger_provider=logger_provider
             )
 
         for wrapped_methods in WATSON_MODULES:

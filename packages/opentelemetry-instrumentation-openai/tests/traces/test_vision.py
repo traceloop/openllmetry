@@ -1,22 +1,24 @@
 import base64
-import json
 
 import pytest
 import requests
-from opentelemetry.sdk._logs import LogData
-from opentelemetry.semconv._incubating.attributes import (
-    event_attributes as EventAttributes,
-)
+from opentelemetry.instrumentation.openai import OpenAIInstrumentor
+from opentelemetry.instrumentation.openai.shared.chat_wrappers import _handle_request
+from opentelemetry.instrumentation.openai.shared.config import Config
+from opentelemetry.instrumentation.openai.utils import run_async
+from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import SpanAttributes
 
+from .utils import get_input_messages, get_output_messages
+
 
 @pytest.mark.vcr
 def test_vision(instrument_legacy, span_exporter, log_exporter, openai_client):
     response = openai_client.chat.completions.create(
-        model="gpt-4-vision-preview",
+        model="gpt-4o-mini",
         messages=[
             {
                 "role": "user",
@@ -41,19 +43,19 @@ def test_vision(instrument_legacy, span_exporter, log_exporter, openai_client):
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert json.loads(
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-    ) == [
-        {"type": "text", "text": "What is in this image?"},
-        {
-            "type": "image_url",
-            "image_url": {"url": "https://source.unsplash.com/8xznAGy4HcY/800x400"},
-        },
-    ]
-
-    assert open_ai_span.attributes.get(f"{SpanAttributes.LLM_COMPLETIONS}.0.content")
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "user"
+    parts = input_messages[0]["parts"]
+    text_parts = [p for p in parts if p.get("type") == "text"]
+    uri_parts = [p for p in parts if p.get("type") == "uri"]
+    assert text_parts[0]["content"] == "What is in this image?"
+    assert len(uri_parts) == 1
+    assert uri_parts[0]["uri"] == "https://source.unsplash.com/8xznAGy4HcY/800x400"
+    output_messages = get_output_messages(open_ai_span)
+    assert len(output_messages) == 1
+    assert output_messages[0]["role"] == "assistant"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_OPENAI_API_BASE]
+        open_ai_span.attributes[SpanAttributes.GEN_AI_OPENAI_API_BASE]
         == "https://api.openai.com/v1/"
     )
     assert (
@@ -72,7 +74,7 @@ def test_vision_with_events_with_content(
     instrument_with_content, span_exporter, log_exporter, openai_client
 ):
     response = openai_client.chat.completions.create(
-        model="gpt-4-vision-preview",
+        model="gpt-4o-mini",
         messages=[
             {
                 "role": "user",
@@ -98,7 +100,7 @@ def test_vision_with_events_with_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_OPENAI_API_BASE]
+        open_ai_span.attributes[SpanAttributes.GEN_AI_OPENAI_API_BASE]
         == "https://api.openai.com/v1/"
     )
     assert (
@@ -143,7 +145,7 @@ def test_vision_with_events_with_no_content(
     instrument_with_no_content, span_exporter, log_exporter, openai_client
 ):
     response = openai_client.chat.completions.create(
-        model="gpt-4-vision-preview",
+        model="gpt-4o-mini",
         messages=[
             {
                 "role": "user",
@@ -169,7 +171,7 @@ def test_vision_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_OPENAI_API_BASE]
+        open_ai_span.attributes[SpanAttributes.GEN_AI_OPENAI_API_BASE]
         == "https://api.openai.com/v1/"
     )
     assert (
@@ -204,7 +206,7 @@ def test_vision_base64(instrument_legacy, span_exporter, log_exporter, openai_cl
     base64_image = base64.b64encode(image_data).decode("utf-8")
 
     response = openai_client.chat.completions.create(
-        model="gpt-4-vision-preview",
+        model="gpt-4o-mini",
         messages=[
             {
                 "role": "user",
@@ -227,19 +229,20 @@ def test_vision_base64(instrument_legacy, span_exporter, log_exporter, openai_cl
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert json.loads(
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-    ) == [
-        {"type": "text", "text": "What is in this image?"},
-        {
-            "type": "image_url",
-            "image_url": {"url": "/some/url"},
-        },
-    ]
-
-    assert open_ai_span.attributes.get(f"{SpanAttributes.LLM_COMPLETIONS}.0.content")
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "user"
+    parts = input_messages[0]["parts"]
+    text_parts = [p for p in parts if p.get("type") == "text"]
+    uri_parts = [p for p in parts if p.get("type") == "uri"]
+    assert text_parts[0]["content"] == "What is in this image?"
+    assert len(uri_parts) == 1
+    # base64 images are replaced with /some/url
+    assert uri_parts[0]["uri"] == "/some/url"
+    output_messages = get_output_messages(open_ai_span)
+    assert len(output_messages) == 1
+    assert output_messages[0]["role"] == "assistant"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_OPENAI_API_BASE]
+        open_ai_span.attributes[SpanAttributes.GEN_AI_OPENAI_API_BASE]
         == "https://api.openai.com/v1/"
     )
     assert (
@@ -270,7 +273,7 @@ def test_vision_base64_with_events_with_content(
     base64_image = base64.b64encode(image_data).decode("utf-8")
 
     response = openai_client.chat.completions.create(
-        model="gpt-4-vision-preview",
+        model="gpt-4o-mini",
         messages=[
             {
                 "role": "user",
@@ -294,7 +297,7 @@ def test_vision_base64_with_events_with_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_OPENAI_API_BASE]
+        open_ai_span.attributes[SpanAttributes.GEN_AI_OPENAI_API_BASE]
         == "https://api.openai.com/v1/"
     )
     assert (
@@ -349,7 +352,7 @@ def test_vision_base64_with_events_with_no_content(
     base64_image = base64.b64encode(image_data).decode("utf-8")
 
     response = openai_client.chat.completions.create(
-        model="gpt-4-vision-preview",
+        model="gpt-4o-mini",
         messages=[
             {
                 "role": "user",
@@ -373,7 +376,7 @@ def test_vision_base64_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_OPENAI_API_BASE]
+        open_ai_span.attributes[SpanAttributes.GEN_AI_OPENAI_API_BASE]
         == "https://api.openai.com/v1/"
     )
     assert (
@@ -393,10 +396,116 @@ def test_vision_base64_with_events_with_no_content(
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
-def assert_message_in_logs(log: LogData, event_name: str, expected_content: dict):
-    assert log.log_record.attributes.get(EventAttributes.EVENT_NAME) == event_name
+BASE64_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+BASE64_IMAGE_KWARGS = {
+    "model": "gpt-4o-mini",
+    "messages": [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "What is in this image?"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{BASE64_PNG}"},
+                },
+            ],
+        }
+    ],
+}
+
+
+@pytest.fixture
+def default_uploader(monkeypatch):
+    # OpenAIInstrumentor() writes its defaults into Config; restore them after the test
+    for name in (
+        "enrich_assistant",
+        "exception_logger",
+        "get_common_metrics_attributes",
+        "upload_base64_image",
+        "enable_trace_context_propagation",
+        "use_legacy_attributes",
+    ):
+        monkeypatch.setattr(Config, name, getattr(Config, name))
+    OpenAIInstrumentor()
+
+
+def assert_inline_base64_image(span):
+    input_messages = get_input_messages(span)
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"] == [
+        {"type": "text", "content": "What is in this image?"},
+        {
+            "type": "blob",
+            "modality": "image",
+            "mime_type": "image/png",
+            "content": BASE64_PNG,
+        },
+    ]
+
+
+def test_instrumentor_default_upload_base64_image_is_none(default_uploader):
+    assert Config.upload_base64_image is None
+
+
+def test_vision_base64_default_uploader_keeps_inline_blob(
+    default_uploader, tracer_provider, openai_client
+):
+    span = tracer_provider.get_tracer(__name__).start_span("openai.chat")
+    run_async(_handle_request(span, BASE64_IMAGE_KWARGS, openai_client.chat.completions))
+    span.end()
+
+    assert_inline_base64_image(span)
+
+
+async def test_vision_base64_default_uploader_keeps_inline_blob_async(
+    default_uploader, tracer_provider, async_openai_client
+):
+    span = tracer_provider.get_tracer(__name__).start_span("openai.chat")
+    await _handle_request(span, BASE64_IMAGE_KWARGS, async_openai_client.chat.completions)
+    span.end()
+
+    assert_inline_base64_image(span)
+
+
+def sync_uploader(trace_id, span_id, image_name, base64_string):
+    return "https://cdn.example.com/sync.png"
+
+
+def assert_uploaded_image_uri(span, uri):
+    input_messages = get_input_messages(span)
+    assert input_messages[0]["role"] == "user"
+    parts = input_messages[0]["parts"]
+    assert parts[0] == {"type": "text", "content": "What is in this image?"}
+    uri_parts = [p for p in parts if p.get("type") == "uri"]
+    assert len(uri_parts) == 1
+    assert uri_parts[0]["uri"] == uri
+    assert not [p for p in parts if p.get("type") == "blob"]
+
+
+def test_vision_base64_sync_uploader(default_uploader, tracer_provider, openai_client):
+    Config.upload_base64_image = sync_uploader
+    span = tracer_provider.get_tracer(__name__).start_span("openai.chat")
+    run_async(_handle_request(span, BASE64_IMAGE_KWARGS, openai_client.chat.completions))
+    span.end()
+
+    assert_uploaded_image_uri(span, "https://cdn.example.com/sync.png")
+
+
+async def test_vision_base64_sync_uploader_async(
+    default_uploader, tracer_provider, async_openai_client
+):
+    Config.upload_base64_image = sync_uploader
+    span = tracer_provider.get_tracer(__name__).start_span("openai.chat")
+    await _handle_request(span, BASE64_IMAGE_KWARGS, async_openai_client.chat.completions)
+    span.end()
+
+    assert_uploaded_image_uri(span, "https://cdn.example.com/sync.png")
+
+
+def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
+    assert log.log_record.event_name == event_name
     assert (
-        log.log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM)
+        log.log_record.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME)
         == GenAIAttributes.GenAiSystemValues.OPENAI.value
     )
 

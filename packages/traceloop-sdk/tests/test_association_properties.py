@@ -1,9 +1,43 @@
 import pytest
 from langchain_openai import ChatOpenAI
-from langchain.prompts import ChatPromptTemplate
+from langchain_core.prompts import ChatPromptTemplate
+from opentelemetry import context as context_api
 from opentelemetry.semconv_ai import SpanAttributes
 from traceloop.sdk import Traceloop
 from traceloop.sdk.decorators import task, workflow
+from traceloop.sdk.tracing.tracing import metrics_common_attributes
+
+
+def test_metrics_common_attributes_sanitizes_non_scalar_values():
+    token = context_api.attach(
+        context_api.set_value(
+            "association_properties",
+            {
+                "s": "x",
+                "n": 1,
+                "f": 1.5,
+                "b": True,
+                "langgraph_triggers": ["branch:to:x"],
+                "mixed": ["a", 1],
+                "d": {"a": 1},
+                "o": object(),
+            },
+        )
+    )
+    try:
+        result = metrics_common_attributes()
+    finally:
+        context_api.detach(token)
+
+    prefix = SpanAttributes.TRACELOOP_ASSOCIATION_PROPERTIES
+    assert result == {
+        f"{prefix}.s": "x",
+        f"{prefix}.n": 1,
+        f"{prefix}.f": 1.5,
+        f"{prefix}.b": True,
+        f"{prefix}.langgraph_triggers": ("branch:to:x",),
+    }
+    frozenset(result.items())
 
 
 def test_association_properties(exporter):
@@ -90,7 +124,7 @@ def test_langchain_association_properties(exporter):
     spans = exporter.get_finished_spans()
 
     assert [
-        "ChatPromptTemplate.task",
+        "execute_task ChatPromptTemplate",
         "ChatOpenAI.chat",
         "RunnableSequence.workflow",
     ] == [span.name for span in spans]
@@ -98,7 +132,7 @@ def test_langchain_association_properties(exporter):
     workflow_span = next(
         span for span in spans if span.name == "RunnableSequence.workflow"
     )
-    prompt_span = next(span for span in spans if span.name == "ChatPromptTemplate.task")
+    prompt_span = next(span for span in spans if span.name == "execute_task ChatPromptTemplate")
     chat_span = next(span for span in spans if span.name == "ChatOpenAI.chat")
 
     assert (
@@ -161,7 +195,7 @@ def test_langchain_and_external_association_properties(exporter):
     spans = exporter.get_finished_spans()
 
     assert [
-        "ChatPromptTemplate.task",
+        "execute_task ChatPromptTemplate",
         "ChatOpenAI.chat",
         "RunnableSequence.workflow",
         "test_workflow_external.workflow",
@@ -170,7 +204,7 @@ def test_langchain_and_external_association_properties(exporter):
     workflow_span = next(
         span for span in spans if span.name == "RunnableSequence.workflow"
     )
-    prompt_span = next(span for span in spans if span.name == "ChatPromptTemplate.task")
+    prompt_span = next(span for span in spans if span.name == "execute_task ChatPromptTemplate")
     chat_span = next(span for span in spans if span.name == "ChatOpenAI.chat")
 
     assert (

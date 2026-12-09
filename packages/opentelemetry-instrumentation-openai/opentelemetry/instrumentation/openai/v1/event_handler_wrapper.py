@@ -1,9 +1,11 @@
 from opentelemetry.instrumentation.openai.shared import _set_span_attribute
 from opentelemetry.instrumentation.openai.shared.event_emitter import emit_event
 from opentelemetry.instrumentation.openai.shared.event_models import ChoiceEvent
-from opentelemetry.instrumentation.openai.utils import should_emit_events
+from opentelemetry.instrumentation.openai.utils import json_dumps, should_emit_events
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
 from opentelemetry.trace import Status, StatusCode
 from typing_extensions import override
 
@@ -19,19 +21,26 @@ class EventHandleWrapper(AssistantEventHandler):
         super().__init__()
         self._original_handler = original_handler
         self._span = span
+        self._output_messages = []
 
     @override
     def on_end(self):
         _set_span_attribute(
             self._span,
-            SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
+            GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS,
             self._prompt_tokens,
         )
         _set_span_attribute(
             self._span,
-            SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
+            GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS,
             self._completion_tokens,
         )
+        if not should_emit_events() and self._output_messages:
+            _set_span_attribute(
+                self._span,
+                GenAIAttributes.GEN_AI_OUTPUT_MESSAGES,
+                json_dumps(self._output_messages),
+            )
         self._original_handler.on_end()
         self._span.end()
 
@@ -116,16 +125,10 @@ class EventHandleWrapper(AssistantEventHandler):
     def on_text_done(self, text):
         self._original_handler.on_text_done(text)
         if not should_emit_events():
-            _set_span_attribute(
-                self._span,
-                f"{SpanAttributes.LLM_COMPLETIONS}.{self._current_text_index}.role",
-                "assistant",
-            )
-            _set_span_attribute(
-                self._span,
-                f"{SpanAttributes.LLM_COMPLETIONS}.{self._current_text_index}.content",
-                text.value,
-            )
+            self._output_messages.append({
+                "role": "assistant",
+                "parts": [{"type": "text", "content": text.value}],
+            })
 
     @override
     def on_image_file_done(self, image_file):

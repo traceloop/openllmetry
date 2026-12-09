@@ -3,7 +3,7 @@ from enum import Enum
 from typing import Union
 
 from google.genai.types import GenerateContentResponse
-from opentelemetry._events import Event, EventLogger
+from opentelemetry._logs import Logger, LogRecord
 from opentelemetry.instrumentation.google_generativeai.event_models import (
     ChoiceEvent,
     MessageEvent,
@@ -16,6 +16,11 @@ from opentelemetry.instrumentation.google_generativeai.utils import (
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.instrumentation.google_generativeai.span_utils import (
+    _map_gemini_finish_reason,
+)
+
+_GCP_GEN_AI = GenAIAttributes.GenAiProviderNameValues.GCP_GEN_AI.value
 
 
 class Roles(Enum):
@@ -28,11 +33,11 @@ class Roles(Enum):
 VALID_MESSAGE_ROLES = {role.value for role in Roles}
 """The valid roles for naming the message event."""
 
-EVENT_ATTRIBUTES = {GenAIAttributes.GEN_AI_SYSTEM: "gemini"}
+EVENT_ATTRIBUTES = {GenAIAttributes.GEN_AI_PROVIDER_NAME: _GCP_GEN_AI}
 """The attributes to be used for the event."""
 
 
-def emit_message_events(args, kwargs, event_logger: Union[EventLogger]):
+def emit_message_events(args, kwargs, event_logger: Logger):
     contents = []
 
     # Get all prompts (Gemini accepts multiple prompts at once)
@@ -55,7 +60,7 @@ def emit_message_events(args, kwargs, event_logger: Union[EventLogger]):
 
 
 def emit_choice_events(
-    response: GenerateContentResponse, event_logger: Union[EventLogger]
+    response: GenerateContentResponse, event_logger: Logger
 ):
     for index, candidate in enumerate(response.candidates):
         emit_event(
@@ -65,14 +70,14 @@ def emit_choice_events(
                     "content": [part_to_dict(i) for i in candidate.content.parts],
                     "role": candidate.content.role,
                 },
-                finish_reason=candidate.finish_reason.name,
+                finish_reason=_map_gemini_finish_reason(candidate.finish_reason),
             ),
             event_logger,
         )
 
 
 def emit_event(
-    event: Union[MessageEvent, ChoiceEvent], event_logger: Union[EventLogger]
+    event: Union[MessageEvent, ChoiceEvent], event_logger: Logger
 ) -> None:
     """
     Emit an event to the OpenTelemetry SDK.
@@ -91,7 +96,7 @@ def emit_event(
         raise TypeError("Unsupported event type")
 
 
-def _emit_message_event(event: MessageEvent, event_logger: Union[EventLogger]) -> None:
+def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
     body = asdict(event)
 
     if event.role in VALID_MESSAGE_ROLES:
@@ -116,10 +121,15 @@ def _emit_message_event(event: MessageEvent, event_logger: Union[EventLogger]) -
             for tool_call in body["tool_calls"]:
                 tool_call["function"].pop("arguments", None)
 
-    event_logger.emit(Event(name=name, body=body, attributes=EVENT_ATTRIBUTES))
+    log_record = LogRecord(
+        body=body,
+        attributes=EVENT_ATTRIBUTES,
+        event_name=name
+    )
+    event_logger.emit(log_record)
 
 
-def _emit_choice_event(event: ChoiceEvent, event_logger: Union[EventLogger]) -> None:
+def _emit_choice_event(event: ChoiceEvent, event_logger: Logger) -> None:
     body = asdict(event)
     if event.message["role"] == Roles.ASSISTANT.value:
         # According to the semantic conventions, the role is conditionally required if available
@@ -136,6 +146,10 @@ def _emit_choice_event(event: ChoiceEvent, event_logger: Union[EventLogger]) -> 
             for tool_call in body["tool_calls"]:
                 tool_call["function"].pop("arguments", None)
 
-    event_logger.emit(
-        Event(name="gen_ai.choice", body=body, attributes=EVENT_ATTRIBUTES)
+    log_record = LogRecord(
+        body=body,
+        attributes=EVENT_ATTRIBUTES,
+        event_name="gen_ai.choice"
+
     )
+    event_logger.emit(log_record)

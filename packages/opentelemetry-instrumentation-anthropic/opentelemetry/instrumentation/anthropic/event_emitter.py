@@ -3,12 +3,13 @@ from enum import Enum
 import json
 from typing import Optional, Union
 
-from opentelemetry._events import Event, EventLogger
+from opentelemetry._logs import Logger, LogRecord
 from opentelemetry.instrumentation.anthropic.event_models import (
     ChoiceEvent,
     MessageEvent,
     ToolCall,
 )
+from opentelemetry.instrumentation.anthropic.span_utils import _map_finish_reason
 from opentelemetry.instrumentation.anthropic.utils import (
     should_emit_events,
     should_send_prompts,
@@ -29,12 +30,12 @@ VALID_MESSAGE_ROLES = {role.value for role in Roles}
 """The valid roles for naming the message event."""
 
 EVENT_ATTRIBUTES = {
-    GenAIAttributes.GEN_AI_SYSTEM: GenAIAttributes.GenAiSystemValues.ANTHROPIC.value
+    GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAIAttributes.GenAiSystemValues.ANTHROPIC.value
 }
 """The attributes to be used for the event."""
 
 
-def emit_input_events(event_logger: Optional[EventLogger], kwargs):
+def emit_input_events(event_logger: Optional[Logger], kwargs):
     if kwargs.get("prompt") is not None:
         emit_event(
             MessageEvent(content=kwargs.get("prompt"), role="user"), event_logger
@@ -57,7 +58,7 @@ def emit_input_events(event_logger: Optional[EventLogger], kwargs):
         )
 
 
-def emit_response_events(event_logger: Optional[EventLogger], response):
+def emit_response_events(event_logger: Optional[Logger], response):
     if not isinstance(response, dict):
         response = dict(response)
 
@@ -69,7 +70,7 @@ def emit_response_events(event_logger: Optional[EventLogger], response):
                     "content": response.get("completion"),
                     "role": response.get("role", "assistant"),
                 },
-                finish_reason=response.get("stop_reason"),
+                finish_reason=_map_finish_reason(response.get("stop_reason")),
             ),
             event_logger,
         )
@@ -117,7 +118,7 @@ def emit_response_events(event_logger: Optional[EventLogger], response):
                 ChoiceEvent(
                     index=i,
                     message=message,
-                    finish_reason=response.get("stop_reason"),
+                    finish_reason=_map_finish_reason(response.get("stop_reason")),
                     tool_calls=tool_calls,
                 ),
                 event_logger,
@@ -125,7 +126,7 @@ def emit_response_events(event_logger: Optional[EventLogger], response):
 
 
 def emit_streaming_response_events(
-    event_logger: Optional[EventLogger], complete_response: dict
+    event_logger: Optional[Logger], complete_response: dict
 ):
     for message in complete_response.get("events", []):
         # Parse tool calls
@@ -146,7 +147,7 @@ def emit_streaming_response_events(
                     "content": None,
                     "role": message.get("role", "assistant"),
                 },
-                finish_reason=message.get("finish_reason", "unknown"),
+                finish_reason=_map_finish_reason(message.get("finish_reason")),
                 tool_calls=tool_calls,
             )
         else:
@@ -159,13 +160,13 @@ def emit_streaming_response_events(
                     },
                     "role": message.get("role", "assistant"),
                 },
-                finish_reason=message.get("finish_reason", "unknown"),
+                finish_reason=_map_finish_reason(message.get("finish_reason")),
             )
         emit_event(event, event_logger)
 
 
 def emit_event(
-    event: Union[MessageEvent, ChoiceEvent], event_logger: EventLogger
+    event: Union[MessageEvent, ChoiceEvent], event_logger: Logger
 ) -> None:
     """
     Emit an event to the OpenTelemetry SDK.
@@ -184,7 +185,7 @@ def emit_event(
         raise TypeError("Unsupported event type")
 
 
-def _emit_message_event(event: MessageEvent, event_logger: EventLogger) -> None:
+def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
     body = asdict(event)
 
     if event.role in VALID_MESSAGE_ROLES:
@@ -208,10 +209,15 @@ def _emit_message_event(event: MessageEvent, event_logger: EventLogger) -> None:
             for tool_call in body["tool_calls"]:
                 tool_call["function"].pop("arguments", None)
 
-    event_logger.emit(Event(name=name, body=body, attributes=EVENT_ATTRIBUTES))
+    log_record = LogRecord(
+        body=body,
+        attributes=EVENT_ATTRIBUTES,
+        event_name=name
+    )
+    event_logger.emit(log_record)
 
 
-def _emit_choice_event(event: ChoiceEvent, event_logger: EventLogger) -> None:
+def _emit_choice_event(event: ChoiceEvent, event_logger: Logger) -> None:
     body = asdict(event)
     if event.message["role"] == Roles.ASSISTANT.value:
         # According to the semantic conventions, the role is conditionally required if available
@@ -227,6 +233,10 @@ def _emit_choice_event(event: ChoiceEvent, event_logger: EventLogger) -> None:
             for tool_call in body["tool_calls"]:
                 tool_call["function"].pop("arguments", None)
 
-    event_logger.emit(
-        Event(name="gen_ai.choice", body=body, attributes=EVENT_ATTRIBUTES)
+    log_record = LogRecord(
+        body=body,
+        attributes=EVENT_ATTRIBUTES,
+        event_name="gen_ai.choice"
+
     )
+    event_logger.emit(log_record)

@@ -1,62 +1,87 @@
-from threading import Thread
-from typing import Generator
+"""Test configuration module."""
+
+import contextlib
 
 import pytest
-from opentelemetry import trace as trace_api
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk import trace as trace_sdk
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-
 from opentelemetry.instrumentation.mcp import McpInstrumentor
-from tests.trace_collector import OTLPServer, Telemetry
+from opentelemetry.instrumentation.mcp import instrumentation as instrumentation_module
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 
-@pytest.fixture(scope="session")
-def telemetry() -> Telemetry:
-    return Telemetry()
+@pytest.fixture(scope="session", name="span_exporter")
+def fixture_span_exporter():
+    exporter = InMemorySpanExporter()
+    yield exporter
 
 
-@pytest.fixture(scope="session")
-def otlp_collector(telemetry: Telemetry) -> Generator[OTLPServer, None, None]:
-    server = OTLPServer(("localhost", 0), telemetry)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        thread.join()
+@pytest.fixture(scope="session", name="tracer_provider")
+def fixture_tracer_provider(span_exporter):
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(span_exporter))
+    yield provider
+    provider.shutdown()
 
 
-@pytest.fixture(scope="session")
-def tracer_provider(
-    otlp_collector: OTLPServer,
-) -> Generator[trace_api.TracerProvider, None, None]:
-    span_exporter = OTLPSpanExporter(
-        f"http://localhost:{otlp_collector.server_port}/v1/traces"
-    )
-    tracer_provider = trace_sdk.TracerProvider()
-    span_processor = SimpleSpanProcessor(span_exporter)
-    tracer_provider.add_span_processor(span_processor)
-    try:
-        yield tracer_provider
-    finally:
-        tracer_provider.shutdown()
+@pytest.fixture(name="broken_tracer")
+def fixture_broken_tracer():
+    """A tracer that cannot open spans, the way a misconfigured SDK would.
+
+    Instrumentation failures have to stay inside the instrumentation: with this
+    tracer the traced call still runs, and its own result or failure is what the
+    caller sees.
+    """
+
+    class _BrokenTracer:
+        def start_as_current_span(self, *args, **kwargs):
+            raise RuntimeError("tracer exploded")
+
+    return _BrokenTracer()
 
 
-@pytest.fixture(scope="session")
-def tracer(tracer_provider: trace_api.TracerProvider) -> trace_api.Tracer:
-    return tracer_provider.get_tracer("mcp-test-client")
+@pytest.fixture(name="end_raises")
+def fixture_end_raises(tracer_provider):
+    """A tracer that opens real spans, but whose span end raises.
+
+    The way a broken exporter or processor would: the failure has to stay in
+    the instrumentation, and never replace the traced call's own failure.
+    """
+    tracer = tracer_provider.get_tracer(__name__)
+
+    class _EndRaisingTracer:
+        @contextlib.contextmanager
+        def start_as_current_span(self, *args, **kwargs):
+            with tracer.start_as_current_span(*args, **kwargs) as span:
+                yield span
+            raise RuntimeError("span end exploded")
+
+    return _EndRaisingTracer()
+
+
+@pytest.fixture(name="record_raises")
+def fixture_record_raises(monkeypatch):
+    """Make record_error raise, as if the span could not take the exception."""
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("record_error exploded")
+
+    monkeypatch.setattr(instrumentation_module, "record_error", _boom)
+
+
+# Session-scoped: McpInstrumentor wraps process-level imports (BaseSession.send_request,
+# post-import hooks on fastmcp.client, etc.). Re-instrumenting per test stacks wrappers
+# because _uninstrument doesn't fully tear them down — that breaks tests whose assertions
+# depend on a single wrapping layer (e.g. trace-id sharing in test_fastmcp.py).
+@pytest.fixture(scope="session", autouse=True)
+def instrument_mcp(tracer_provider):
+    instrumenter = McpInstrumentor()
+    instrumenter.instrument(tracer_provider=tracer_provider)
+    yield
+    instrumenter.uninstrument()
 
 
 @pytest.fixture(autouse=True)
-def instrument(
-    tracer_provider: trace_api.TracerProvider, telemetry: Telemetry
-) -> Generator[None, None, None]:
-    instrumenter = McpInstrumentor()
-    instrumenter.instrument(tracer_provider=tracer_provider)
-    try:
-        yield
-    finally:
-        instrumenter.uninstrument()
-        telemetry.clear()
+def clear_spans(span_exporter):
+    yield
+    span_exporter.clear()

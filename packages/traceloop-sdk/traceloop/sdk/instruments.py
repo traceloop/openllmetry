@@ -2,17 +2,20 @@ from enum import Enum
 
 
 class Instruments(Enum):
+    AGNO = "agno"
     ALEPHALPHA = "alephalpha"
     ANTHROPIC = "anthropic"
     BEDROCK = "bedrock"
     CHROMA = "chroma"
     COHERE = "cohere"
-    CREW = "crew"
+    CREWAI = "crewai"
+    CREW = "crewai"  # deprecated alias; remove in future major version
     GOOGLE_GENERATIVEAI = "google_generativeai"
     GROQ = "groq"
     HAYSTACK = "haystack"
     LANCEDB = "lancedb"
     LANGCHAIN = "langchain"
+    LITELLM = "litellm"
     LLAMA_INDEX = "llama_index"
     MARQO = "marqo"
     MCP = "mcp"
@@ -32,5 +35,7 @@ class Instruments(Enum):
     TRANSFORMERS = "transformers"
     URLLIB3 = "urllib3"
     VERTEXAI = "vertexai"
+    VOYAGEAI = "voyageai"
     WATSONX = "watsonx"
     WEAVIATE = "weaviate"
+    WRITER = "writer"

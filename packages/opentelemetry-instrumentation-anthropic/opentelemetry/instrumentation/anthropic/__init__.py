@@ -3,22 +3,24 @@
 import logging
 import os
 import time
+import warnings
 from typing import Callable, Collection, Optional
 
 from opentelemetry import context as context_api
-from opentelemetry._events import EventLogger, get_event_logger
+from opentelemetry._logs import Logger, get_logger
 from opentelemetry.instrumentation.anthropic.config import Config
 from opentelemetry.instrumentation.anthropic.event_emitter import (
     emit_input_events,
     emit_response_events,
 )
 from opentelemetry.instrumentation.anthropic.span_utils import (
+    _map_finish_reason,
     aset_input_attributes,
     set_response_attributes,
 )
 from opentelemetry.instrumentation.anthropic.streaming import (
-    abuild_from_streaming_response,
-    build_from_streaming_response,
+    AnthropicAsyncStream,
+    AnthropicStream,
     WrappedAsyncMessageStreamManager,
     WrappedMessageStreamManager,
 )
@@ -36,9 +38,16 @@ from opentelemetry.instrumentation.anthropic.version import __version__
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY, unwrap
 from opentelemetry.metrics import Counter, Histogram, Meter, get_meter
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
+    GenAiOperationNameValues,
+    GenAiSystemValues,
+)
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
-    LLMRequestTypeValues,
     Meters,
     SpanAttributes,
 )
@@ -94,6 +103,16 @@ WRAPPED_METHODS = [
         "method": "stream",
         "span_name": "anthropic.chat",
     },
+    # Beta API async stream — must use sync wrapper because stream() returns an
+    # AsyncMessageStreamManager (async context manager), NOT a coroutine.
+    # Wrapping with _awrap (await) would convert it to a coroutine object,
+    # breaking "async with client.beta.messages.stream(...)" usage.
+    {
+        "package": "anthropic.resources.beta.messages.messages",
+        "object": "AsyncMessages",
+        "method": "stream",
+        "span_name": "anthropic.chat",
+    },
     # Beta API methods (Bedrock SDK)
     {
         "package": "anthropic.lib.bedrock._beta_messages",
@@ -104,6 +123,14 @@ WRAPPED_METHODS = [
     {
         "package": "anthropic.lib.bedrock._beta_messages",
         "object": "Messages",
+        "method": "stream",
+        "span_name": "anthropic.chat",
+    },
+    # Bedrock async stream — must use sync wrapper because stream() returns an
+    # AsyncMessageStreamManager (async context manager), NOT a coroutine.
+    {
+        "package": "anthropic.lib.bedrock._beta_messages",
+        "object": "AsyncMessages",
         "method": "stream",
         "span_name": "anthropic.chat",
     },
@@ -129,23 +156,11 @@ WRAPPED_AMETHODS = [
         "method": "create",
         "span_name": "anthropic.chat",
     },
-    {
-        "package": "anthropic.resources.beta.messages.messages",
-        "object": "AsyncMessages",
-        "method": "stream",
-        "span_name": "anthropic.chat",
-    },
     # Beta API async methods (Bedrock SDK)
     {
         "package": "anthropic.lib.bedrock._beta_messages",
         "object": "AsyncMessages",
         "method": "create",
-        "span_name": "anthropic.chat",
-    },
-    {
-        "package": "anthropic.lib.bedrock._beta_messages",
-        "object": "AsyncMessages",
-        "method": "stream",
         "span_name": "anthropic.chat",
     },
 ]
@@ -223,7 +238,7 @@ async def _aset_token_usage(
             input_tokens,
             attributes={
                 **metric_attributes,
-                SpanAttributes.LLM_TOKEN_TYPE: "input",
+                GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
             },
         )
 
@@ -250,7 +265,7 @@ async def _aset_token_usage(
             completion_tokens,
             attributes={
                 **metric_attributes,
-                SpanAttributes.LLM_TOKEN_TYPE: "output",
+                GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
             },
         )
 
@@ -269,22 +284,24 @@ async def _aset_token_usage(
             choices,
             attributes={
                 **metric_attributes,
-                SpanAttributes.LLM_RESPONSE_STOP_REASON: getattr(response, "stop_reason", None),
+                SpanAttributes.GEN_AI_RESPONSE_FINISH_REASON: _map_finish_reason(
+                    getattr(response, "stop_reason", None)
+                ),
             },
         )
 
-    set_span_attribute(span, SpanAttributes.LLM_USAGE_PROMPT_TOKENS, input_tokens)
+    set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, input_tokens)
     set_span_attribute(
-        span, SpanAttributes.LLM_USAGE_COMPLETION_TOKENS, completion_tokens
+        span, GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, completion_tokens
     )
-    set_span_attribute(span, SpanAttributes.LLM_USAGE_TOTAL_TOKENS, total_tokens)
+    set_span_attribute(span, SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, total_tokens)
 
     set_span_attribute(
-        span, SpanAttributes.LLM_USAGE_CACHE_READ_INPUT_TOKENS, cache_read_tokens
+        span, GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, cache_read_tokens
     )
     set_span_attribute(
         span,
-        SpanAttributes.LLM_USAGE_CACHE_CREATION_INPUT_TOKENS,
+        GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
         cache_creation_tokens,
     )
 
@@ -337,7 +354,7 @@ def _set_token_usage(
             input_tokens,
             attributes={
                 **metric_attributes,
-                SpanAttributes.LLM_TOKEN_TYPE: "input",
+                GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
             },
         )
 
@@ -364,7 +381,7 @@ def _set_token_usage(
             completion_tokens,
             attributes={
                 **metric_attributes,
-                SpanAttributes.LLM_TOKEN_TYPE: "output",
+                GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
             },
         )
 
@@ -383,22 +400,24 @@ def _set_token_usage(
             choices,
             attributes={
                 **metric_attributes,
-                SpanAttributes.LLM_RESPONSE_STOP_REASON: getattr(response, "stop_reason", None),
+                SpanAttributes.GEN_AI_RESPONSE_FINISH_REASON: _map_finish_reason(
+                    getattr(response, "stop_reason", None)
+                ),
             },
         )
 
-    set_span_attribute(span, SpanAttributes.LLM_USAGE_PROMPT_TOKENS, input_tokens)
+    set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, input_tokens)
     set_span_attribute(
-        span, SpanAttributes.LLM_USAGE_COMPLETION_TOKENS, completion_tokens
+        span, GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, completion_tokens
     )
-    set_span_attribute(span, SpanAttributes.LLM_USAGE_TOTAL_TOKENS, total_tokens)
+    set_span_attribute(span, SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, total_tokens)
 
     set_span_attribute(
-        span, SpanAttributes.LLM_USAGE_CACHE_READ_INPUT_TOKENS, cache_read_tokens
+        span, GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, cache_read_tokens
     )
     set_span_attribute(
         span,
-        SpanAttributes.LLM_USAGE_CACHE_CREATION_INPUT_TOKENS,
+        GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
         cache_creation_tokens,
     )
 
@@ -464,7 +483,7 @@ def _create_metrics(meter: Meter):
 
 
 @dont_throw
-def _handle_input(span: Span, event_logger: Optional[EventLogger], kwargs):
+def _handle_input(span: Span, event_logger: Optional[Logger], kwargs):
     if should_emit_events() and event_logger:
         emit_input_events(event_logger, kwargs)
     else:
@@ -474,7 +493,7 @@ def _handle_input(span: Span, event_logger: Optional[EventLogger], kwargs):
 
 
 @dont_throw
-async def _ahandle_input(span: Span, event_logger: Optional[EventLogger], kwargs):
+async def _ahandle_input(span: Span, event_logger: Optional[Logger], kwargs):
     if should_emit_events() and event_logger:
         emit_input_events(event_logger, kwargs)
     else:
@@ -484,7 +503,7 @@ async def _ahandle_input(span: Span, event_logger: Optional[EventLogger], kwargs
 
 
 @dont_throw
-async def _ahandle_response(span: Span, event_logger: Optional[EventLogger], response):
+async def _ahandle_response(span: Span, event_logger: Optional[Logger], response):
     if should_emit_events():
         emit_response_events(event_logger, response)
     else:
@@ -498,7 +517,7 @@ async def _ahandle_response(span: Span, event_logger: Optional[EventLogger], res
 
 
 @dont_throw
-def _handle_response(span: Span, event_logger: Optional[EventLogger], response):
+def _handle_response(span: Span, event_logger: Optional[Logger], response):
     if should_emit_events():
         emit_response_events(event_logger, response)
     else:
@@ -514,7 +533,7 @@ def _wrap(
     choice_counter: Counter,
     duration_histogram: Histogram,
     exception_counter: Counter,
-    event_logger: Optional[EventLogger],
+    event_logger: Optional[Logger],
     to_wrap,
     wrapped,
     instance,
@@ -528,12 +547,17 @@ def _wrap(
         return wrapped(*args, **kwargs)
 
     name = to_wrap.get("span_name")
+    operation_name = (
+        GenAiOperationNameValues.TEXT_COMPLETION.value
+        if name == "anthropic.completion"
+        else GenAiOperationNameValues.CHAT.value
+    )
     span = tracer.start_span(
         name,
         kind=SpanKind.CLIENT,
         attributes={
-            SpanAttributes.LLM_SYSTEM: "Anthropic",
-            SpanAttributes.LLM_REQUEST_TYPE: LLMRequestTypeValues.COMPLETION.value,
+            GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAiSystemValues.ANTHROPIC.value,
+            GenAIAttributes.GEN_AI_OPERATION_NAME: operation_name,
         },
     )
 
@@ -553,12 +577,16 @@ def _wrap(
         if exception_counter:
             exception_counter.add(1, attributes=attributes)
 
-        raise e
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.end()
+        raise
 
     end_time = time.time()
 
     if is_streaming_response(response):
-        return build_from_streaming_response(
+        return AnthropicStream(
             span,
             response,
             instance._client,
@@ -638,7 +666,7 @@ async def _awrap(
     choice_counter: Counter,
     duration_histogram: Histogram,
     exception_counter: Counter,
-    event_logger: Optional[EventLogger],
+    event_logger: Optional[Logger],
     to_wrap,
     wrapped,
     instance,
@@ -652,12 +680,17 @@ async def _awrap(
         return await wrapped(*args, **kwargs)
 
     name = to_wrap.get("span_name")
+    operation_name = (
+        GenAiOperationNameValues.TEXT_COMPLETION.value
+        if name == "anthropic.completion"
+        else GenAiOperationNameValues.CHAT.value
+    )
     span = tracer.start_span(
         name,
         kind=SpanKind.CLIENT,
         attributes={
-            SpanAttributes.LLM_SYSTEM: "Anthropic",
-            SpanAttributes.LLM_REQUEST_TYPE: LLMRequestTypeValues.COMPLETION.value,
+            GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAiSystemValues.ANTHROPIC.value,
+            GenAIAttributes.GEN_AI_OPERATION_NAME: operation_name,
         },
     )
     await _ahandle_input(span, event_logger, kwargs)
@@ -676,10 +709,14 @@ async def _awrap(
         if exception_counter:
             exception_counter.add(1, attributes=attributes)
 
-        raise e
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.end()
+        raise
 
     if is_streaming_response(response):
-        return abuild_from_streaming_response(
+        return AnthropicAsyncStream(
             span,
             response,
             instance._client,
@@ -760,18 +797,38 @@ class AnthropicInstrumentor(BaseInstrumentor):
         self,
         enrich_token_usage: bool = False,
         exception_logger=None,
-        use_legacy_attributes: bool = True,
+        use_attributes: Optional[bool] = None,
         get_common_metrics_attributes: Callable[[], dict] = lambda: {},
         upload_base64_image: Optional[
             Callable[[str, str, str, str], Coroutine[None, None, str]]
         ] = None,
+        use_legacy_attributes: Optional[bool] = None,
     ):
         super().__init__()
+        if use_attributes is not None and use_legacy_attributes is not None:
+            raise TypeError(
+                "Cannot pass both `use_attributes` and `use_legacy_attributes`; "
+                "`use_legacy_attributes` is deprecated, use `use_attributes` instead."
+            )
+        if use_legacy_attributes is not None:
+            warnings.warn(
+                "`use_legacy_attributes` is deprecated and will be removed in a "
+                "future release; use `use_attributes` instead. The current OTel "
+                "GenAI spec emits prompts/completions as span attributes "
+                "(`gen_ai.input.messages` / `gen_ai.output.messages`), which is "
+                "what `use_attributes=True` (the default) does. "
+                "`use_attributes=False` opts into the events path instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            use_attributes = use_legacy_attributes
+        if use_attributes is None:
+            use_attributes = True
         Config.exception_logger = exception_logger
         Config.enrich_token_usage = enrich_token_usage
         Config.get_common_metrics_attributes = get_common_metrics_attributes
         Config.upload_base64_image = upload_base64_image
-        Config.use_legacy_attributes = use_legacy_attributes
+        Config.use_legacy_attributes = use_attributes
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
@@ -803,9 +860,9 @@ class AnthropicInstrumentor(BaseInstrumentor):
         event_logger = None
 
         if not Config.use_legacy_attributes:
-            event_logger_provider = kwargs.get("event_logger_provider")
-            event_logger = get_event_logger(
-                __name__, __version__, event_logger_provider=event_logger_provider
+            logger_provider = kwargs.get("logger_provider")
+            event_logger = get_logger(
+                __name__, __version__, logger_provider=logger_provider
             )
 
         for wrapped_method in WRAPPED_METHODS:

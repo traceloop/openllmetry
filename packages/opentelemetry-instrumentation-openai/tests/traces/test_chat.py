@@ -6,10 +6,7 @@ import pytest
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageFunctionToolCall,
 )
-from opentelemetry.sdk._logs import LogData
-from opentelemetry.semconv._incubating.attributes import (
-    event_attributes as EventAttributes,
-)
+from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -17,7 +14,7 @@ from opentelemetry.semconv_ai import SpanAttributes
 from opentelemetry.trace import StatusCode
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
 
-from .utils import assert_request_contains_tracecontext, spy_decorator
+from .utils import assert_request_contains_tracecontext, spy_decorator, get_input_messages, get_output_messages
 
 
 @pytest.mark.vcr
@@ -34,24 +31,26 @@ def test_chat(instrument_legacy, span_exporter, log_exporter, openai_client):
         "openai.chat",
     ]
     open_ai_span = spans[0]
+    input_messages = get_input_messages(open_ai_span)
+    assert len(input_messages) == 1
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
+    output_messages = get_output_messages(open_ai_span)
+    assert len(output_messages) == 1
+    assert output_messages[0]["role"] == "assistant"
+    assert output_messages[0]["finish_reason"] == "stop"
     assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "Tell me a joke about opentelemetry"
-    )
-    assert open_ai_span.attributes.get(
-        f"{SpanAttributes.LLM_COMPLETIONS}.0.content")
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
     assert (
         open_ai_span.attributes.get(
-            SpanAttributes.LLM_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
+            GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
         )
         == "fp_2b778c6b35"
     )
     assert open_ai_span.attributes.get(
-        SpanAttributes.LLM_IS_STREAMING) is False
+        SpanAttributes.GEN_AI_IS_STREAMING) is False
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
         == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
@@ -81,17 +80,17 @@ def test_chat_with_events_with_content(
     open_ai_span = spans[0]
 
     assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
     assert (
         open_ai_span.attributes.get(
-            SpanAttributes.LLM_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
+            GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
         )
         == "fp_2b778c6b35"
     )
     assert open_ai_span.attributes.get(
-        SpanAttributes.LLM_IS_STREAMING) is False
+        SpanAttributes.GEN_AI_IS_STREAMING) is False
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
         == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
@@ -136,17 +135,17 @@ def test_chat_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
     assert (
         open_ai_span.attributes.get(
-            SpanAttributes.LLM_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
+            GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
         )
         == "fp_2b778c6b35"
     )
     assert open_ai_span.attributes.get(
-        SpanAttributes.LLM_IS_STREAMING) is False
+        SpanAttributes.GEN_AI_IS_STREAMING) is False
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
         == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
@@ -196,25 +195,19 @@ def test_chat_tool_calls(instrument_legacy, span_exporter, log_exporter, openai_
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert f"{SpanAttributes.LLM_PROMPTS}.0.content" not in open_ai_span.attributes
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.tool_calls.0.name"]
-        == "get_current_weather"
-    )
-    assert (
-        open_ai_span.attributes[
-            f"{SpanAttributes.LLM_PROMPTS}.0.tool_calls.0.arguments"
-        ]
-        == '{"location": "San Francisco"}'
-    )
-
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.content"]
-        == "The weather in San Francisco is 70 degrees and sunny."
-    )
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.tool_call_id"] == "1"
-    )
+    input_messages = get_input_messages(open_ai_span)
+    assert len(input_messages) == 2
+    # assistant message with tool call
+    assert input_messages[0]["role"] == "assistant"
+    tool_parts = [p for p in input_messages[0]["parts"] if p["type"] == "tool_call"]
+    assert len(tool_parts) == 1
+    assert tool_parts[0]["name"] == "get_current_weather"
+    assert tool_parts[0]["arguments"] == {"location": "San Francisco"}
+    # tool response message
+    assert input_messages[1]["role"] == "tool"
+    assert input_messages[1]["parts"][0]["type"] == "tool_call_response"
+    assert input_messages[1]["parts"][0]["id"] == "1"
+    assert input_messages[1]["parts"][0]["response"] == "The weather in San Francisco is 70 degrees and sunny."
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
         == "chatcmpl-9gKNZbUWSC4s2Uh2QfVV7PYiqWIuH"
@@ -260,8 +253,6 @@ def test_chat_tool_calls_with_events_with_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-
-    assert f"{SpanAttributes.LLM_PROMPTS}.0.content" not in open_ai_span.attributes
 
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
@@ -340,7 +331,6 @@ def test_chat_tool_calls_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
 
-    assert f"{SpanAttributes.LLM_PROMPTS}.0.content" not in open_ai_span.attributes
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
         == "chatcmpl-9gKNZbUWSC4s2Uh2QfVV7PYiqWIuH"
@@ -414,25 +404,17 @@ def test_chat_pydantic_based_tool_calls(
     ]
     open_ai_span = spans[0]
 
-    assert f"{SpanAttributes.LLM_PROMPTS}.0.content" not in open_ai_span.attributes
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.tool_calls.0.name"]
-        == "get_current_weather"
-    )
-    assert (
-        open_ai_span.attributes[
-            f"{SpanAttributes.LLM_PROMPTS}.0.tool_calls.0.arguments"
-        ]
-        == '{"location": "San Francisco"}'
-    )
-
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.content"]
-        == "The weather in San Francisco is 70 degrees and sunny."
-    )
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.tool_call_id"] == "1"
-    )
+    input_messages = get_input_messages(open_ai_span)
+    assert len(input_messages) == 2
+    assert input_messages[0]["role"] == "assistant"
+    tool_parts = [p for p in input_messages[0]["parts"] if p["type"] == "tool_call"]
+    assert len(tool_parts) == 1
+    assert tool_parts[0]["name"] == "get_current_weather"
+    assert tool_parts[0]["arguments"] == {"location": "San Francisco"}
+    assert input_messages[1]["role"] == "tool"
+    assert input_messages[1]["parts"][0]["type"] == "tool_call_response"
+    assert input_messages[1]["parts"][0]["id"] == "1"
+    assert input_messages[1]["parts"][0]["response"] == "The weather in San Francisco is 70 degrees and sunny."
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
         == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
@@ -487,7 +469,6 @@ def test_chat_pydantic_based_tool_calls_with_events_with_content(
     ]
     open_ai_span = spans[0]
 
-    assert f"{SpanAttributes.LLM_PROMPTS}.0.content" not in open_ai_span.attributes
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
         == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
@@ -573,7 +554,6 @@ def test_chat_pydantic_based_tool_calls_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
 
-    assert f"{SpanAttributes.LLM_PROMPTS}.0.content" not in open_ai_span.attributes
     assert (
         open_ai_span.attributes.get("gen_ai.response.id")
         == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
@@ -623,30 +603,27 @@ def test_chat_streaming(instrument_legacy, span_exporter, log_exporter, mock_ope
         "openai.chat",
     ]
     open_ai_span = spans[0]
+    input_messages = get_input_messages(open_ai_span)
+    assert len(input_messages) == 1
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
+    output_messages = get_output_messages(open_ai_span)
+    assert len(output_messages) == 1
+    assert output_messages[0]["role"] == "assistant"
     assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "Tell me a joke about opentelemetry"
-    )
-    assert open_ai_span.attributes.get(
-        f"{SpanAttributes.LLM_COMPLETIONS}.0.content")
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "http://localhost:5002/v1/"
     )
-    assert open_ai_span.attributes.get(SpanAttributes.LLM_IS_STREAMING) is True
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     # Mock OpenAI background may produce different number of events, just check it's reasonable
     assert len(events) > 0
 
     # check token usage attributes for stream
-    completion_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS
-    )
-    prompt_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_PROMPT_TOKENS)
-    total_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_TOTAL_TOKENS)
+    completion_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS)
+    prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
+    total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     assert completion_tokens and prompt_tokens and total_tokens
     # When OpenAI API provides token usage, check that the sum of completion and prompt tokens equals total tokens
     assert completion_tokens + prompt_tokens == total_tokens
@@ -683,22 +660,18 @@ def test_chat_streaming_with_events_with_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
-    assert open_ai_span.attributes.get(SpanAttributes.LLM_IS_STREAMING) is True
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     assert len(events) == chunk_count
 
     # check token usage attributes for stream
-    completion_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS
-    )
-    prompt_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_PROMPT_TOKENS)
-    total_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_TOTAL_TOKENS)
+    completion_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS)
+    prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
+    total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     # Only assert token usage if API provides it (modern OpenAI API includes usage in streaming)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
@@ -754,22 +727,18 @@ def test_chat_streaming_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
-    assert open_ai_span.attributes.get(SpanAttributes.LLM_IS_STREAMING) is True
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     assert len(events) == chunk_count
 
     # check token usage attributes for stream (optional, depends on API support)
-    completion_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS
-    )
-    prompt_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_PROMPT_TOKENS)
-    total_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_TOTAL_TOKENS)
+    completion_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS)
+    prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
+    total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
     assert (
@@ -811,29 +780,28 @@ async def test_chat_async_streaming(
         "openai.chat",
     ]
     open_ai_span = spans[0]
+    input_messages = get_input_messages(open_ai_span)
+    assert len(input_messages) == 1
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
+    output_messages = get_output_messages(open_ai_span)
+    assert len(output_messages) == 1
+    assert output_messages[0]["role"] == "assistant"
     assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "Tell me a joke about opentelemetry"
-    )
-    assert open_ai_span.attributes.get(
-        f"{SpanAttributes.LLM_COMPLETIONS}.0.content")
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
-    assert open_ai_span.attributes.get(SpanAttributes.LLM_IS_STREAMING) is True
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     assert len(events) == chunk_count
 
     # check token usage attributes for stream
     completion_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS
     )
-    prompt_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_PROMPT_TOKENS)
-    total_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_TOTAL_TOKENS)
+    prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
+    total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
     assert (
@@ -870,22 +838,20 @@ async def test_chat_async_streaming_with_events_with_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
-    assert open_ai_span.attributes.get(SpanAttributes.LLM_IS_STREAMING) is True
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     assert len(events) == chunk_count
 
     # check token usage attributes for stream
     completion_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS
     )
-    prompt_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_PROMPT_TOKENS)
-    total_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_TOTAL_TOKENS)
+    prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
+    total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
     assert (
@@ -939,22 +905,20 @@ async def test_chat_async_streaming_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
-    assert open_ai_span.attributes.get(SpanAttributes.LLM_IS_STREAMING) is True
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     assert len(events) == chunk_count
 
     # check token usage attributes for stream
     completion_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS
     )
-    prompt_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_PROMPT_TOKENS)
-    total_tokens = open_ai_span.attributes.get(
-        SpanAttributes.LLM_USAGE_TOTAL_TOKENS)
+    prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
+    total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
     assert (
@@ -1343,11 +1307,11 @@ async def test_chat_async_context_propagation_with_events_with_no_content(
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
-def assert_message_in_logs(log: LogData, event_name: str, expected_content: dict):
-    assert log.log_record.attributes.get(
-        EventAttributes.EVENT_NAME) == event_name
+def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
+    # In OpenTelemetry 1.37.0+, event_name is a field on LogRecord, not in attributes
+    assert log.log_record.event_name == event_name
     assert (
-        log.log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM)
+        log.log_record.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME)
         == GenAIAttributes.GenAiSystemValues.OPENAI.value
     )
 
@@ -1359,7 +1323,7 @@ def assert_message_in_logs(log: LogData, event_name: str, expected_content: dict
 
 
 @pytest.mark.vcr
-def test_chat_history_message_dict(span_exporter, openai_client):
+def test_chat_history_message_dict(instrument_legacy, span_exporter, openai_client):
     first_user_message = {
         "role": "user",
         "content": "Generate a random noun in Korean. Respond with just that word.",
@@ -1390,46 +1354,29 @@ def test_chat_history_message_dict(span_exporter, openai_client):
     assert len(spans) == 2
     first_span = spans[0]
     assert first_span.name == "openai.chat"
-    assert (
-        first_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == first_user_message["content"]
-    )
-    assert (
-        first_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"]
-        == first_user_message["role"]
-    )
-    assert (
-        first_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.content"]
-        == first_response.choices[0].message.content
-    )
-    assert (
-        first_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.role"] == "assistant"
-    )
+    first_input = get_input_messages(first_span)
+    assert first_input[0]["role"] == first_user_message["role"]
+    assert first_input[0]["parts"][0]["content"] == first_user_message["content"]
+    first_output = get_output_messages(first_span)
+    assert first_output[0]["role"] == "assistant"
+    assert first_output[0]["parts"][0]["content"] == first_response.choices[0].message.content
 
     second_span = spans[1]
     assert second_span.name == "openai.chat"
-    assert (
-        second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == first_user_message["content"]
-    )
-    assert (
-        second_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.content"]
-        == second_response.choices[0].message.content
-    )
-    assert (
-        second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.content"]
-        == first_response.choices[0].message.content
-    )
-    assert second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.role"] == "assistant"
-    assert (
-        second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.2.content"]
-        == second_user_message["content"]
-    )
-    assert second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.2.role"] == "user"
+    second_input = get_input_messages(second_span)
+    assert second_input[0]["role"] == "user"
+    assert second_input[0]["parts"][0]["content"] == first_user_message["content"]
+    assert second_input[1]["role"] == "assistant"
+    assert second_input[1]["parts"][0]["content"] == first_response.choices[0].message.content
+    assert second_input[2]["role"] == "user"
+    assert second_input[2]["parts"][0]["content"] == second_user_message["content"]
+    second_output = get_output_messages(second_span)
+    assert second_output[0]["role"] == "assistant"
+    assert second_output[0]["parts"][0]["content"] == second_response.choices[0].message.content
 
 
 @pytest.mark.vcr
-def test_chat_history_message_pydantic(span_exporter, openai_client):
+def test_chat_history_message_pydantic(instrument_legacy, span_exporter, openai_client):
     first_user_message = {
         "role": "user",
         "content": "Generate a random noun in Korean. Respond with just that word.",
@@ -1457,42 +1404,25 @@ def test_chat_history_message_pydantic(span_exporter, openai_client):
     assert len(spans) == 2
     first_span = spans[0]
     assert first_span.name == "openai.chat"
-    assert (
-        first_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == first_user_message["content"]
-    )
-    assert (
-        first_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"]
-        == first_user_message["role"]
-    )
-    assert (
-        first_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.content"]
-        == first_response.choices[0].message.content
-    )
-    assert (
-        first_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.role"] == "assistant"
-    )
+    first_input = get_input_messages(first_span)
+    assert first_input[0]["role"] == first_user_message["role"]
+    assert first_input[0]["parts"][0]["content"] == first_user_message["content"]
+    first_output = get_output_messages(first_span)
+    assert first_output[0]["role"] == "assistant"
+    assert first_output[0]["parts"][0]["content"] == first_response.choices[0].message.content
 
     second_span = spans[1]
     assert second_span.name == "openai.chat"
-    assert (
-        second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == first_user_message["content"]
-    )
-    assert (
-        second_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.content"]
-        == second_response.choices[0].message.content
-    )
-    assert (
-        second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.content"]
-        == first_response.choices[0].message.content
-    )
-    assert second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.role"] == "assistant"
-    assert (
-        second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.2.content"]
-        == second_user_message["content"]
-    )
-    assert second_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.2.role"] == "user"
+    second_input = get_input_messages(second_span)
+    assert second_input[0]["role"] == "user"
+    assert second_input[0]["parts"][0]["content"] == first_user_message["content"]
+    assert second_input[1]["role"] == "assistant"
+    assert second_input[1]["parts"][0]["content"] == first_response.choices[0].message.content
+    assert second_input[2]["role"] == "user"
+    assert second_input[2]["parts"][0]["content"] == second_user_message["content"]
+    second_output = get_output_messages(second_span)
+    assert second_output[0]["role"] == "assistant"
+    assert second_output[0]["parts"][0]["content"] == second_response.choices[0].message.content
 
 
 @pytest.mark.vcr
@@ -1519,6 +1449,27 @@ def test_chat_reasoning(instrument_legacy, span_exporter,
     assert span.attributes["gen_ai.usage.reasoning_tokens"] > 0
 
 
+@pytest.mark.vcr
+def test_chat_with_service_tier(instrument_legacy, span_exporter, openai_client):
+    openai_client.chat.completions.create(
+        model="gpt-5",
+        messages=[
+            {
+                "role": "user",
+                "content": "Say hello"
+            }
+        ],
+        service_tier="priority",
+    )
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) >= 1
+    span = spans[-1]
+
+    assert span.attributes["openai.request.service_tier"] == "priority"
+    assert span.attributes["openai.response.service_tier"] == "priority"
+
+
 def test_chat_exception(instrument_legacy, span_exporter, openai_client):
     openai_client.api_key = "invalid"
     with pytest.raises(Exception):
@@ -1534,16 +1485,15 @@ def test_chat_exception(instrument_legacy, span_exporter, openai_client):
         "openai.chat",
     ]
     open_ai_span = spans[0]
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
     assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "Tell me a joke about opentelemetry"
-    )
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
     assert open_ai_span.attributes.get(
-        SpanAttributes.LLM_IS_STREAMING) is False
+        SpanAttributes.GEN_AI_IS_STREAMING) is False
     assert open_ai_span.status.status_code == StatusCode.ERROR
     assert open_ai_span.status.description.startswith("Error code: 401")
     events = open_ai_span.events
@@ -1574,16 +1524,15 @@ async def test_chat_async_exception(instrument_legacy, span_exporter, async_open
         "openai.chat",
     ]
     open_ai_span = spans[0]
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
     assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "Tell me a joke about opentelemetry"
-    )
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.LLM_OPENAI_API_BASE)
+        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
         == "https://api.openai.com/v1/"
     )
     assert open_ai_span.attributes.get(
-        SpanAttributes.LLM_IS_STREAMING) is False
+        SpanAttributes.GEN_AI_IS_STREAMING) is False
     assert open_ai_span.status.status_code == StatusCode.ERROR
     assert open_ai_span.status.description.startswith("Error code: 401")
     events = open_ai_span.events
@@ -1629,15 +1578,14 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
     assert open_ai_span.end_time > open_ai_span.start_time
 
     assert open_ai_span.attributes.get(
-        SpanAttributes.LLM_REQUEST_MODEL) == "gpt-3.5-turbo"
-    assert open_ai_span.attributes.get(SpanAttributes.LLM_IS_STREAMING) is True
+        GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-3.5-turbo"
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
     assert open_ai_span.attributes.get(
-        SpanAttributes.LLM_REQUEST_TYPE) == "chat"
+        GenAIAttributes.GEN_AI_OPERATION_NAME) == "chat"
 
-    assert open_ai_span.attributes.get(
-        f"{SpanAttributes.LLM_PROMPTS}.0.content") == "Tell me a joke about opentelemetry"
-    assert open_ai_span.attributes.get(
-        f"{SpanAttributes.LLM_PROMPTS}.0.role") == "user"
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
+    assert input_messages[0]["role"] == "user"
 
     # Verify duration metric was recorded even without consuming the stream
     metrics_data = reader.get_metrics_data()
@@ -1656,9 +1604,18 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
     assert len(duration_metrics) == 1, "Duration metric should be recorded"
     duration_metric = duration_metrics[0]
 
-    # Verify metric data
+    # Verify metric data - filter for openai provider data points to avoid cross-test contamination
+    # (session-scoped reader may contain data points from Azure tests)
     assert duration_metric.data.data_points
-    data_point = duration_metric.data.data_points[0]
+    openai_data_points = [
+        dp for dp in duration_metric.data.data_points
+        if dp.attributes.get("gen_ai.provider.name") == "openai"
+    ]
+    assert len(openai_data_points) >= 1, (
+        f"Expected at least one openai data point, got data points with attributes: "
+        f"{[dict(dp.attributes) for dp in duration_metric.data.data_points]}"
+    )
+    data_point = openai_data_points[0]
     assert data_point.count >= 1, f"Expected count >= 1, got {data_point.count}"
     assert data_point.sum > 0, f"Duration should be greater than 0, got {data_point.sum}"
     assert data_point.min > 0, f"Min duration should be greater than 0, got {data_point.min}"
@@ -1666,14 +1623,14 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
 
     # Verify metric attributes
     attributes = data_point.attributes
-    assert attributes.get(
-        "gen_ai.system") == "openai", f"Expected gen_ai.system=openai, got {attributes.get('gen_ai.system')}"
-    assert attributes.get(
-        "gen_ai.operation.name") == "chat", f"Expected operation=chat, got {attributes.get('gen_ai.operation.name')}"
+    provider = attributes.get("gen_ai.provider.name")
+    assert provider == "openai", f"Expected gen_ai.provider.name=openai, got {provider}"
+    operation = attributes.get("gen_ai.operation.name")
+    assert operation == "chat", f"Expected operation=chat, got {operation}"
 
     streaming_data_points = [
         dp for dp in duration_metric.data.data_points
-        if dp.attributes.get("stream") is True
+        if dp.attributes.get("stream") is True and dp.attributes.get("gen_ai.provider.name") == "openai"
     ]
     assert len(streaming_data_points) >= 1, (
         f"Expected at least one streaming data point, got data points with attributes: "
@@ -1710,8 +1667,8 @@ def test_chat_streaming_partial_consumption(instrument_legacy, span_exporter, lo
     assert open_ai_span.end_time is not None
 
     assert open_ai_span.attributes.get(
-        SpanAttributes.LLM_REQUEST_MODEL) == "gpt-3.5-turbo"
-    assert open_ai_span.attributes.get(SpanAttributes.LLM_IS_STREAMING) is True
+        GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-3.5-turbo"
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     # Should have at least one event from the consumed chunk
     events = open_ai_span.events
@@ -1742,10 +1699,10 @@ def test_chat_streaming_partial_consumption(instrument_legacy, span_exporter, lo
     assert data_point.sum > 0, f"Duration should be greater than 0, got {data_point.sum}"
 
     attributes = data_point.attributes
-    assert attributes.get(
-        "gen_ai.system") == "openai", f"Expected gen_ai.system=openai, got {attributes.get('gen_ai.system')}"
-    assert attributes.get(
-        "gen_ai.operation.name") == "chat", f"Expected operation=chat, got {attributes.get('gen_ai.operation.name')}"
+    provider = attributes.get("gen_ai.provider.name")
+    assert provider == "openai", f"Expected gen_ai.provider.name=openai, got {provider}"
+    operation = attributes.get("gen_ai.operation.name")
+    assert operation == "chat", f"Expected operation=chat, got {operation}"
 
     streaming_data_points = [
         dp for dp in duration_metric.data.data_points

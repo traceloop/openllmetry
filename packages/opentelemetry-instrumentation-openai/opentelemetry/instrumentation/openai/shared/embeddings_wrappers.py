@@ -25,6 +25,7 @@ from opentelemetry.instrumentation.openai.utils import (
     _with_embeddings_telemetry_wrapper,
     dont_throw,
     is_openai_v1,
+    json_dumps,
     should_emit_events,
     should_send_prompts,
     start_as_current_span_async,
@@ -32,10 +33,14 @@ from opentelemetry.instrumentation.openai.utils import (
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.metrics import Counter, Histogram
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
+    GenAiOperationNameValues,
+)
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
-    LLMRequestTypeValues,
-    SpanAttributes,
 )
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
@@ -43,7 +48,7 @@ from openai._legacy_response import LegacyAPIResponse
 from openai.types.create_embedding_response import CreateEmbeddingResponse
 
 SPAN_NAME = "openai.embeddings"
-LLM_REQUEST_TYPE = LLMRequestTypeValues.EMBEDDING
+OPERATION_NAME = GenAiOperationNameValues.EMBEDDINGS
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +73,7 @@ def embeddings_wrapper(
     with tracer.start_as_current_span(
         name=SPAN_NAME,
         kind=SpanKind.CLIENT,
-        attributes={SpanAttributes.LLM_REQUEST_TYPE: LLM_REQUEST_TYPE.value},
+        attributes={GenAIAttributes.GEN_AI_OPERATION_NAME: OPERATION_NAME.value},
     ) as span:
         _handle_request(span, kwargs, instance)
 
@@ -133,7 +138,7 @@ async def aembeddings_wrapper(
         tracer=tracer,
         name=SPAN_NAME,
         kind=SpanKind.CLIENT,
-        attributes={SpanAttributes.LLM_REQUEST_TYPE: LLM_REQUEST_TYPE.value},
+        attributes={GenAIAttributes.GEN_AI_OPERATION_NAME: OPERATION_NAME.value},
     ) as span:
         _handle_request(span, kwargs, instance)
 
@@ -248,7 +253,7 @@ def _set_embeddings_metrics(
                     continue
                 attributes_with_token_type = {
                     **shared_attributes,
-                    SpanAttributes.LLM_TOKEN_TYPE: _token_type(name),
+                    GenAIAttributes.GEN_AI_TOKEN_TYPE: _token_type(name),
                 }
                 token_counter.record(val, attributes=attributes_with_token_type)
 
@@ -268,15 +273,16 @@ def _set_prompts(span, prompt):
     if not span.is_recording() or not prompt:
         return
 
-    if isinstance(prompt, list):
-        for i, p in enumerate(prompt):
-            _set_span_attribute(span, f"{SpanAttributes.LLM_PROMPTS}.{i}.content", p)
-    else:
-        _set_span_attribute(
-            span,
-            f"{SpanAttributes.LLM_PROMPTS}.0.content",
-            prompt,
-        )
+    prompts = prompt if isinstance(prompt, list) else [prompt]
+    messages = [
+        {"role": "user", "parts": [{"type": "text", "content": p}]}
+        for p in prompts
+    ]
+    _set_span_attribute(
+        span,
+        GenAIAttributes.GEN_AI_INPUT_MESSAGES,
+        json_dumps(messages),
+    )
 
 
 def _emit_embeddings_message_event(embeddings) -> None:

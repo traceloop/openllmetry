@@ -1,15 +1,15 @@
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional, Union
 
-from opentelemetry._events import EventLogger
+from opentelemetry._logs import Logger
 
 
 class Config:
     enrich_assistant = False
     exception_logger = None
     get_common_metrics_attributes: Callable[[], dict] = lambda: {}
-    upload_base64_image: Callable[[str, str, str, str], str] = (
-        lambda trace_id, span_id, image_name, base64_string: str
-    )
+    upload_base64_image: Optional[
+        Callable[[str, str, str, str], Union[str, Awaitable[str]]]
+    ] = None
     enable_trace_context_propagation: bool = True
     use_legacy_attributes = True
-    event_logger: Optional[EventLogger] = None
+    event_logger: Optional[Logger] = None

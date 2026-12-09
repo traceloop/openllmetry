@@ -1,8 +1,5 @@
 import pytest
-from opentelemetry.sdk._logs import LogData
-from opentelemetry.semconv._incubating.attributes import (
-    event_attributes as EventAttributes,
-)
+from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -18,11 +15,11 @@ def test_cohere_completion_legacy(
     spans = span_exporter.get_finished_spans()
     cohere_span = spans[0]
     assert cohere_span.name == "cohere.completion"
-    assert cohere_span.attributes.get(SpanAttributes.LLM_SYSTEM) == "Cohere"
+    assert cohere_span.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == "Cohere"
     assert cohere_span.attributes.get(SpanAttributes.LLM_REQUEST_TYPE) == "completion"
-    assert cohere_span.attributes.get(SpanAttributes.LLM_REQUEST_MODEL) == "command"
+    assert cohere_span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "command"
     assert (
-        cohere_span.attributes.get(f"{SpanAttributes.LLM_COMPLETIONS}.0.content")
+        cohere_span.attributes.get(f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content")
         == res.generations[0].text
     )
     assert (
@@ -50,9 +47,9 @@ def test_cohere_completion_with_events_with_content(
     spans = span_exporter.get_finished_spans()
     cohere_span = spans[0]
     assert cohere_span.name == "cohere.completion"
-    assert cohere_span.attributes.get(SpanAttributes.LLM_SYSTEM) == "Cohere"
+    assert cohere_span.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == "Cohere"
     assert cohere_span.attributes.get(SpanAttributes.LLM_REQUEST_TYPE) == "completion"
-    assert cohere_span.attributes.get(SpanAttributes.LLM_REQUEST_MODEL) == "command"
+    assert cohere_span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "command"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -78,9 +75,9 @@ def test_cohere_completion_with_events_with_no_content(
     spans = span_exporter.get_finished_spans()
     cohere_span = spans[0]
     assert cohere_span.name == "cohere.completion"
-    assert cohere_span.attributes.get(SpanAttributes.LLM_SYSTEM) == "Cohere"
+    assert cohere_span.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == "Cohere"
     assert cohere_span.attributes.get(SpanAttributes.LLM_REQUEST_TYPE) == "completion"
-    assert cohere_span.attributes.get(SpanAttributes.LLM_REQUEST_MODEL) == "command"
+    assert cohere_span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "command"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -97,8 +94,8 @@ def test_cohere_completion_with_events_with_no_content(
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
-def assert_message_in_logs(log: LogData, event_name: str, expected_content: dict):
-    assert log.log_record.attributes.get(EventAttributes.EVENT_NAME) == event_name
+def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
+    assert log.log_record.event_name == event_name
     assert (
         log.log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM)
         == GenAIAttributes.GenAiSystemValues.COHERE.value

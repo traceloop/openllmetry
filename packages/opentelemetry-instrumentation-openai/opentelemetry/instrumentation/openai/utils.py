@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -8,7 +9,7 @@ from importlib.metadata import version
 from packaging import version as pkg_version
 
 from opentelemetry import context as context_api
-from opentelemetry._events import EventLogger
+from opentelemetry._logs import Logger
 from opentelemetry.instrumentation.openai.shared.config import Config
 
 import openai
@@ -38,6 +39,21 @@ def is_azure_openai(instance):
 
 def is_metrics_enabled() -> bool:
     return (os.getenv("TRACELOOP_METRICS_ENABLED") or "true").lower() == "true"
+
+
+def json_dumps(obj) -> str:
+    """Serialize ``obj`` to JSON for span attributes, keeping non-ASCII text readable.
+
+    Escapes only unpaired surrogates (which can't be UTF-8 encoded) to
+    \\uXXXX sequences, leaving the rest of the non-ASCII text untouched,
+    so exporters never fail to encode the attribute.
+    """
+    result = json.dumps(obj, ensure_ascii=False)
+    try:
+        result.encode("utf-8")
+    except UnicodeEncodeError:
+        return result.encode("utf-8", "backslashreplace").decode("utf-8")
+    return result
 
 
 def _with_image_gen_metric_wrapper(func):
@@ -113,6 +129,25 @@ def _with_chat_telemetry_wrapper(func):
     return _with_chat_telemetry
 
 
+def _with_responses_telemetry_wrapper(func):
+    def _with_responses_telemetry(tracer, token_histogram=None, duration_histogram=None, is_poll=False):
+        def wrapper(wrapped, instance, args, kwargs):
+            return func(
+                tracer,
+                token_histogram,
+                duration_histogram,
+                wrapped,
+                instance,
+                args,
+                kwargs,
+                is_poll=is_poll,
+            )
+
+        return wrapper
+
+    return _with_responses_telemetry
+
+
 def _with_tracer_wrapper(func):
     def _with_tracer(tracer):
         def wrapper(wrapped, instance, args, kwargs):
@@ -174,10 +209,18 @@ def run_async(method):
         asyncio.run(method)
 
 
-def should_send_prompts():
-    return (
-        os.getenv(TRACELOOP_TRACE_CONTENT) or "true"
-    ).lower() == "true" or context_api.get_value("override_enable_content_tracing")
+def _is_truthy(value):
+    return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+
+def should_send_prompts() -> bool:
+    """Determine if LLM content tracing should be enabled.
+
+    Content includes not only prompts, but also responses.
+    """
+    env_setting = os.getenv(TRACELOOP_TRACE_CONTENT, "true")
+    override = context_api.get_value("override_enable_content_tracing")
+    return _is_truthy(env_setting) or _is_truthy(override)
 
 
 def should_emit_events() -> bool:
@@ -186,5 +229,5 @@ def should_emit_events() -> bool:
     and if the event logger is not None.
     """
     return not Config.use_legacy_attributes and isinstance(
-        Config.event_logger, EventLogger
+        Config.event_logger, Logger
     )

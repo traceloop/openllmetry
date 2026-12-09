@@ -1,5 +1,6 @@
 import os
 import sys
+import warnings
 from pathlib import Path
 
 from typing import Callable, List, Optional, Set, Union
@@ -16,7 +17,6 @@ from opentelemetry.util.re import parse_env_headers
 from traceloop.sdk.images.image_uploader import ImageUploader
 from traceloop.sdk.metrics.metrics import MetricsWrapper
 from traceloop.sdk.logging.logging import LoggerWrapper
-from traceloop.sdk.telemetry import Telemetry
 from traceloop.sdk.instruments import Instruments
 from traceloop.sdk.config import (
     is_content_tracing_enabled,
@@ -32,6 +32,7 @@ from traceloop.sdk.tracing.tracing import (
 )
 from typing import Dict
 from traceloop.sdk.client.client import Client
+from traceloop.sdk.associations.associations import AssociationProperty as AssociationProperty
 
 
 class Traceloop:
@@ -69,32 +70,95 @@ class Traceloop:
         block_instruments: Optional[Set[Instruments]] = None,
         image_uploader: Optional[ImageUploader] = None,
         span_postprocess_callback: Optional[Callable[[ReadableSpan], None]] = None,
+        endpoint_is_traceloop: Optional[bool] = False,
+        use_attributes: Optional[bool] = None,
+        use_legacy_attributes: Optional[bool] = None,
+        trace_content: Optional[bool] = None,
     ) -> Optional[Client]:
-        if not enabled:
+        """Initialize Traceloop tracing, metrics, and instrumentation.
+
+        Args:
+            use_attributes: Controls how prompts/completions are emitted by the
+                bundled instrumentations.
+                If ``True`` (default), they are set as span attributes
+                (``gen_ai.input.messages`` / ``gen_ai.output.messages``), per the current
+                OpenTelemetry GenAI semantic-convention spec.
+                If ``False``, they are emitted as OTel log events instead. This path
+                requires the application to have configured an ``EventLoggerProvider``
+                (via ``opentelemetry._events.set_event_logger_provider``); otherwise
+                events have nowhere to go and no prompt/completion data will be recorded.
+            use_legacy_attributes: Deprecated alias for ``use_attributes``. Will be
+                removed in a future release.
+            trace_content: Controls whether prompts/completions are captured by the
+                bundled instrumentations. If ``None`` (default), the
+                ``TRACELOOP_TRACE_CONTENT`` environment variable is honored as
+                before. If ``True``/``False``, this works by setting
+                ``os.environ["TRACELOOP_TRACE_CONTENT"]`` for the process, so:
+                - it is process-wide, and any child process spawned afterwards
+                  inherits it;
+                - it persists across later ``init()`` calls — a subsequent call
+                  with ``trace_content=None`` leaves it as-is, so the last
+                  explicit value wins;
+                - the per-association content allow-list
+                  (``override_enable_content_tracing``) can still turn content
+                  back on for specific spans even when ``trace_content=False``.
+                The override is applied even if ``init()`` later returns early
+                because the Traceloop API key is missing. It is *not* applied
+                when ``enabled=False`` or when tracing is disabled via
+                ``TRACELOOP_TRACING_ENABLED`` — both checks happen before this
+                override runs.
+        """
+        if use_attributes is not None and use_legacy_attributes is not None:
+            raise TypeError(
+                "Cannot pass both `use_attributes` and `use_legacy_attributes`; "
+                "`use_legacy_attributes` is deprecated, use `use_attributes` instead."
+            )
+        if use_legacy_attributes is not None:
+            warnings.warn(
+                "`use_legacy_attributes` is deprecated and will be removed in a "
+                "future release; use `use_attributes` instead. The current OTel "
+                "GenAI spec emits prompts/completions as span attributes "
+                "(`gen_ai.input.messages` / `gen_ai.output.messages`), which is "
+                "what `use_attributes=True` (the default) does. "
+                "`use_attributes=False` opts into the events path instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            use_attributes = use_legacy_attributes
+        if use_attributes is None:
+            use_attributes = True
+        if not enabled or not is_tracing_enabled():
             TracerWrapper.set_disabled(True)
+            disabled_via = (
+                "init flag" if not enabled else "TRACELOOP_TRACING_ENABLED"
+            )
             print(
                 Fore.YELLOW
-                + "Traceloop instrumentation is disabled via init flag"
+                + f"Traceloop instrumentation is disabled via {disabled_via}"
                 + Fore.RESET
             )
             return
-
-        telemetry_enabled = (
-            telemetry_enabled
-            and (os.getenv("TRACELOOP_TELEMETRY") or "true").lower() == "true"
-        )
-        if telemetry_enabled:
-            Telemetry()
+        TracerWrapper.set_disabled(False)
 
         api_endpoint = os.getenv("TRACELOOP_BASE_URL") or api_endpoint
         api_key = os.getenv("TRACELOOP_API_KEY") or api_key
         Traceloop.__app_name = app_name
 
-        if not is_tracing_enabled():
-            print(Fore.YELLOW + "Tracing is disabled" + Fore.RESET)
-            return
+        if trace_content is not None:
+            os.environ["TRACELOOP_TRACE_CONTENT"] = (
+                "true" if trace_content else "false"
+            )
 
         enable_content_tracing = is_content_tracing_enabled()
+
+        if exporter and processor:
+            warnings.warn(
+                "Both 'exporter' and 'processor' were provided to Traceloop.init(). "
+                "The 'exporter' will be ignored — your processor should already wrap the exporter. "
+                "Wrap your exporter inside the processor, e.g.: SimpleSpanProcessor(my_exporter).",
+                UserWarning,
+                stacklevel=2,
+            )
 
         if exporter or processor:
             print(Fore.GREEN + "Traceloop exporting traces to a custom exporter")
@@ -152,6 +216,7 @@ class Traceloop:
             instruments=instruments,
             block_instruments=block_instruments,
             span_postprocess_callback=span_postprocess_callback,
+            use_attributes=use_attributes,
         )
 
         metrics_disabled_by_config = not is_metrics_enabled()
@@ -187,7 +252,7 @@ class Traceloop:
             Traceloop.__logger_wrapper = LoggerWrapper(exporter=logging_exporter)
 
         if (
-            api_endpoint.find("traceloop.com") != -1
+            (api_endpoint.find("traceloop.com") != -1 or endpoint_is_traceloop)
             and api_key
             and (exporter is None)
             and (processor is None)
@@ -252,7 +317,7 @@ class Traceloop:
                 "Authorization": f"Bearer {api_key}",
             }
         if api_endpoint is None:
-            api_endpoint = os.getenv("TRACELOOP_BASE_URL")
+            api_endpoint = os.getenv("TRACELOOP_BASE_URL") or "https://api.traceloop.com"
         return get_default_span_processor(disable_batch, api_endpoint, headers, exporter)
 
     @staticmethod

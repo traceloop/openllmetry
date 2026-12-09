@@ -1,13 +1,10 @@
+import json
 import pytest
 from anthropic import AI_PROMPT, HUMAN_PROMPT
-from opentelemetry.sdk._logs import LogData
-from opentelemetry.semconv._incubating.attributes import (
-    event_attributes as EventAttributes,
-)
+from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
-from opentelemetry.semconv_ai import SpanAttributes
 
 from .utils import verify_metrics
 
@@ -22,22 +19,16 @@ def test_anthropic_completion_legacy(
         max_tokens_to_sample=2048,
         top_p=0.1,
     )
-    try:
-        anthropic_client.completions.create(
-            unknown_parameter="unknown",
-        )
-    except Exception:
-        pass
-
     spans = span_exporter.get_finished_spans()
     assert all(span.name == "anthropic.completion" for span in spans)
 
     anthropic_span = spans[0]
-    assert (
-        anthropic_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.user"]
-        == f"{HUMAN_PROMPT}\nHello world\n{AI_PROMPT}"
-    )
-    assert anthropic_span.attributes.get(f"{SpanAttributes.LLM_COMPLETIONS}.0.content")
+    input_messages = json.loads(anthropic_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    assert input_messages[0]["parts"][0]["content"] == f"{HUMAN_PROMPT}\nHello world\n{AI_PROMPT}"
+    assert input_messages[0]["role"] == "user"
+    output_messages = json.loads(anthropic_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    text_parts = [p for p in output_messages[-1]["parts"] if p["type"] == "text"]
+    assert text_parts[0]["content"]
     assert (
         anthropic_span.attributes.get("gen_ai.response.id")
         == "compl_01EjfrPvPEsRDRUKD6VoBxtK"
@@ -67,13 +58,6 @@ def test_anthropic_completion_with_events_with_content(
         max_tokens_to_sample=2048,
         top_p=0.1,
     )
-    try:
-        anthropic_client.completions.create(
-            unknown_parameter="unknown",
-        )
-    except Exception:
-        pass
-
     spans = span_exporter.get_finished_spans()
     assert all(span.name == "anthropic.completion" for span in spans)
 
@@ -95,7 +79,7 @@ def test_anthropic_completion_with_events_with_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "stop_sequence",
+        "finish_reason": "stop",
         "message": {"content": " Hello!"},
     }
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
@@ -111,13 +95,6 @@ def test_anthropic_completion_with_events_with_no_content(
         max_tokens_to_sample=2048,
         top_p=0.1,
     )
-    try:
-        anthropic_client.completions.create(
-            unknown_parameter="unknown",
-        )
-    except Exception:
-        pass
-
     spans = span_exporter.get_finished_spans()
     assert all(span.name == "anthropic.completion" for span in spans)
 
@@ -138,16 +115,16 @@ def test_anthropic_completion_with_events_with_no_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "stop_sequence",
+        "finish_reason": "stop",
         "message": {},
     }
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
-def assert_message_in_logs(log: LogData, event_name: str, expected_content: dict):
-    assert log.log_record.attributes.get(EventAttributes.EVENT_NAME) == event_name
+def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
+    assert log.log_record.event_name == event_name
     assert (
-        log.log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM)
+        log.log_record.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME)
         == GenAIAttributes.GenAiSystemValues.ANTHROPIC.value
     )
 

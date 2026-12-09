@@ -1,3 +1,452 @@
+## v0.63.1 (2026-11-16)
+
+### Fix
+
+- **sdk**: replace deprecated cuid with cuid2 to resolve sonatype-2023-2645 (#4187)
+
+## v0.63.0 (2026-11-05)
+
+### Feat
+
+- **sdk**: add trace_content parameter to Traceloop.init() (#4565)
+
+### Fix
+
+- **mcp**: don't let a tracing failure in send_request return None (#4672)
+- **mcp**: nested async with Client leaks the session span context (#4622)
+- **mcp**: stop @dont_throw from swallowing wrapped-call exceptions (#4589)
+- **vertexai**: count thinking tokens in gen_ai.usage.output_tokens (#4613)
+- **google-generativeai**: count thinking tokens in gen_ai.usage.output_tokens (#4603)
+- **bedrock**: trace invoke_model* calls whose body is a file-like object (#4602)
+- **openai**: preserve non-ASCII characters in JSON span attributes (#4566)
+- **google-generativeai**: correct version to match released package version (#4573)
+- **crewai**: correct __version__ to match released package version (#4571)
+- **sdk**: declare requests and httpx as runtime dependencies (#4543)
+- **openai**: remove completed responses from the global responses dict (#4531)
+
+## v0.62.4 (2026-09-29)
+
+### Fix
+
+- **groq**: record token usage and duration metrics for streaming responses (#4439)
+- **mcp**: end the session span when Client.__aexit__ is cancelled (#4517)
+- **mcp**: honor TRACELOOP_TRACE_CONTENT on the client path (#4466)
+- **openai**: don't crash tracing responses.with_raw_response.create(stream=True) (#4477)
+- **mistralai**: record chunked assistant content instead of dropping it (#4478)
+- **langchain**: keep objects out of association properties (#4467)
+- **crewai**: stop the __dict__ walk leaking credentials onto spans (#4465)
+
+## v0.62.3 (2026-08-10)
+
+### Fix
+
+- **litellm**: register instrumentation in commitizen version files (#4408)
+
+## v0.62.2 (2026-08-09)
+
+### Fix
+
+- **sdk,openai-agents**: stop entity names leaking onto sibling and parent spans (#4405)
+
+## v0.62.1 (2026-06-28)
+
+### Fix
+
+- bump version problem (#4332)
+
+## v0.62.0 (2026-06-28)
+
+### Feat
+
+- **instrumentation**: Add litellm package instrumentation (#4322)
+
+### Fix
+
+- **sdk**: @agent decorator no longer overwrites enclosing @workflow name (#4288)
+- **langchain**: emit cache creation tokens (#4261)
+- **vertexai**: emit cache tokens (#4263)
+- **writer**: emit cache tokens (#4262)
+- **llamaindex**: emit cache tokens (#4260)
+- **bedrock**: emit cache tokens (#4241)
+- **mistralai**: emit input cache tokens (#4238)
+
+## v0.61.0 (2026-05-31)
+
+### Feat
+
+- **sdk**: expose use_legacy_attributes via Traceloop.init() (#4133)
+- **bedrock**: add async support for aioboto3 (#4135)
+- **openai-agents**: GenAI semconv compliance (#3837)
+
+### Fix
+
+- **openai**: instrument responses.parse() for structured-output tracing (#4198)
+- **langchain,anthropic,groq,mistralai,bedrock,ollama,sagemaker,together**: record exceptions and set ERROR status on failed spans (#4101)
+- **vector-db**: emit consistent embeddings_count, result_count, similarity attrs across Pinecone and Milvus (#1870) (#4156)
+- **sdk**: warn when both exporter and processor are passed to Traceloop.init() (#4137)
+- **openai-agents**: capture response.instructions as system prompt in generation spans (#4131)
+- **openai-agents**: emit cache_read.input_tokens and reasoning_tokens (#4130)
+- **chromadb**: emit one result event per document across all queries (#4105)
+- **mcp**: set error.type attribute on protocol-level tool errors (#4103)
+- **sdk**: replace deprecated Pydantic .json() and double-encoding .model_dump_json() in JSONEncoders (#4098)
+- **chromadb,lancedb,weaviate,pinecone**: record exceptions and set ERROR status on failed span (#4102)
+- **langchain**: remove orphaned context_api.attach() in on_chain_end (#4100)
+- **langchain**: use positional args for wrap_function_wrapper for wrapt v1/v2 compat, fix BaseChatOpenAI uninstrument (#4082)
+- **langchain**: handle ToolNode in create_react_agent tool iteration (#4081)
+- **openai**: remove redundant try/finally in ResponseStream close and aclose (#4080)
+- **anthropic**: prevent KeyError/IndexError in streaming tool use delta handler (#4079)
+- **openai**: guard against AsyncAPIResponse without .id in async responses wrapper (#4078)
+- **anthropic**: always set streaming token usage from API data (#3949) (#3976)
+- **instrumentation**: langchain association properties context cleanup (#4055)
+- **evaluator**: add reason to PII detector response (#4026)
+
+## v0.60.0 (2026-04-19)
+
+### Feat
+
+- **llamaindex**: Instrumentation adjustment for Otel GenAI semconv support  (#3979)
+
+### Fix
+
+- **groq**: align instrumentation with OTel GenAI semconv v1.40.0 (#4010)
+
+## v0.59.2 (2026-04-16)
+
+### Fix
+
+- **traceloop-sdk**: avoid calling async json methods in JSONEncoder (#3968)
+
+## v0.59.1 (2026-04-15)
+
+### Fix
+
+- **langchain**: detach existing SpanHolder token before overwrite in _create_llm_span (#3958)
+
+## v0.59.0 (2026-04-13)
+
+### Feat
+
+- **traceloop-sdk**: Add guardrails (#3649)
+
+## v0.58.1 (2026-04-12)
+
+### Fix
+
+- **evaluators**: update route api (#3977)
+
+## v0.58.0 (2026-04-09)
+
+### Feat
+
+- **gemini**: migrate google-generativeai to latest OTel GenAI semantic conventions (#3840)
+
+## v0.57.0 (2026-03-30)
+
+### Feat
+
+- **bedrock**: Instrumentation adjustment for Otel GenAI semconv support  (#3845)
+
+## v0.56.1 (2026-03-30)
+
+### Fix
+
+- **SDK + Agno**: set gen_ai.tool.name on @tool() decorator and Agno tool spans (#3904)
+
+## v0.56.0 (2026-03-30)
+
+### Feat
+
+- **crewai**: trigger version bump for GenAI semconv compliance (#3903)
+
+## v0.55.0 (2026-03-29)
+
+### Feat
+
+- **open-ai**: instrumentation to support OTel GenAI Semantic Conventions 0.5.0 (#3844)
+- **langchain**: new semnconv langchain (#3900)
+
+## v0.54.0 (2026-03-29)
+
+### Feat
+
+- **anthropic**: conform instrumentation to OTel GenAI semantic conventions (#3835)
+
+## v0.53.4 (2026-03-29)
+
+### Fix
+
+- **release**: google_generativeai path in .cz.toml & trigger version bump in all instrumentations (#3896)
+- **llamaindex**: handle None content in StructuredLLM responses (#3513) (#3665)
+- **semconv**: migrating span attributes to OTel gen_ai convention (#3809)
+
+## v0.53.3 (2026-03-19)
+
+### Fix
+
+- **langchain**: release and use semconv 0.4.16 version (#3829)
+
+## v0.53.2 (2026-03-18)
+
+### Fix
+
+- use GITHUB_TOKEN for release creation to resolve 403 error (#3821)
+
+## v0.53.1 (2026-03-17)
+
+### Fix
+
+- **traceloop-sdk**: Add dataset override functionality (#3813)
+
+## v0.53.0 (2026-03-04)
+
+### Feat
+
+- **langchain**: add OpenTelemetry GenAI semantic conventions (#3673)
+
+### Fix
+
+- **semconv**: revert deleted semconv attributes (#3750)
+- **pinecone**: instrument pinecone package instead of deprecated pinecone-client (#3733)
+- **langchain**: support non-ascii characters to support i18n (#3734)
+
+## v0.52.6 (2026-02-26)
+
+### Fix
+
+- **dataset**: Add versions to dataset metadata  (#3732)
+- **qdrant**: support all versions of qdrant package (#3500)
+
+## v0.52.5 (2026-02-23)
+
+### Fix
+
+- **traceloop-sdk**: Add evaluator config to the evaluator validator (#3706)
+- **anthropic**: restore accidentally lost cache tokens attributes (#3648)
+
+## v0.52.4 (2026-02-19)
+
+### Fix
+
+- **openai-agents**: fix realtime session event handling for prompts, completions, and usage (#3688)
+- preserve return values for RealtimeSession context manager methods (#3681)
+- **openai-agents**: add functools.wraps to dont_throw decorator (#3687)
+
+## v0.52.3 (2026-02-10)
+
+### Fix
+
+- **openai-agents**: add clear flag to support two instrumentation modes (#3489)
+
+## v0.52.2 (2026-02-08)
+
+### Fix
+
+- **traceloop-sdk**: Add conversation decorator (#3659)
+- **traceloop-sdk**: Add endpoint_is_traceloop attribute (#3650)
+
+## v0.52.1 (2026-02-02)
+
+### Fix
+
+- **voyageai**: add to commitizen to bump on release (#3660)
+
+## v0.52.0 (2026-02-02)
+
+### Feat
+
+- **voyage-ai**: add voyage-ai instrumentation (#3653)
+
+### Fix
+
+- **openai-agents**: apply content tracing flag to content (#3487)
+- **traceloop-sdk**: Align evals output schema (#3643)
+
+## v0.51.1 (2026-01-26)
+
+### Fix
+
+- **openai-agents**: add support for realtime (#3533)
+
+## v0.51.0 (2026-01-20)
+
+### Feat
+
+- **google-generativeai**: Add metrics support (#3506)
+
+### Fix
+
+- **traceloop-sdk**: Add csv and json support to experiment (#3537)
+- **evals**: evals API supports input + config, generate mbt functions (#3534)
+- **langchain**: correct unknown role in completion spans (#3532)
+- **evals**: auto generate evals (#3529)
+- **tracing**: Add association property (#3524)
+- **openai-agents**: optional import of optional deps (#3488)
+
+## v0.50.1 (2025-12-16)
+
+### Fix
+
+- **sample-app**: lint fix (#3522)
+
+## v0.50.0 (2025-12-15)
+
+### Feat
+
+- **guardrail**: Add guardrail decorator (#3521)
+
+## v0.49.8 (2025-12-11)
+
+### Fix
+
+- **openai**: add support for realtime api (websockets) (#3511)
+- **ollama**: support Older Version Ollama (#3501)
+
+## v0.49.7 (2025-12-08)
+
+### Fix
+
+- **exp**: Add a real agent example (#3507)
+- **evals**: Add agent evaluators to made by traceloop (#3505)
+- **exp**: Add made by traceloop evaluators (#3503)
+- **traceloop-sdk**: Fixes gRPC exporter initialisation with insecure OTLP (#3481)
+
+## v0.49.6 (2025-12-01)
+
+### Fix
+
+- **agno**: add streaming support for Agent.run() and Agent.arun() (#3483)
+
+## v0.49.5 (2025-11-27)
+
+### Fix
+
+- **openai**: responses instrumentation broken traces for async streaming (#3475)
+- **mcp**: remove faulty logic of trying to deduce HTTP errors (#3477)
+
+## v0.49.4 (2025-11-27)
+
+### Fix
+
+- **exp**: Add run in github experiment  (#3459)
+
+## v0.49.3 (2025-11-26)
+
+### Fix
+
+- **openai**: recognize NOT_GIVEN and Omit (#3473)
+- **dataset**: add support for file cells in datasets with upload and external URL linking capabilities (#3462)
+- **openai**: report request attributes in responses API instrumentation (#3471)
+- **sdk**: crewai tracing provider conflict (#3470)
+- **sdk**: watsonx warning on initialization (#3469)
+- **traceloop-sdk**: add type-checking support with mypy (#3463)
+
+## v0.49.2 (2025-11-25)
+
+### Fix
+
+- **sdk**: remove posthog (#3466)
+
+## v0.49.1 (2025-11-24)
+
+### Fix
+
+- **langchain**: allow configuration of metadata key prefix (#3367)
+- **openai**: record service_tier attribute (#3458)
+
+## v0.49.0 (2025-11-23)
+
+### Feat
+
+- **agno**: add instrumentation for agno framework (#3452)
+
+## v0.48.2 (2025-11-23)
+
+### Fix
+
+- add structured outputs schema logging for Anthropic and Gemini (#3454)
+- **openai**: use SpanAttributes instead of GenAIAttributes for cache token attributes (#3442)
+- migrate from events api to log records for otel 1.37.0+ compatibility (#3453)
+
+## v0.48.1 (2025-11-17)
+
+### Fix
+
+- **openai**: safe handle None tools value in responses api (#3447)
+- **mcp**: move exporter dependency to dev and test environment (#3445)
+
+## v0.48.0 (2025-11-11)
+
+### Feat
+
+- **instrumentation**: updated GenAI attributes to use OTel's (#3138)
+
+### Fix
+
+- **openai**: add streaming support for responses.create() api (#3437)
+- **bedrock**: handle non-text contentBlockDelta events in converse_stream (#3404)
+- **openai-agents**: span attribute handling for tool calls and results (#3422)
+- **watson**: collect prompt content and set as span attribute (#3417)
+
+## v0.47.5 (2025-10-24)
+
+### Fix
+
+- **google-genai**: make streaming responses work (again) (#3421)
+- **langchain**: changed dictionary access from spans[run_id] to spans.get(run_id) (#3403)
+
+## v0.47.4 (2025-10-22)
+
+### Fix
+
+- **fastmcp**: Remote MCP instrumentation (#3419)
+
+## v0.47.3 (2025-09-21)
+
+### Fix
+
+- **openai-agents**: propagate gen_ai.agent.name through an agent flow + set workflow name to fast mcp (#3388)
+
+## v0.47.2 (2025-09-17)
+
+### Fix
+
+- **mcp**: add mcp.server parent span wrapper for FastMCP tool calls (#3382)
+
+## v0.47.1 (2025-09-14)
+
+### Fix
+
+- **mcp**: better instrumentation for FastMCP (#3372)
+- **anthropic**: preserve streaming helper methods in instrumentation (#3377)
+- **cohere**: add v2 api instrumentation (#3378)
+- **mistralai**: instrumentation for version 1.9+ compatibility (#3376)
+- **sdk**: dual bearer send via httpx (#3373)
+
+## v0.47.0 (2025-09-10)
+
+### Feat
+
+- **writer**: initial implementation (#3209)
+
+### Fix
+
+- **crewai**: Update CrewAI instrumentation name (#3363)
+- **sample-app**: Update google genai package (#3358)
+- **traceloop-sdk**: include telemetry SDK attributes in tracing (#3359)
+- **sdk**: get default span processor don't work without a base URL (#3360)
+
+## v0.46.2 (2025-08-29)
+
+### Fix
+
+- **vertexai**: add missing role attributes when handling images (#3347)
+- **sdk**: manual logging example + fix span ended error (#3352)
+- **sdk**: support disabling all instrumentations (#3353)
+- **openai-agents**: support json inputs (#3354)
+- **openai**: reasoning jsons weren't stored
+- **crewai**: fix unpack error when metrics are disabled (#3345)
+- **milvus**: Set default values when metrics are disabled (#3344)
+
 ## v0.46.1 (2025-08-24)
 
 ### Fix

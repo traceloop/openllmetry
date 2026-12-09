@@ -2,6 +2,7 @@
 
 import logging
 import time
+import importlib.util
 import pinecone
 from typing import Collection
 from wrapt import wrap_function_wrapper
@@ -10,6 +11,7 @@ from opentelemetry import context as context_api
 from opentelemetry.metrics import get_meter
 from opentelemetry.trace import get_tracer, SpanKind
 from opentelemetry.trace.status import Status, StatusCode
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import (
@@ -32,8 +34,7 @@ from opentelemetry.semconv_ai import Meters, SpanAttributes as AISpanAttributes
 
 logger = logging.getLogger(__name__)
 
-_instruments = ("pinecone-client >= 2.2.2, <6",)
-
+_instruments = ("pinecone >= 5.1.0, <9",)
 
 WRAPPED_METHODS = [
     {
@@ -143,6 +144,8 @@ def _wrap(
         attributes={
             AISpanAttributes.VECTOR_DB_VENDOR: "Pinecone",
         },
+        record_exception=False,
+        set_status_on_exception=False,
     ) as span:
         if span.is_recording():
             _set_input_attributes(span, instance, kwargs)
@@ -154,7 +157,13 @@ def _wrap(
             shared_attributes["server.address"] = instance._config.host
 
         start_time = time.time()
-        response = wrapped(*args, **kwargs)
+        try:
+            response = wrapped(*args, **kwargs)
+        except Exception as e:
+            span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+            span.record_exception(e)
+            span.set_status(Status(StatusCode.ERROR, str(e)))
+            raise
         end_time = time.time()
 
         duration = end_time - start_time
@@ -220,21 +229,102 @@ class PineconeInstrumentor(BaseInstrumentor):
         for wrapped_method in WRAPPED_METHODS:
             wrap_object = wrapped_method.get("object")
             wrap_method = wrapped_method.get("method")
-            if getattr(pinecone, wrap_object, None):
-                wrap_function_wrapper(
-                    "pinecone",
-                    f"{wrap_object}.{wrap_method}",
-                    _wrap(
-                        tracer,
-                        query_duration_metric,
-                        read_units_metric,
-                        write_units_metric,
-                        scores_metric,
-                        wrapped_method,
-                    ),
-                )
+
+            if wrap_object == "Index":
+                try:
+                    if importlib.util.find_spec("pinecone.db_data.index") is not None:
+                        try:
+                            wrap_function_wrapper(
+                                "pinecone.db_data.index",
+                                f"{wrap_object}.{wrap_method}",
+                                _wrap(
+                                    tracer,
+                                    query_duration_metric,
+                                    read_units_metric,
+                                    write_units_metric,
+                                    scores_metric,
+                                    wrapped_method,
+                                ),
+                            )
+                            continue
+                        except (ImportError, AttributeError):
+                            pass
+                except (ModuleNotFoundError, ImportError):
+                    pass
+
+                if getattr(pinecone, wrap_object, None):
+                    wrap_function_wrapper(
+                        "pinecone",
+                        f"{wrap_object}.{wrap_method}",
+                        _wrap(
+                            tracer,
+                            query_duration_metric,
+                            read_units_metric,
+                            write_units_metric,
+                            scores_metric,
+                            wrapped_method,
+                        ),
+                    )
+            elif wrap_object == "GRPCIndex":
+                try:
+                    if importlib.util.find_spec("pinecone.db_data.index") is not None:
+                        try:
+                            wrap_function_wrapper(
+                                "pinecone.db_data.index",
+                                f"{wrap_object}.{wrap_method}",
+                                _wrap(
+                                    tracer,
+                                    query_duration_metric,
+                                    read_units_metric,
+                                    write_units_metric,
+                                    scores_metric,
+                                    wrapped_method,
+                                ),
+                            )
+                            continue
+                        except (ImportError, AttributeError):
+                            pass
+                except (ModuleNotFoundError, ImportError):
+                    pass
+
+                if getattr(pinecone, wrap_object, None):
+                    wrap_function_wrapper(
+                        "pinecone",
+                        f"{wrap_object}.{wrap_method}",
+                        _wrap(
+                            tracer,
+                            query_duration_metric,
+                            read_units_metric,
+                            write_units_metric,
+                            scores_metric,
+                            wrapped_method,
+                        ),
+                    )
 
     def _uninstrument(self, **kwargs):
         for wrapped_method in WRAPPED_METHODS:
             wrap_object = wrapped_method.get("object")
-            unwrap(f"pinecone.{wrap_object}", wrapped_method.get("method"))
+            wrap_method_name = wrapped_method.get("method")
+
+            if wrap_object == "Index":
+                try:
+                    unwrap("pinecone.db_data.index.Index", wrap_method_name)
+                except Exception as e:
+                    logger.debug(
+                        f"Failed to unwrap pinecone.db_data.index.Index.{wrap_method_name}: {e}"
+                    )
+
+            if wrap_object == "GRPCIndex":
+                try:
+                    unwrap("pinecone.db_data.index.GRPCIndex", wrap_method_name)
+                except Exception as e:
+                    logger.debug(
+                        f"Failed to unwrap pinecone.db_data.index.GRPCIndex.{wrap_method_name}: {e}"
+                    )
+
+            try:
+                unwrap(f"pinecone.{wrap_object}", wrap_method_name)
+            except Exception as e:
+                logger.debug(
+                    f"Failed to unwrap pinecone.{wrap_object}.{wrap_method_name}: {e}"
+                )

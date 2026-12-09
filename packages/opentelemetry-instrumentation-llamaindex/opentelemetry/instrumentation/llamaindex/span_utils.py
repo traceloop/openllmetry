@@ -1,12 +1,31 @@
-from llama_index.core.base.llms.types import MessageRole
+import json
+
+from opentelemetry.instrumentation.llamaindex._message_utils import (
+    build_completion_output_message,
+    build_input_messages,
+    build_output_message,
+)
+from opentelemetry.instrumentation.llamaindex._response_utils import (
+    detect_provider_name,
+    extract_finish_reasons,
+    extract_model_from_raw,
+    extract_response_id,
+    extract_token_usage,
+)
 from opentelemetry.instrumentation.llamaindex.utils import (
     dont_throw,
     should_send_prompts,
 )
-from opentelemetry.semconv_ai import (
-    LLMRequestTypeValues,
-    SpanAttributes,
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv_ai import SpanAttributes
+
+
+def _set_span_attribute(span, name, value):
+    if value is not None:
+        if value != "":
+            span.set_attribute(name, value)
 
 
 @dont_throw
@@ -15,13 +34,8 @@ def set_llm_chat_request(event, span) -> None:
         return
 
     if should_send_prompts():
-        for idx, message in enumerate(event.messages):
-            span.set_attribute(
-                f"{SpanAttributes.LLM_PROMPTS}.{idx}.role", message.role.value
-            )
-            span.set_attribute(
-                f"{SpanAttributes.LLM_PROMPTS}.{idx}.content", message.content
-            )
+        msgs = build_input_messages(event.messages)
+        span.set_attribute(GenAIAttributes.GEN_AI_INPUT_MESSAGES, json.dumps(msgs))
 
 
 @dont_throw
@@ -30,15 +44,20 @@ def set_llm_chat_request_model_attributes(event, span):
         return
 
     model_dict = event.model_dict
-    span.set_attribute(SpanAttributes.LLM_REQUEST_TYPE, LLMRequestTypeValues.CHAT.value)
+    span.set_attribute(GenAIAttributes.GEN_AI_OPERATION_NAME, "chat")
+
+    class_name = model_dict.get("class_name")
+    provider = detect_provider_name(class_name)
+    if provider:
+        span.set_attribute(GenAIAttributes.GEN_AI_PROVIDER_NAME, provider)
 
     # For StructuredLLM, the model and temperature are nested under model_dict.llm
     if "llm" in model_dict:
         model_dict = model_dict.get("llm", {})
 
-    span.set_attribute(SpanAttributes.LLM_REQUEST_MODEL, model_dict.get("model"))
+    span.set_attribute(GenAIAttributes.GEN_AI_REQUEST_MODEL, model_dict.get("model"))
     span.set_attribute(
-        SpanAttributes.LLM_REQUEST_TEMPERATURE, model_dict.get("temperature")
+        GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE, model_dict.get("temperature")
     )
 
 
@@ -48,22 +67,16 @@ def set_llm_chat_response(event, span) -> None:
         return
 
     response = event.response
+    finish_reasons = extract_finish_reasons(response.raw) if response.raw else []
+
+    # finish_reasons is NOT gated by should_send_prompts() — it's metadata, not content
+    if finish_reasons:
+        span.set_attribute(GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons)
+
     if should_send_prompts():
-        for idx, message in enumerate(event.messages):
-            span.set_attribute(
-                f"{SpanAttributes.LLM_PROMPTS}.{idx}.role", message.role.value
-            )
-            span.set_attribute(
-                f"{SpanAttributes.LLM_PROMPTS}.{idx}.content", message.content
-            )
-        span.set_attribute(
-            f"{SpanAttributes.LLM_COMPLETIONS}.0.role",
-            response.message.role.value,
-        )
-        span.set_attribute(
-            f"{SpanAttributes.LLM_COMPLETIONS}.0.content",
-            response.message.content,
-        )
+        fr = finish_reasons[0] if finish_reasons else None
+        output_msg = build_output_message(response.message, finish_reason=fr)
+        span.set_attribute(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json.dumps([output_msg]))
 
 
 @dont_throw
@@ -76,44 +89,49 @@ def set_llm_chat_response_model_attributes(event, span):
     if not (raw := response.raw):
         return
 
-    span.set_attribute(
-        SpanAttributes.LLM_RESPONSE_MODEL,
-        (
-            raw.get("model") if "model" in raw else raw.model
-        ),  # raw can be Any, not just ChatCompletion
-    )
-    if usage := raw.get("usage") if "usage" in raw else raw.usage:
+    model = extract_model_from_raw(raw)
+    if model:
+        span.set_attribute(GenAIAttributes.GEN_AI_RESPONSE_MODEL, model)
+
+    response_id = extract_response_id(raw)
+    if response_id:
+        span.set_attribute(GenAIAttributes.GEN_AI_RESPONSE_ID, response_id)
+
+    usage = extract_token_usage(raw)
+    if usage.output_tokens is not None:
+        span.set_attribute(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, int(usage.output_tokens))
+    if usage.input_tokens is not None:
+        span.set_attribute(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, int(usage.input_tokens))
+    if usage.total_tokens is not None:
+        span.set_attribute(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, int(usage.total_tokens))
+    if usage.cache_read_tokens is not None:
         span.set_attribute(
-            SpanAttributes.LLM_USAGE_COMPLETION_TOKENS, usage.completion_tokens
+            GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, int(usage.cache_read_tokens)
         )
-        span.set_attribute(SpanAttributes.LLM_USAGE_PROMPT_TOKENS, usage.prompt_tokens)
-        span.set_attribute(SpanAttributes.LLM_USAGE_TOTAL_TOKENS, usage.total_tokens)
-    if choices := raw.choices:
+    if usage.cache_creation_tokens is not None:
         span.set_attribute(
-            SpanAttributes.LLM_RESPONSE_FINISH_REASON, choices[0].finish_reason
+            GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+            int(usage.cache_creation_tokens),
         )
+
+    # CRITICAL: finish_reasons is NOT gated by should_send_prompts()
+    finish_reasons = extract_finish_reasons(raw)
+    if finish_reasons:
+        span.set_attribute(GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons)
 
 
 @dont_throw
 def set_llm_predict_response(event, span) -> None:
     if should_send_prompts():
-        span.set_attribute(
-            f"{SpanAttributes.LLM_COMPLETIONS}.role",
-            MessageRole.ASSISTANT.value,
-        )
-        span.set_attribute(
-            f"{SpanAttributes.LLM_COMPLETIONS}.content",
-            event.output,
-        )
+        output_msg = build_completion_output_message(event.output or "")
+        span.set_attribute(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json.dumps([output_msg]))
 
 
 @dont_throw
 def set_embedding(event, span) -> None:
     model_dict = event.model_dict
-    span.set_attribute(
-        f"{LLMRequestTypeValues.EMBEDDING.value}.model_name",
-        model_dict.get("model_name"),
-    )
+    span.set_attribute(GenAIAttributes.GEN_AI_OPERATION_NAME, "embeddings")
+    span.set_attribute(GenAIAttributes.GEN_AI_REQUEST_MODEL, model_dict.get("model_name"))
 
 
 @dont_throw
@@ -121,24 +139,17 @@ def set_rerank(event, span) -> None:
     if not span.is_recording():
         return
     if should_send_prompts():
-        span.set_attribute(
-            f"{LLMRequestTypeValues.RERANK.value}.query",
-            event.query.query_str,
-        )
+        msg = [{"role": "user", "parts": [{"type": "text", "content": event.query.query_str}]}]
+        span.set_attribute(GenAIAttributes.GEN_AI_INPUT_MESSAGES, json.dumps(msg))
 
 
 @dont_throw
 def set_rerank_model_attributes(event, span):
     if not span.is_recording():
         return
-    span.set_attribute(
-        f"{LLMRequestTypeValues.RERANK.value}.model_name",
-        event.model_name,
-    )
-    span.set_attribute(
-        f"{LLMRequestTypeValues.RERANK.value}.top_n",
-        event.top_n,
-    )
+    span.set_attribute(GenAIAttributes.GEN_AI_OPERATION_NAME, "rerank")
+    span.set_attribute(GenAIAttributes.GEN_AI_REQUEST_MODEL, event.model_name)
+    span.set_attribute("rerank.top_n", event.top_n)
 
 
 @dont_throw

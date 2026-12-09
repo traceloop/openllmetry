@@ -7,7 +7,7 @@ import time
 from typing import Collection
 
 from opentelemetry import context as context_api
-from opentelemetry._events import get_event_logger
+from opentelemetry._logs import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.ollama.config import Config
 from opentelemetry.instrumentation.ollama.event_emitter import (
@@ -27,7 +27,13 @@ from opentelemetry.instrumentation.utils import (
     unwrap,
 )
 from opentelemetry.metrics import Histogram, Meter, get_meter
-from opentelemetry.semconv._incubating.metrics import gen_ai_metrics as GenAIMetrics
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
+from opentelemetry.semconv._incubating.metrics import (
+    gen_ai_metrics as GenAIMetrics,
+)
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     LLMRequestTypeValues,
@@ -40,7 +46,7 @@ from wrapt import wrap_function_wrapper
 
 logger = logging.getLogger(__name__)
 
-_instruments = ("ollama >= 0.4.0, < 1",)
+_instruments = ("ollama >= 0.1.0, < 1",)
 
 WRAPPED_METHODS = [
     {
@@ -100,49 +106,56 @@ def _accumulate_streaming_response(
     first_token_time = None
     last_response = None
 
-    for res in response:
-        last_response = res  # Track the last response explicitly
+    try:
+        for res in response:
+            last_response = res  # Track the last response explicitly
 
-        if first_token and streaming_time_to_first_token and start_time is not None:
-            first_token_time = time.perf_counter()
-            streaming_time_to_first_token.record(
-                first_token_time - start_time,
-                attributes={SpanAttributes.LLM_SYSTEM: "Ollama"},
+            if first_token and streaming_time_to_first_token and start_time is not None:
+                first_token_time = time.perf_counter()
+                streaming_time_to_first_token.record(
+                    first_token_time - start_time,
+                    attributes={GenAIAttributes.GEN_AI_SYSTEM: "Ollama"},
+                )
+                first_token = False
+            yield res
+
+            if llm_request_type == LLMRequestTypeValues.CHAT:
+                accumulated_response["message"]["content"] += res["message"]["content"]
+                accumulated_response["message"]["role"] = res["message"]["role"]
+            elif llm_request_type == LLMRequestTypeValues.COMPLETION:
+                text = res.get("response", "")
+                accumulated_response["response"] += text
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
+    else:
+        # Record streaming time to generate after the response is complete
+        if streaming_time_to_generate and first_token_time is not None:
+            model_name = last_response.get("model") if last_response else None
+            streaming_time_to_generate.record(
+                time.perf_counter() - first_token_time,
+                attributes={
+                    GenAIAttributes.GEN_AI_SYSTEM: "Ollama",
+                    GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name,
+                },
             )
-            first_token = False
-        yield res
 
-        if llm_request_type == LLMRequestTypeValues.CHAT:
-            accumulated_response["message"]["content"] += res["message"]["content"]
-            accumulated_response["message"]["role"] = res["message"]["role"]
-        elif llm_request_type == LLMRequestTypeValues.COMPLETION:
-            text = res.get("response", "")
-            accumulated_response["response"] += text
-
-    # Record streaming time to generate after the response is complete
-    if streaming_time_to_generate and first_token_time is not None:
-        model_name = last_response.get("model") if last_response else None
-        streaming_time_to_generate.record(
-            time.perf_counter() - first_token_time,
-            attributes={
-                SpanAttributes.LLM_SYSTEM: "Ollama",
-                SpanAttributes.LLM_RESPONSE_MODEL: model_name,
-            },
+        response_data = (
+            last_response.model_dump()
+            if last_response and hasattr(last_response, 'model_dump')
+            else last_response
+        ) or {}
+        _handle_response(
+            span=span,
+            event_logger=event_logger,
+            llm_request_type=llm_request_type,
+            token_histogram=token_histogram,
+            response=response_data | accumulated_response,
         )
-
-    response_data = (
-        last_response.model_dump()
-        if last_response and hasattr(last_response, 'model_dump')
-        else last_response
-    )
-    _handle_response(
-        span=span,
-        event_logger=event_logger,
-        llm_request_type=llm_request_type,
-        token_histogram=token_histogram,
-        response=response_data | accumulated_response,
-    )
-    span.end()
+    finally:
+        span.end()
 
 
 async def _aaccumulate_streaming_response(
@@ -164,49 +177,56 @@ async def _aaccumulate_streaming_response(
     first_token_time = None
     last_response = None
 
-    async for res in response:
-        last_response = res
+    try:
+        async for res in response:
+            last_response = res
 
-        if first_token and streaming_time_to_first_token and start_time is not None:
-            first_token_time = time.perf_counter()
-            streaming_time_to_first_token.record(
-                first_token_time - start_time,
-                attributes={SpanAttributes.LLM_SYSTEM: "Ollama"},
+            if first_token and streaming_time_to_first_token and start_time is not None:
+                first_token_time = time.perf_counter()
+                streaming_time_to_first_token.record(
+                    first_token_time - start_time,
+                    attributes={GenAIAttributes.GEN_AI_SYSTEM: "Ollama"},
+                )
+                first_token = False
+            yield res
+
+            if llm_request_type == LLMRequestTypeValues.CHAT:
+                accumulated_response["message"]["content"] += res["message"]["content"]
+                accumulated_response["message"]["role"] = res["message"]["role"]
+            elif llm_request_type == LLMRequestTypeValues.COMPLETION:
+                text = res.get("response", "")
+                accumulated_response["response"] += text
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
+    else:
+        # Record streaming time to generate after the response is complete
+        if streaming_time_to_generate and first_token_time is not None:
+            model_name = last_response.get("model") if last_response else None
+            streaming_time_to_generate.record(
+                time.perf_counter() - first_token_time,
+                attributes={
+                    GenAIAttributes.GEN_AI_SYSTEM: "Ollama",
+                    GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name,
+                },
             )
-            first_token = False
-        yield res
 
-        if llm_request_type == LLMRequestTypeValues.CHAT:
-            accumulated_response["message"]["content"] += res["message"]["content"]
-            accumulated_response["message"]["role"] = res["message"]["role"]
-        elif llm_request_type == LLMRequestTypeValues.COMPLETION:
-            text = res.get("response", "")
-            accumulated_response["response"] += text
-
-    # Record streaming time to generate after the response is complete
-    if streaming_time_to_generate and first_token_time is not None:
-        model_name = last_response.get("model") if last_response else None
-        streaming_time_to_generate.record(
-            time.perf_counter() - first_token_time,
-            attributes={
-                SpanAttributes.LLM_SYSTEM: "Ollama",
-                SpanAttributes.LLM_RESPONSE_MODEL: model_name,
-            },
+        response_data = (
+            last_response.model_dump()
+            if last_response and hasattr(last_response, 'model_dump')
+            else last_response
+        ) or {}
+        _handle_response(
+            span,
+            event_logger,
+            llm_request_type,
+            token_histogram,
+            response_data | accumulated_response,
         )
-
-    response_data = (
-        last_response.model_dump()
-        if last_response and hasattr(last_response, 'model_dump')
-        else last_response
-    )
-    _handle_response(
-        span,
-        event_logger,
-        llm_request_type,
-        token_histogram,
-        response_data | accumulated_response,
-    )
-    span.end()
+    finally:
+        span.end()
 
 
 def _with_tracer_wrapper(func):
@@ -297,20 +317,27 @@ def _wrap(
         name,
         kind=SpanKind.CLIENT,
         attributes={
-            SpanAttributes.LLM_SYSTEM: "Ollama",
+            GenAIAttributes.GEN_AI_SYSTEM: "Ollama",
             SpanAttributes.LLM_REQUEST_TYPE: llm_request_type.value,
         },
     )
     _handle_input(span, event_logger, llm_request_type, args, kwargs)
 
     start_time = time.perf_counter()
-    response = wrapped(*args, **kwargs)
+    try:
+        response = wrapped(*args, **kwargs)
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.end()
+        raise
     end_time = time.perf_counter()
 
     if response:
         if duration_histogram:
             duration = end_time - start_time
-            attrs = {SpanAttributes.LLM_SYSTEM: "Ollama"}
+            attrs = {GenAIAttributes.GEN_AI_SYSTEM: "Ollama"}
             # Try to get model from response, then fallback to request
             model = None
             if isinstance(response, dict):
@@ -320,7 +347,7 @@ def _wrap(
                 if json_data:
                     model = json_data.get("model")
             if model is not None:
-                attrs[SpanAttributes.LLM_RESPONSE_MODEL] = model
+                attrs[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = model
             duration_histogram.record(duration, attributes=attrs)
 
         if kwargs.get("stream"):
@@ -371,7 +398,7 @@ async def _awrap(
         name,
         kind=SpanKind.CLIENT,
         attributes={
-            SpanAttributes.LLM_SYSTEM: "Ollama",
+            GenAIAttributes.GEN_AI_SYSTEM: "Ollama",
             SpanAttributes.LLM_REQUEST_TYPE: llm_request_type.value,
         },
     )
@@ -379,12 +406,19 @@ async def _awrap(
     _handle_input(span, event_logger, llm_request_type, args, kwargs)
 
     start_time = time.perf_counter()
-    response = await wrapped(*args, **kwargs)
+    try:
+        response = await wrapped(*args, **kwargs)
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.end()
+        raise
     end_time = time.perf_counter()
     if response:
         if duration_histogram:
             duration = end_time - start_time
-            attrs = {SpanAttributes.LLM_SYSTEM: "Ollama"}
+            attrs = {GenAIAttributes.GEN_AI_SYSTEM: "Ollama"}
             # Try to get model from response, then fallback to request
             model = None
             if isinstance(response, dict):
@@ -394,7 +428,7 @@ async def _awrap(
                 if json_data:
                     model = json_data.get("model")
             if model is not None:
-                attrs[SpanAttributes.LLM_RESPONSE_MODEL] = model
+                attrs[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = model
             duration_histogram.record(duration, attributes=attrs)
 
         if kwargs.get("stream"):
@@ -486,17 +520,27 @@ class OllamaInstrumentor(BaseInstrumentor):
 
         event_logger = None
         if not Config.use_legacy_attributes:
-            event_logger_provider = kwargs.get("event_logger_provider")
-            event_logger = get_event_logger(
-                __name__, __version__, event_logger_provider=event_logger_provider
+            logger_provider = kwargs.get("logger_provider")
+            event_logger = get_logger(
+                __name__, __version__, logger_provider=logger_provider
             )
 
         # Patch _copy_messages to sanitize tool_calls arguments before Pydantic validation
-        wrap_function_wrapper(
-            "ollama._client",
-            "_copy_messages",
-            _sanitize_copy_messages,
-        )
+        # Only wrap if it exists (not available in older versions of ollama)
+        try:
+            import ollama._client as ollama_client
+            if hasattr(ollama_client, "_copy_messages"):
+                try:
+                    wrap_function_wrapper(
+                        "ollama._client",
+                        "_copy_messages",
+                        _sanitize_copy_messages,
+                    )
+                except (AttributeError, ImportError):
+                    pass
+        except (ImportError, AttributeError):
+            # _copy_messages not available in older versions, skip it
+            pass
         # instrument all llm methods (generate/chat/embeddings) via _request dispatch wrapper
         wrap_function_wrapper(
             "ollama._client",

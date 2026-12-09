@@ -1,6 +1,7 @@
 import atexit
 import logging
 import os
+from urllib.parse import urlparse
 
 
 from colorama import Fore
@@ -28,13 +29,17 @@ from opentelemetry.context import get_value, attach, set_value
 from opentelemetry.instrumentation.threading import ThreadingInstrumentor
 
 from opentelemetry.semconv_ai import SpanAttributes
-from traceloop.sdk import Telemetry
 from traceloop.sdk.images.image_uploader import ImageUploader
 from traceloop.sdk.instruments import Instruments
 from traceloop.sdk.tracing.content_allow_list import ContentAllowList
 from traceloop.sdk.utils import is_notebook
 from traceloop.sdk.utils.package_check import is_package_installed
 from typing import Callable, Dict, List, Optional, Set, Union
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
+    GEN_AI_AGENT_NAME,
+    GEN_AI_CONVERSATION_ID,
+    GEN_AI_OPERATION_NAME,
+)
 
 
 TRACER_NAME = "traceloop.tracer"
@@ -46,6 +51,7 @@ EXCLUDED_URLS = """
     openai.azure.com,
     api.anthropic.com,
     api.cohere.ai,
+    api.voyageai.com,
     pinecone.io,
     traceloop.com,
     posthog.com,
@@ -78,6 +84,7 @@ class TracerWrapper(object):
         block_instruments: Optional[Set[Instruments]] = None,
         image_uploader: ImageUploader = None,
         span_postprocess_callback: Optional[Callable[[ReadableSpan], None]] = None,
+        use_attributes: bool = True,
     ) -> "TracerWrapper":
         if not hasattr(cls, "instance"):
             obj = cls.instance = super(TracerWrapper, cls).__new__(cls)
@@ -85,8 +92,10 @@ class TracerWrapper(object):
                 return obj
 
             obj.__image_uploader = image_uploader
-            obj.__resource = Resource(attributes=TracerWrapper.resource_attributes)
-            obj.__tracer_provider = init_tracer_provider(resource=obj.__resource, sampler=sampler)
+            obj.__resource = Resource.create(TracerWrapper.resource_attributes)
+            obj.__tracer_provider = init_tracer_provider(
+                resource=obj.__resource, sampler=sampler
+            )
 
             # Handle multiple processors case
             if processor is not None and isinstance(processor, list):
@@ -94,7 +103,9 @@ class TracerWrapper(object):
                 for proc in processor:
                     original_on_start = proc.on_start
 
-                    def chained_on_start(span, parent_context=None, orig=original_on_start):
+                    def chained_on_start(
+                        span, parent_context=None, orig=original_on_start
+                    ):
                         if orig:
                             orig(span, parent_context)
                         obj._span_processor_on_start(span, parent_context)
@@ -104,11 +115,8 @@ class TracerWrapper(object):
 
                     obj.__tracer_provider.add_span_processor(proc)
 
-                Telemetry().capture("tracer:init", {"processor": "multiple", "count": len(processor)})
-
             # Handle single processor case (backward compatibility)
             elif processor is not None:
-                Telemetry().capture("tracer:init", {"processor": "custom"})
                 obj.__spans_processor: SpanProcessor = processor
                 original_on_start = obj.__spans_processor.on_start
 
@@ -123,26 +131,8 @@ class TracerWrapper(object):
 
             # Handle default processor case
             else:
-                if exporter:
-                    Telemetry().capture(
-                        "tracer:init",
-                        {
-                            "exporter": "custom",
-                            "processor": "simple" if disable_batch else "batch",
-                        },
-                    )
-                else:
-                    Telemetry().capture(
-                        "tracer:init",
-                        {
-                            "exporter": TracerWrapper.endpoint,
-                            "processor": "simple" if disable_batch else "batch",
-                        },
-                    )
-
                 obj.__spans_processor = get_default_span_processor(
-                    disable_batch=disable_batch,
-                    exporter=exporter
+                    disable_batch=disable_batch, exporter=exporter
                 )
 
                 if span_postprocess_callback:
@@ -150,10 +140,23 @@ class TracerWrapper(object):
                     original_on_end = obj.__spans_processor.on_end
 
                     def wrapped_on_end(span):
-                        # Call the custom on_end first
-                        span_postprocess_callback(span)
+                        # OTel freezes a span's attributes (sets `_immutable`) in
+                        # Span.end() before on_end runs, so the postprocess callback
+                        # can't modify them. Temporarily unfreeze around the callback
+                        # so it can redact/mutate attributes, then restore the flag.
+                        attributes = getattr(span, "_attributes", None)
+                        was_immutable = getattr(attributes, "_immutable", False)
+                        if was_immutable:
+                            attributes._immutable = False
+                        try:
+                            # Call the custom on_end first
+                            span_postprocess_callback(span)
+                        finally:
+                            if was_immutable:
+                                attributes._immutable = True
                         # Then call the original to ensure normal processing
                         original_on_end(span)
+
                     obj.__spans_processor.on_end = wrapped_on_end
 
                 obj.__spans_processor.on_start = obj._span_processor_on_start
@@ -170,6 +173,7 @@ class TracerWrapper(object):
                 image_uploader.aupload_base64_image,
                 instruments,
                 block_instruments,
+                use_attributes,
             )
 
             obj.__content_allow_list = ContentAllowList()
@@ -230,9 +234,9 @@ class TracerWrapper(object):
         cls.__disabled = disabled
 
     def flush(self):
-        if hasattr(self, '_TracerWrapper__spans_processor'):
+        if hasattr(self, "_TracerWrapper__spans_processor"):
             self.__spans_processor.force_flush()
-        elif hasattr(self, '_TracerWrapper__spans_processors'):
+        elif hasattr(self, "_TracerWrapper__spans_processors"):
             for processor in self.__spans_processors:
                 processor.force_flush()
 
@@ -256,12 +260,47 @@ def _set_association_properties_attributes(span, properties: dict) -> None:
         )
 
 
-def set_workflow_name(workflow_name: str) -> None:
-    attach(set_value("workflow_name", workflow_name))
+def set_workflow_name(workflow_name: str) -> object:
+    """Attach the workflow name to the context and return the detach token.
+
+    The token must be passed to ``context_api.detach`` when the decorated entity
+    finishes (see ``_cleanup_span`` in decorators/base.py), otherwise the value
+    leaks onto every span that starts later in the same trace. Callers that
+    ignore the return value still work, but their value will leak.
+    """
+    return attach(set_value("workflow_name", workflow_name))
 
 
-def set_entity_path(entity_path: str) -> None:
-    attach(set_value("entity_path", entity_path))
+def set_agent_name(agent_name: str) -> object:
+    """Attach the agent name to the context and return the detach token.
+
+    See :func:`set_workflow_name` for why the token must be detached.
+    """
+    return attach(set_value("agent_name", agent_name))
+
+
+def set_conversation_id(conversation_id: str) -> object:
+    """
+    Set the conversation ID for the current context.
+
+    This ID will be applied to all spans within the conversation context,
+    following the OpenTelemetry GenAI semantic convention for gen_ai.conversation.id.
+
+    Args:
+        conversation_id: Unique identifier for the conversation/session
+
+    Returns:
+        The detach token for the attached context.
+    """
+    return attach(set_value("conversation_id", conversation_id))
+
+
+def set_entity_path(entity_path: str) -> object:
+    """Attach the entity path to the context and return the detach token.
+
+    See :func:`set_workflow_name` for why the token must be detached.
+    """
+    return attach(set_value("entity_path", entity_path))
 
 
 def get_chained_entity_path(entity_name: str) -> str:
@@ -297,14 +336,52 @@ def set_external_prompt_tracing_context(
 
 
 def is_llm_span(span) -> bool:
-    return span.attributes.get(SpanAttributes.LLM_REQUEST_TYPE) is not None
+    return (
+        span.attributes.get(SpanAttributes.LLM_REQUEST_TYPE) is not None
+        or span.attributes.get(GEN_AI_OPERATION_NAME) is not None
+    )
 
 
 def init_spans_exporter(api_endpoint: str, headers: Dict[str, str]) -> SpanExporter:
-    if "http" in api_endpoint.lower() or "https" in api_endpoint.lower():
-        return HTTPExporter(endpoint=f"{api_endpoint}/v1/traces", headers=headers)
-    else:
-        return GRPCExporter(endpoint=f"{api_endpoint}", headers=headers)
+    """
+    Initialize a span exporter based on the endpoint URL scheme.
+
+    Supported schemes:
+        - http:// or https:// → HTTP exporter
+        - grpc:// → gRPC exporter (insecure)
+        - grpcs:// → gRPC exporter (secure/TLS)
+        - No scheme → gRPC exporter (insecure, for backward compatibility)
+
+    Args:
+        api_endpoint: The endpoint URL (with or without scheme)
+        headers: Headers to include with the exporter requests
+
+    Returns:
+        SpanExporter: Configured HTTP or gRPC exporter
+    """
+    parsed = urlparse(api_endpoint.strip())
+
+    match parsed.scheme.lower():
+        case "http" | "https":
+            base_url = api_endpoint.strip().rstrip('/')
+            if not base_url.endswith('/v1/traces'):
+                endpoint = f"{base_url}/v1/traces"
+            else:
+                endpoint = base_url
+            return HTTPExporter(endpoint=endpoint, headers=headers)
+        case "grpc":
+            return GRPCExporter(
+                endpoint=parsed.netloc, headers=headers, insecure=True
+            )
+        case "grpcs":
+            return GRPCExporter(
+                endpoint=parsed.netloc, headers=headers, insecure=False
+            )
+        case _:
+            # No scheme → default to insecure gRPC for backward compatibility
+            return GRPCExporter(
+                endpoint=api_endpoint.strip(), headers=headers, insecure=True
+            )
 
 
 def default_span_processor_on_start(span: Span, parent_context: Context | None = None):
@@ -314,6 +391,14 @@ def default_span_processor_on_start(span: Span, parent_context: Context | None =
     workflow_name = get_value("workflow_name")
     if workflow_name is not None:
         span.set_attribute(SpanAttributes.TRACELOOP_WORKFLOW_NAME, str(workflow_name))
+
+    agent_name = get_value("agent_name")
+    if agent_name is not None:
+        span.set_attribute(GEN_AI_AGENT_NAME, str(agent_name))
+
+    conversation_id = get_value("conversation_id")
+    if conversation_id is not None:
+        span.set_attribute(GEN_AI_CONVERSATION_ID, str(conversation_id))
 
     entity_path = get_value("entity_path")
     if entity_path is not None:
@@ -359,7 +444,9 @@ def default_span_processor_on_start(span: Span, parent_context: Context | None =
             )
 
         prompt_template_variables = get_value("prompt_template_variables")
-        if prompt_template_variables is not None and isinstance(prompt_template_variables, dict):
+        if prompt_template_variables is not None and isinstance(
+            prompt_template_variables, dict
+        ):
             for key, value in prompt_template_variables.items():
                 span.set_attribute(
                     f"{SpanAttributes.TRACELOOP_PROMPT_TEMPLATE_VARIABLES}.{key}",
@@ -371,7 +458,7 @@ def get_default_span_processor(
     disable_batch: bool = False,
     api_endpoint: Optional[str] = None,
     headers: Optional[Dict[str, str]] = None,
-    exporter: Optional[SpanExporter] = None
+    exporter: Optional[SpanExporter] = None,
 ) -> SpanProcessor:
     """
     Creates and returns the default Traceloop span processor.
@@ -400,7 +487,9 @@ def get_default_span_processor(
     return processor
 
 
-def init_tracer_provider(resource: Resource, sampler: Optional[Sampler] = None) -> TracerProvider:
+def init_tracer_provider(
+    resource: Resource, sampler: Optional[Sampler] = None
+) -> TracerProvider:
     provider: TracerProvider = None
     default_provider: TracerProvider = get_tracer_provider()
 
@@ -426,27 +515,30 @@ def init_instrumentations(
     base64_image_uploader: Callable[[str, str, str, str], str],
     instruments: Optional[Set[Instruments]] = None,
     block_instruments: Optional[Set[Instruments]] = None,
+    use_attributes: bool = True,
 ):
     block_instruments = block_instruments or set()
-    instruments = instruments or set(
-        Instruments
-    )  # Use all instruments if none specified
+    # explictly test for None since empty set is a False value
+    instruments = instruments if instruments is not None else set(Instruments)
 
     # Remove any instruments that were explicitly blocked
     instruments = instruments - block_instruments
 
     instrument_set = False
     for instrument in instruments:
-        if instrument == Instruments.ALEPHALPHA:
+        if instrument == Instruments.AGNO:
+            if init_agno_instrumentor():
+                instrument_set = True
+        elif instrument == Instruments.ALEPHALPHA:
             if init_alephalpha_instrumentor():
                 instrument_set = True
         elif instrument == Instruments.ANTHROPIC:
             if init_anthropic_instrumentor(
-                should_enrich_metrics, base64_image_uploader
+                should_enrich_metrics, base64_image_uploader, use_attributes
             ):
                 instrument_set = True
         elif instrument == Instruments.BEDROCK:
-            if init_bedrock_instrumentor(should_enrich_metrics):
+            if init_bedrock_instrumentor(should_enrich_metrics, use_attributes):
                 instrument_set = True
         elif instrument == Instruments.CHROMA:
             if init_chroma_instrumentor():
@@ -454,14 +546,16 @@ def init_instrumentations(
         elif instrument == Instruments.COHERE:
             if init_cohere_instrumentor():
                 instrument_set = True
-        elif instrument == Instruments.CREW:
+        elif instrument == Instruments.CREWAI:
             if init_crewai_instrumentor():
                 instrument_set = True
         elif instrument == Instruments.GOOGLE_GENERATIVEAI:
-            if init_google_generativeai_instrumentor(should_enrich_metrics, base64_image_uploader):
+            if init_google_generativeai_instrumentor(
+                should_enrich_metrics, base64_image_uploader
+            ):
                 instrument_set = True
         elif instrument == Instruments.GROQ:
-            if init_groq_instrumentor():
+            if init_groq_instrumentor(use_attributes):
                 instrument_set = True
         elif instrument == Instruments.HAYSTACK:
             if init_haystack_instrumentor():
@@ -470,7 +564,10 @@ def init_instrumentations(
             if init_lancedb_instrumentor():
                 instrument_set = True
         elif instrument == Instruments.LANGCHAIN:
-            if init_langchain_instrumentor():
+            if init_langchain_instrumentor(use_attributes):
+                instrument_set = True
+        elif instrument == Instruments.LITELLM:
+            if init_litellm_instrumentor(use_attributes):
                 instrument_set = True
         elif instrument == Instruments.LLAMA_INDEX:
             if init_llama_index_instrumentor():
@@ -491,7 +588,7 @@ def init_instrumentations(
             if init_ollama_instrumentor():
                 instrument_set = True
         elif instrument == Instruments.OPENAI:
-            if init_openai_instrumentor(should_enrich_metrics, base64_image_uploader):
+            if init_openai_instrumentor(should_enrich_metrics, base64_image_uploader, use_attributes):
                 instrument_set = True
         elif instrument == Instruments.OPENAI_AGENTS:
             if init_openai_agents_instrumentor():
@@ -515,10 +612,10 @@ def init_instrumentations(
             if init_requests_instrumentor():
                 instrument_set = True
         elif instrument == Instruments.SAGEMAKER:
-            if init_sagemaker_instrumentor(should_enrich_metrics):
+            if init_sagemaker_instrumentor(should_enrich_metrics, use_attributes):
                 instrument_set = True
         elif instrument == Instruments.TOGETHER:
-            if init_together_instrumentor():
+            if init_together_instrumentor(use_attributes):
                 instrument_set = True
         elif instrument == Instruments.TRANSFORMERS:
             if init_transformers_instrumentor():
@@ -527,15 +624,19 @@ def init_instrumentations(
             if init_urllib3_instrumentor():
                 instrument_set = True
         elif instrument == Instruments.VERTEXAI:
-            if init_vertexai_instrumentor(
-                should_enrich_metrics, base64_image_uploader
-            ):
+            if init_vertexai_instrumentor(should_enrich_metrics, base64_image_uploader):
+                instrument_set = True
+        elif instrument == Instruments.VOYAGEAI:
+            if init_voyageai_instrumentor():
                 instrument_set = True
         elif instrument == Instruments.WATSONX:
-            if init_watsonx_instrumentor():
+            if init_watsonx_instrumentor(use_attributes):
                 instrument_set = True
         elif instrument == Instruments.WEAVIATE:
             if init_weaviate_instrumentor():
+                instrument_set = True
+        elif instrument == Instruments.WRITER:
+            if init_writer_instrumentor():
                 instrument_set = True
         else:
             print(Fore.RED + f"Warning: {instrument} instrumentation does not exist.")
@@ -559,18 +660,19 @@ def init_instrumentations(
 
 
 def init_openai_instrumentor(
-    should_enrich_metrics: bool, base64_image_uploader: Callable[[str, str, str, str], str]
+    should_enrich_metrics: bool,
+    base64_image_uploader: Callable[[str, str, str, str], str],
+    use_attributes: bool = True,
 ):
     try:
         if is_package_installed("openai"):
-            Telemetry().capture("instrumentation:openai:init")
             from opentelemetry.instrumentation.openai import OpenAIInstrumentor
 
             instrumentor = OpenAIInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
                 enrich_assistant=should_enrich_metrics,
                 get_common_metrics_attributes=metrics_common_attributes,
                 upload_base64_image=base64_image_uploader,
+                use_attributes=use_attributes,
             )
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
@@ -578,117 +680,103 @@ def init_openai_instrumentor(
 
     except Exception as e:
         logging.error(f"Error initializing OpenAI instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_anthropic_instrumentor(
-    should_enrich_metrics: bool, base64_image_uploader: Callable[[str, str, str, str], str]
+    should_enrich_metrics: bool,
+    base64_image_uploader: Callable[[str, str, str, str], str],
+    use_attributes: bool = True,
 ):
     try:
         if is_package_installed("anthropic"):
-            Telemetry().capture("instrumentation:anthropic:init")
             from opentelemetry.instrumentation.anthropic import AnthropicInstrumentor
 
             instrumentor = AnthropicInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
                 enrich_token_usage=should_enrich_metrics,
                 get_common_metrics_attributes=metrics_common_attributes,
                 upload_base64_image=base64_image_uploader,
+                use_attributes=use_attributes,
             )
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Anthropic instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_cohere_instrumentor():
     try:
         if is_package_installed("cohere"):
-            Telemetry().capture("instrumentation:cohere:init")
             from opentelemetry.instrumentation.cohere import CohereInstrumentor
 
-            instrumentor = CohereInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = CohereInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Cohere instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_pinecone_instrumentor():
     try:
         if is_package_installed("pinecone"):
-            Telemetry().capture("instrumentation:pinecone:init")
             from opentelemetry.instrumentation.pinecone import PineconeInstrumentor
 
-            instrumentor = PineconeInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = PineconeInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Pinecone instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_qdrant_instrumentor():
     try:
-        if is_package_installed("qdrant_client") or is_package_installed("qdrant-client"):
-            Telemetry().capture("instrumentation:qdrant:init")
+        if is_package_installed("qdrant_client") or is_package_installed(
+            "qdrant-client"
+        ):
             from opentelemetry.instrumentation.qdrant import QdrantInstrumentor
 
-            instrumentor = QdrantInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = QdrantInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Qdrant instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_chroma_instrumentor():
     try:
         if is_package_installed("chromadb"):
-            Telemetry().capture("instrumentation:chromadb:init")
             from opentelemetry.instrumentation.chromadb import ChromaInstrumentor
 
-            instrumentor = ChromaInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = ChromaInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Chroma instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_google_generativeai_instrumentor(
-    should_enrich_metrics: bool, base64_image_uploader: Callable[[str, str, str, str], str]
+    should_enrich_metrics: bool,
+    base64_image_uploader: Callable[[str, str, str, str], str],
 ):
     try:
-        if is_package_installed("google-generativeai") or is_package_installed("google-genai"):
-            Telemetry().capture("instrumentation:gemini:init")
+        if is_package_installed("google-generativeai") or is_package_installed(
+            "google-genai"
+        ):
             from opentelemetry.instrumentation.google_generativeai import (
                 GoogleGenerativeAiInstrumentor,
             )
 
             instrumentor = GoogleGenerativeAiInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
                 upload_base64_image=base64_image_uploader,
             )
             if not instrumentor.is_instrumented_by_opentelemetry:
@@ -696,153 +784,140 @@ def init_google_generativeai_instrumentor(
             return True
     except Exception as e:
         logging.error(f"Error initializing Gemini instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_haystack_instrumentor():
     try:
         if is_package_installed("haystack"):
-            Telemetry().capture("instrumentation:haystack:init")
             from opentelemetry.instrumentation.haystack import HaystackInstrumentor
 
-            instrumentor = HaystackInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = HaystackInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Haystack instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
-def init_langchain_instrumentor():
+def init_langchain_instrumentor(use_attributes: bool = True):
     try:
         if is_package_installed("langchain") or is_package_installed("langgraph"):
-            Telemetry().capture("instrumentation:langchain:init")
             from opentelemetry.instrumentation.langchain import LangchainInstrumentor
 
-            instrumentor = LangchainInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = LangchainInstrumentor(use_attributes=use_attributes)
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing LangChain instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_mistralai_instrumentor():
     try:
         if is_package_installed("mistralai"):
-            Telemetry().capture("instrumentation:mistralai:init")
             from opentelemetry.instrumentation.mistralai import MistralAiInstrumentor
 
-            instrumentor = MistralAiInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = MistralAiInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing MistralAI instrumentor: {e}")
-        Telemetry().log_exception(e)
+    return False
+
+
+def init_litellm_instrumentor(use_attributes: bool = True):
+    try:
+        if is_package_installed("litellm"):
+            from opentelemetry.instrumentation.litellm import LiteLLMInstrumentor
+
+            instrumentor = LiteLLMInstrumentor(
+                get_common_metrics_attributes=metrics_common_attributes,
+                use_legacy_attributes=use_attributes,
+            )
+            if not instrumentor.is_instrumented_by_opentelemetry:
+                instrumentor.instrument()
+            return True
+    except Exception as e:
+        logging.error(f"Error initializing LiteLLM instrumentor: {e}")
     return False
 
 
 def init_ollama_instrumentor():
     try:
         if is_package_installed("ollama"):
-            Telemetry().capture("instrumentation:ollama:init")
             from opentelemetry.instrumentation.ollama import OllamaInstrumentor
 
-            instrumentor = OllamaInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = OllamaInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Ollama instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_transformers_instrumentor():
     try:
         if is_package_installed("transformers"):
-            Telemetry().capture("instrumentation:transformers:init")
             from opentelemetry.instrumentation.transformers import (
                 TransformersInstrumentor,
             )
 
-            instrumentor = TransformersInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = TransformersInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Transformers instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
-def init_together_instrumentor():
+def init_together_instrumentor(use_attributes: bool = True):
     try:
         if is_package_installed("together"):
-            Telemetry().capture("instrumentation:together:init")
             from opentelemetry.instrumentation.together import TogetherAiInstrumentor
 
             instrumentor = TogetherAiInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
+                get_common_metrics_attributes=metrics_common_attributes,
+                use_attributes=use_attributes,
             )
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing TogetherAI instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_llama_index_instrumentor():
     try:
         if is_package_installed("llama-index") or is_package_installed("llama_index"):
-            Telemetry().capture("instrumentation:llamaindex:init")
             from opentelemetry.instrumentation.llamaindex import LlamaIndexInstrumentor
 
-            instrumentor = LlamaIndexInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = LlamaIndexInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing LlamaIndex instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_milvus_instrumentor():
     try:
         if is_package_installed("pymilvus"):
-            Telemetry().capture("instrumentation:milvus:init")
             from opentelemetry.instrumentation.milvus import MilvusInstrumentor
 
-            instrumentor = MilvusInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = MilvusInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Milvus instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
@@ -857,7 +932,6 @@ def init_requests_instrumentor():
             return True
     except Exception as e:
         logging.error(f"Error initializing Requests instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
@@ -872,7 +946,6 @@ def init_urllib3_instrumentor():
             return True
     except Exception as e:
         logging.error(f"Error initializing urllib3 instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
@@ -887,17 +960,16 @@ def init_pymysql_instrumentor():
             return True
     except Exception as e:
         logging.error(f"Error initializing SQLAlchemy instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
-def init_bedrock_instrumentor(should_enrich_metrics: bool):
+def init_bedrock_instrumentor(should_enrich_metrics: bool, use_attributes: bool = True):
     if is_package_installed("boto3"):
         from opentelemetry.instrumentation.bedrock import BedrockInstrumentor
 
         instrumentor = BedrockInstrumentor(
-            exception_logger=lambda e: Telemetry().log_exception(e),
             enrich_token_usage=should_enrich_metrics,
+            use_attributes=use_attributes,
         )
         if not instrumentor.is_instrumented_by_opentelemetry:
             instrumentor.instrument()
@@ -905,51 +977,43 @@ def init_bedrock_instrumentor(should_enrich_metrics: bool):
     return False
 
 
-def init_sagemaker_instrumentor(should_enrich_metrics: bool):
+def init_sagemaker_instrumentor(should_enrich_metrics: bool, use_attributes: bool = True):
     try:
         if is_package_installed("boto3"):
             from opentelemetry.instrumentation.sagemaker import SageMakerInstrumentor
 
-            instrumentor = SageMakerInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = SageMakerInstrumentor(use_attributes=use_attributes)
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing SageMaker instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_replicate_instrumentor():
     try:
         if is_package_installed("replicate"):
-            Telemetry().capture("instrumentation:replicate:init")
             from opentelemetry.instrumentation.replicate import ReplicateInstrumentor
 
-            instrumentor = ReplicateInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = ReplicateInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Replicate instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_vertexai_instrumentor(
-    should_enrich_metrics: bool, base64_image_uploader: Callable[[str, str, str, str], str]
+    should_enrich_metrics: bool,
+    base64_image_uploader: Callable[[str, str, str, str], str],
 ):
     try:
         if is_package_installed("google-cloud-aiplatform"):
-            Telemetry().capture("instrumentation:vertexai:init")
             from opentelemetry.instrumentation.vertexai import VertexAIInstrumentor
 
             instrumentor = VertexAIInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
                 upload_base64_image=base64_image_uploader,
             )
             if not instrumentor.is_instrumented_by_opentelemetry:
@@ -957,99 +1021,120 @@ def init_vertexai_instrumentor(
             return True
     except Exception as e:
         logging.warning(f"Error initializing Vertex AI instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
-def init_watsonx_instrumentor():
+def init_voyageai_instrumentor():
+    try:
+        if is_package_installed("voyageai"):
+            from opentelemetry.instrumentation.voyageai import VoyageAIInstrumentor
+
+            instrumentor = VoyageAIInstrumentor()
+            if not instrumentor.is_instrumented_by_opentelemetry:
+                instrumentor.instrument()
+            return True
+    except Exception as e:
+        logging.warning(f"Error initializing Voyage AI instrumentor: {e}")
+    return False
+
+
+def init_watsonx_instrumentor(use_attributes: bool = True):
     try:
         if is_package_installed("ibm-watsonx-ai") or is_package_installed(
             "ibm_watson_machine_learning"
         ):
-            Telemetry().capture("instrumentation:watsonx:init")
             from opentelemetry.instrumentation.watsonx import WatsonxInstrumentor
 
-            instrumentor = WatsonxInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = WatsonxInstrumentor(use_attributes=use_attributes)
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.warning(f"Error initializing Watsonx instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_weaviate_instrumentor():
     try:
         if is_package_installed("weaviate"):
-            Telemetry().capture("instrumentation:weaviate:init")
             from opentelemetry.instrumentation.weaviate import WeaviateInstrumentor
 
-            instrumentor = WeaviateInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = WeaviateInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.warning(f"Error initializing Weaviate instrumentor: {e}")
-        Telemetry().log_exception(e)
+    return False
+
+
+def init_writer_instrumentor():
+    try:
+        if is_package_installed("writer-sdk"):
+            from opentelemetry.instrumentation.writer import WriterInstrumentor
+
+            instrumentor = WriterInstrumentor()
+            if not instrumentor.is_instrumented_by_opentelemetry:
+                instrumentor.instrument()
+            return True
+    except Exception as e:
+        logging.error(f"Error initializing Writer instrumentor: {e}")
+    return False
+
+
+def init_agno_instrumentor():
+    try:
+        if is_package_installed("agno"):
+            from opentelemetry.instrumentation.agno import AgnoInstrumentor
+
+            instrumentor = AgnoInstrumentor()
+            if not instrumentor.is_instrumented_by_opentelemetry:
+                instrumentor.instrument()
+            return True
+    except Exception as e:
+        logging.error(f"Error initializing Agno instrumentor: {e}")
     return False
 
 
 def init_alephalpha_instrumentor():
     try:
         if is_package_installed("aleph_alpha_client"):
-            Telemetry().capture("instrumentation:alephalpha:init")
             from opentelemetry.instrumentation.alephalpha import AlephAlphaInstrumentor
 
-            instrumentor = AlephAlphaInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = AlephAlphaInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Aleph Alpha instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_marqo_instrumentor():
     try:
         if is_package_installed("marqo"):
-            Telemetry().capture("instrumentation:marqo:init")
             from opentelemetry.instrumentation.marqo import MarqoInstrumentor
 
-            instrumentor = MarqoInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = MarqoInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing marqo instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_lancedb_instrumentor():
     try:
         if is_package_installed("lancedb"):
-            Telemetry().capture("instrumentation:lancedb:init")
             from opentelemetry.instrumentation.lancedb import LanceInstrumentor
 
-            instrumentor = LanceInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = LanceInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing LanceDB instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
@@ -1064,81 +1149,65 @@ def init_redis_instrumentor():
             return True
     except Exception as e:
         logging.error(f"Error initializing redis instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
-def init_groq_instrumentor():
+def init_groq_instrumentor(use_attributes: bool = True):
     try:
         if is_package_installed("groq"):
-            Telemetry().capture("instrumentation:groq:init")
             from opentelemetry.instrumentation.groq import GroqInstrumentor
 
-            instrumentor = GroqInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = GroqInstrumentor(use_attributes=use_attributes)
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing Groq instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_crewai_instrumentor():
     try:
         if is_package_installed("crewai"):
-            Telemetry().capture("instrumentation:crewai:init")
+            os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
             from opentelemetry.instrumentation.crewai import CrewAIInstrumentor
 
-            instrumentor = CrewAIInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = CrewAIInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing CrewAI instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_mcp_instrumentor():
     try:
         if is_package_installed("mcp"):
-            Telemetry().capture("instrumentation:mcp:init")
             from opentelemetry.instrumentation.mcp import McpInstrumentor
 
-            instrumentor = McpInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = McpInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing MCP instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
 def init_openai_agents_instrumentor():
     try:
         if is_package_installed("openai-agents"):
-            Telemetry().capture("instrumentation:openai_agents:init")
             from opentelemetry.instrumentation.openai_agents import (
                 OpenAIAgentsInstrumentor,
             )
 
-            instrumentor = OpenAIAgentsInstrumentor(
-                exception_logger=lambda e: Telemetry().log_exception(e),
-            )
+            instrumentor = OpenAIAgentsInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
     except Exception as e:
         logging.error(f"Error initializing OpenAI Agents instrumentor: {e}")
-        Telemetry().log_exception(e)
     return False
 
 
@@ -1155,8 +1224,30 @@ def metrics_common_attributes():
     association_properties = get_value("association_properties")
     if association_properties is not None:
         for key, value in association_properties.items():
+            metric_value = _metric_attribute_value(value)
+            if metric_value is None:
+                logging.debug(
+                    "Dropping association property %s from metrics attributes: "
+                    "unsupported type %s",
+                    key,
+                    type(value).__name__,
+                )
+                continue
             common_attributes[
                 f"{SpanAttributes.TRACELOOP_ASSOCIATION_PROPERTIES}.{key}"
-            ] = value
+            ] = metric_value
 
     return common_attributes
+
+
+_METRIC_ATTRIBUTE_SCALAR_TYPES = (str, bool, int, float)
+
+
+def _metric_attribute_value(value):
+    """Return value as a valid, hashable metric attribute value, or None if it has none."""
+    if isinstance(value, _METRIC_ATTRIBUTE_SCALAR_TYPES):
+        return value
+    if isinstance(value, (list, tuple)) and len({type(item) for item in value}) <= 1:
+        if all(isinstance(item, _METRIC_ATTRIBUTE_SCALAR_TYPES) for item in value):
+            return tuple(value)
+    return None

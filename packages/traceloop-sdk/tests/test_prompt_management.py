@@ -1,10 +1,15 @@
 import json
+import warnings
 
 import pytest
 from openai import OpenAI
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
+from pydantic.warnings import PydanticDeprecatedSince20
 from traceloop.sdk.prompts import get_prompt
 from traceloop.sdk.prompts.client import PromptRegistryClient
+from traceloop.sdk.prompts.model import PromptVersion
 
 prompts_json = """
 {
@@ -232,11 +237,10 @@ def test_prompt_management(exporter, openai_client):
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "Tell me a joke about OpenTelemetry, pirate style"
+    assert "Tell me a joke about OpenTelemetry, pirate style" in (
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES]
     )
-    assert open_ai_span.attributes.get(f"{SpanAttributes.LLM_COMPLETIONS}.0.content")
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
     assert open_ai_span.attributes.get("traceloop.prompt.key") == "joke_generator"
 
 
@@ -250,10 +254,11 @@ def test_prompt_management_with_tools(exporter, openai_client):
 
     spans = exporter.get_finished_spans()
     open_ai_span = spans[0]
-    completion = open_ai_span.attributes.get(
-        f"{SpanAttributes.LLM_COMPLETIONS}.0.tool_calls.0.name"
-    )
-    assert completion == "get_joke"
+    output = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
+    assert output is not None
+    parsed = json.loads(output)
+    tool_call_parts = [p for m in parsed for p in m.get("parts", []) if p.get("type") == "tool_call"]
+    assert any(p.get("name") == "get_joke" for p in tool_call_parts)
 
 
 @pytest.mark.vcr
@@ -266,11 +271,59 @@ def test_prompt_management_with_response_format(exporter, openai_client):
 
     spans = exporter.get_finished_spans()
     open_ai_span = spans[0]
-    completion = open_ai_span.attributes.get(
-        f"{SpanAttributes.LLM_COMPLETIONS}.0.content"
-    )
+    output = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
+    assert output is not None
+    parsed = json.loads(output)
+    content = parsed[0]["parts"][0]["content"]
     try:
-        json.loads(completion)
+        json.loads(content)
     except json.JSONDecodeError:
-        pytest.fail("Response is not valid JSON")
-    assert True
+        pytest.fail("Response content is not valid JSON")
+
+
+def test_render_messages_with_image_content_emits_no_pydantic_deprecation():
+    prompt_version = PromptVersion(
+        id="version-id",
+        hash="abc123",
+        version=0,
+        created_at="2024-01-07T08:25:17.194Z",
+        provider="openai",
+        templating_engine="jinja2",
+        messages=[
+            {
+                "index": 0,
+                "role": "user",
+                "template": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "https://example.com/cat.png"},
+                    }
+                ],
+            }
+        ],
+        llm_config={
+            "mode": "chat",
+            "model": "gpt-4o",
+            "temperature": 0.5,
+            "top_p": 1,
+            "stop": [],
+            "frequency_penalty": 0,
+            "presence_penalty": 0,
+        },
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", PydanticDeprecatedSince20)
+        rendered = PromptRegistryClient().render_messages(prompt_version)
+
+    assert rendered == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.com/cat.png"},
+                }
+            ],
+        }
+    ]

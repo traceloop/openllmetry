@@ -2,13 +2,11 @@ import json
 from functools import wraps
 import os
 from typing import (
-    Optional,
     TypeVar,
+    Optional,
     Callable,
     Any,
     cast,
-    ParamSpec,
-    Awaitable,
 )
 import inspect
 import warnings
@@ -17,10 +15,16 @@ import types
 from opentelemetry import trace
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry import context as context_api
-from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
+from opentelemetry.semconv_ai import (
+    SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
+    SpanAttributes,
+    TraceloopSpanKindValues,
+)
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
+    GEN_AI_TOOL_NAME,
+)
 
-from traceloop.sdk.telemetry import Telemetry
-from traceloop.sdk.tracing import get_tracer, set_workflow_name
+from traceloop.sdk.tracing import get_tracer, set_workflow_name, set_agent_name
 from traceloop.sdk.tracing.tracing import (
     TracerWrapper,
     set_entity_path,
@@ -29,10 +33,7 @@ from traceloop.sdk.tracing.tracing import (
 from traceloop.sdk.utils import camel_to_snake
 from traceloop.sdk.utils.json_encoder import JSONEncoder
 
-P = ParamSpec("P")
-
-R = TypeVar("R")
-F = TypeVar("F", bound=Callable[P, R | Awaitable[R]])
+F = TypeVar("F", bound=Callable[..., Any])
 
 
 def _truncate_json_if_needed(json_str: str) -> str:
@@ -94,34 +95,161 @@ def aentity_class(
     )
 
 
-def _handle_generator(span, res):
-    # for some reason the SPAN_KEY is not being set in the context of the generator, so we re-set it
-    context_api.attach(trace.set_span_in_context(span))
+def _safe_detach(token) -> None:
+    """Detach a context token, ignoring the "created in a different Context" error.
+
+    OTel stores context in ``contextvars``, which are copied per asyncio-task /
+    thread (PEP 567). When a decorated generator or coroutine resumes on a
+    different task/thread than the one that attached the token, ``detach`` raises
+    a ``ValueError``. The stale token is harmless to skip, so we swallow that
+    failure while still detaching in the common case.
+    See https://github.com/open-telemetry/opentelemetry-python/issues/2606
+    """
+    if token is None:
+        return
     try:
-        for item in res:
+        context_api.detach(token)
+    except Exception:
+        pass
+
+
+def _detach_tokens(ctx_tokens) -> None:
+    """Detach the (name, span, path) tokens in reverse (LIFO) attach order.
+
+    OTel context is a stack: the name token is attached first (bottom) and the
+    path token last (top), so we detach path -> span -> name. Detaching out of
+    order makes OTel complain the token "was created in a different Context".
+    """
+    name_token, ctx_token, path_token = ctx_tokens
+    _safe_detach(path_token)
+    _safe_detach(ctx_token)
+    _safe_detach(name_token)
+
+
+# Suppression the caller sets between generator steps must reach the next step.
+_SUPPRESSION_KEYS = (
+    context_api._SUPPRESS_INSTRUMENTATION_KEY,
+    SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
+)
+
+
+def _attach_step(gen_ctx):
+    """Attach a generator's own context for one step.
+
+    Any suppression flag the caller has set since the generator was created is
+    added, so a step the caller suppresses stays suppressed. Returns the detach
+    token and the flags added, for ``_detach_step``.
+    """
+    added = {}
+    step_ctx = gen_ctx
+    for key in _SUPPRESSION_KEYS:
+        value = context_api.get_value(key)
+        original = context_api.get_value(key, gen_ctx)
+        if value and not original:
+            added[key] = (value, original)
+            step_ctx = context_api.set_value(key, value, step_ctx)
+    return context_api.attach(step_ctx), added
+
+
+def _detach_step(token, added):
+    """Detach a step and return the generator's context for its next step.
+
+    That context keeps whatever the body attached during the step (a span left
+    open across the ``yield``, association properties), without the caller's
+    suppression flags that ``_attach_step`` added.
+    """
+    gen_ctx = context_api.get_current()
+    for key, (value, original) in added.items():
+        if context_api.get_value(key, gen_ctx) is value:
+            gen_ctx = context_api.set_value(key, original, gen_ctx)
+    _safe_detach(token)
+    return gen_ctx
+
+
+def _record_error(span, e):
+    span.set_status(Status(StatusCode.ERROR, str(e)))
+    span.record_exception(e)
+
+
+def _handle_generator(span, gen_ctx, res):
+    """Drive the wrapped sync generator one step at a time inside its own context.
+
+    ``gen_ctx`` starts as the entity's context (its span, agent/workflow name and
+    entity path). It is attached only while ``res`` runs, and detached before
+    each item is handed back to the caller. Holding it attached across a
+    ``yield`` leaks it: a generator closed or dropped before its first item never
+    runs a ``finally``, and two generators consumed in turn detach out of order
+    and bring back the first one's name. Attaching per step also keeps working
+    when each ``next()`` runs in a fresh context copy (e.g. Starlette's
+    ``iterate_in_threadpool``), because attach and detach happen in the same copy.
+
+    The context current at the end of a step becomes ``gen_ctx`` for the next
+    one, so whatever the body attached is still there when it resumes.
+    """
+    try:
+        # sync_wrap advances past this bare yield before returning the generator,
+        # so closing or dropping it before the first item still runs the finally
+        # below and ends the span. No user code runs before the first next().
+        yield
+        while True:
+            token, added = _attach_step(gen_ctx)
+            try:
+                item = next(res)
+            except StopIteration as stop:
+                return stop.value
+            finally:
+                gen_ctx = _detach_step(token, added)
             yield item
     except Exception as e:
-        span.set_status(Status(StatusCode.ERROR, str(e)))
-        span.record_exception(e)
+        _record_error(span, e)
         raise
     finally:
-        span.end()
-        # Note: we don't detach the context here as this fails in some situations
-        # https://github.com/open-telemetry/opentelemetry-python/issues/2606
-        # This is not a problem since the context will be detached automatically during garbage collection
+        # Close the wrapped generator before ending the span, so its own cleanup
+        # (a `finally` or `with` block) runs inside the entity's span and context.
+        # It is a no-op if the generator is already exhausted or failed.
+        token, added = _attach_step(gen_ctx)
+        try:
+            res.close()
+        except Exception as e:
+            _record_error(span, e)
+            raise
+        finally:
+            _detach_step(token, added)
+            span.end()
 
 
-async def _ahandle_generator(span, ctx_token, res):
+async def _ahandle_generator(span, gen_ctx, res):
+    """Async version of ``_handle_generator``.
+
+    Async generators share their task's context, so holding the entity context
+    across a ``yield`` would let two generators stepped in turn in one task see
+    each other's names and detach out of order.
+    """
     try:
-        async for part in res:
-            yield part
+        while True:
+            token, added = _attach_step(gen_ctx)
+            try:
+                item = await res.__anext__()
+            except StopAsyncIteration:
+                return
+            finally:
+                gen_ctx = _detach_step(token, added)
+            yield item
     except Exception as e:
-        span.set_status(Status(StatusCode.ERROR, str(e)))
-        span.record_exception(e)
+        _record_error(span, e)
         raise
     finally:
-        span.end()
-        context_api.detach(ctx_token)
+        # Close the wrapped generator first, so its own cleanup runs inside the
+        # entity's span and context rather than whenever it is finalized.
+        token, added = _attach_step(gen_ctx)
+        try:
+            await res.aclose()
+        except Exception as e:
+            _record_error(span, e)
+            raise
+        finally:
+            _detach_step(token, added)
+            span.end()
 
 
 def _should_send_prompts():
@@ -139,14 +267,24 @@ def _is_async_method(fn):
 
 
 def _setup_span(entity_name, tlp_span_kind, version):
-    """Sets up the OpenTelemetry span and context"""
-    if tlp_span_kind in [
-        TraceloopSpanKindValues.WORKFLOW,
-        TraceloopSpanKindValues.AGENT,
-    ]:
-        set_workflow_name(entity_name)
+    """Sets up the OpenTelemetry span and context.
+
+    Returns the span, the span context, and a ``(name_token, ctx_token,
+    path_token)`` tuple ordered oldest-first. ``_cleanup_span`` detaches these in
+    reverse, so the entity name/path we attach here is scoped to the decorated
+    function and does not leak onto sibling or parent spans.
+    """
+    # Attached first (bottom of the stack), detached last. If we don't detach it
+    # later, the agent/workflow name sticks on the context for the rest of the trace.
+    name_token = None
+    if tlp_span_kind == TraceloopSpanKindValues.WORKFLOW:
+        name_token = set_workflow_name(entity_name)
+    elif tlp_span_kind == TraceloopSpanKindValues.AGENT:
+        name_token = set_agent_name(entity_name)
+
     span_name = f"{entity_name}.{tlp_span_kind.value}"
 
+    path_token = None
     with get_tracer() as tracer:
         span = tracer.start_span(span_name)
         ctx = trace.set_span_in_context(span)
@@ -157,14 +295,18 @@ def _setup_span(entity_name, tlp_span_kind, version):
             TraceloopSpanKindValues.TOOL,
         ]:
             entity_path = get_chained_entity_path(entity_name)
-            set_entity_path(entity_path)
+            path_token = set_entity_path(entity_path)
 
         span.set_attribute(SpanAttributes.TRACELOOP_SPAN_KIND, tlp_span_kind.value)
         span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_NAME, entity_name)
+        if tlp_span_kind == TraceloopSpanKindValues.TOOL:
+            span.set_attribute(GEN_AI_TOOL_NAME, entity_name)
         if version:
             span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_VERSION, version)
 
-    return span, ctx, ctx_token
+    # Ordered oldest-first (attach order); cleanup detaches in reverse.
+    ctx_tokens = (name_token, ctx_token, path_token)
+    return span, ctx, ctx_tokens
 
 
 def _handle_span_input(span, args, kwargs, cls=None):
@@ -179,8 +321,10 @@ def _handle_span_input(span, args, kwargs, cls=None):
                 SpanAttributes.TRACELOOP_ENTITY_INPUT,
                 truncated_json,
             )
-    except TypeError as e:
-        Telemetry().log_exception(e)
+    # JSONEncoder calls the object's own to_json()/dict()/json(), which can raise
+    # anything; json.dumps itself raises ValueError on circular references.
+    except Exception:
+        pass
 
 
 def _handle_span_output(span, res, cls=None):
@@ -193,14 +337,14 @@ def _handle_span_output(span, res, cls=None):
                 SpanAttributes.TRACELOOP_ENTITY_OUTPUT,
                 truncated_json,
             )
-    except TypeError as e:
-        Telemetry().log_exception(e)
+    except Exception:
+        pass
 
 
-def _cleanup_span(span, ctx_token):
-    """End the span process and detach the context token"""
+def _cleanup_span(span, ctx_tokens):
+    """End the span and detach all context tokens (name, span, path) in LIFO order."""
     span.end()
-    context_api.detach(ctx_token)
+    _detach_tokens(ctx_tokens)
 
 
 def entity_method(
@@ -221,14 +365,31 @@ def entity_method(
                             yield item
                         return
 
-                    span, ctx, ctx_token = _setup_span(
+                    span, ctx, ctx_tokens = _setup_span(
                         entity_name, tlp_span_kind, version
                     )
                     _handle_span_input(span, args, kwargs, cls=JSONEncoder)
-                    async for item in _ahandle_generator(
-                        span, ctx_token, fn(*args, **kwargs)
-                    ):
-                        yield item
+                    # Restore the caller's context now; _ahandle_generator attaches
+                    # the entity context only while each step runs.
+                    gen_ctx = context_api.get_current()
+                    _detach_tokens(ctx_tokens)
+                    # Delegating with `async for` does not propagate close, so the
+                    # inner generator's finally (close the user's generator, end the
+                    # span) would only run whenever it happens to be finalized.
+                    # Closing it explicitly ties that cleanup to this wrapper's own
+                    # close.
+                    #
+                    # Abandoning an async generator (`break` without `aclose`) defers
+                    # that cleanup to the event loop's finalizer, so the span ends
+                    # late. The name does not leak: nothing stays attached to the
+                    # caller's context between steps. Callers who exit early should
+                    # use `contextlib.aclosing()` for deterministic cleanup.
+                    inner = _ahandle_generator(span, gen_ctx, fn(*args, **kwargs))
+                    try:
+                        async for item in inner:
+                            yield item
+                    finally:
+                        await inner.aclose()
 
                 return cast(F, async_gen_wrap)
             else:
@@ -238,7 +399,7 @@ def entity_method(
                     if not TracerWrapper.verify_initialized():
                         return await fn(*args, **kwargs)
 
-                    span, ctx, ctx_token = _setup_span(
+                    span, ctx, ctx_tokens = _setup_span(
                         entity_name, tlp_span_kind, version
                     )
                     _handle_span_input(span, args, kwargs, cls=JSONEncoder)
@@ -251,7 +412,7 @@ def entity_method(
                         span.record_exception(e)
                         raise
                     finally:
-                        _cleanup_span(span, ctx_token)
+                        _cleanup_span(span, ctx_tokens)
 
                 return cast(F, async_wrap)
         else:
@@ -261,22 +422,27 @@ def entity_method(
                 if not TracerWrapper.verify_initialized():
                     return fn(*args, **kwargs)
 
-                span, ctx, ctx_token = _setup_span(entity_name, tlp_span_kind, version)
+                span, ctx, ctx_tokens = _setup_span(entity_name, tlp_span_kind, version)
                 _handle_span_input(span, args, kwargs, cls=JSONEncoder)
                 try:
                     res = fn(*args, **kwargs)
                 except Exception as e:
                     span.set_status(Status(StatusCode.ERROR, str(e)))
                     span.record_exception(e)
-                    _cleanup_span(span, ctx_token)
+                    _cleanup_span(span, ctx_tokens)
                     raise
 
-                # span will be ended in the generator
+                # The span is ended by the generator. Restore the caller's context
+                # now; the generator re-attaches the entity context per step.
                 if isinstance(res, types.GeneratorType):
-                    return _handle_generator(span, res)
+                    gen_ctx = context_api.get_current()
+                    _detach_tokens(ctx_tokens)
+                    gen = _handle_generator(span, gen_ctx, res)
+                    next(gen)  # run to the priming yield, see _handle_generator
+                    return gen
 
                 _handle_span_output(span, res, cls=JSONEncoder)
-                _cleanup_span(span, ctx_token)
+                _cleanup_span(span, ctx_tokens)
                 return res
 
             return cast(F, sync_wrap)

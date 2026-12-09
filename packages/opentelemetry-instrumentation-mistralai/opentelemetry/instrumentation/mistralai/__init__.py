@@ -5,7 +5,7 @@ import logging
 from typing import Collection, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._events import get_event_logger
+from opentelemetry._logs import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.mistralai.config import Config
 from opentelemetry.instrumentation.mistralai.event_emitter import emit_event
@@ -23,8 +23,8 @@ from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
     unwrap,
 )
-from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
-    GEN_AI_RESPONSE_ID,
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
@@ -33,33 +33,39 @@ from opentelemetry.semconv_ai import (
 )
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from wrapt import wrap_function_wrapper
 
-from mistralai.models.chat_completion import (
+from mistralai.models import (
     ChatCompletionResponse,
-    ChatCompletionResponseChoice,
-    ChatMessage,
+    ChatCompletionChoice,
+    AssistantMessage,
+    UserMessage,
+    SystemMessage,
+    UsageInfo,
+    EmbeddingResponse,
 )
-from mistralai.models.common import UsageInfo
-from mistralai.models.embeddings import EmbeddingResponse
 
 logger = logging.getLogger(__name__)
 
-_instruments = ("mistralai >= 0.2.0, < 1",)
+_instruments = ("mistralai >= 1.0.0",)
 
 WRAPPED_METHODS = [
     {
-        "method": "chat",
+        "method": "complete",
+        "module": "chat",
         "span_name": "mistralai.chat",
         "streaming": False,
     },
     {
-        "method": "chat_stream",
+        "method": "stream",
+        "module": "chat",
         "span_name": "mistralai.chat",
         "streaming": True,
     },
     {
-        "method": "embeddings",
+        "method": "create",
+        "module": "embeddings",
         "span_name": "mistralai.embeddings",
         "streaming": False,
     },
@@ -79,38 +85,38 @@ def _set_input_attributes(span, llm_request_type, to_wrap, kwargs):
         return
     if should_send_prompts():
         if llm_request_type == LLMRequestTypeValues.CHAT:
-            _set_span_attribute(span, f"{SpanAttributes.LLM_PROMPTS}.0.role", "user")
+            _set_span_attribute(span, f"{GenAIAttributes.GEN_AI_PROMPT}.0.role", "user")
             for index, message in enumerate(kwargs.get("messages")):
                 _set_span_attribute(
                     span,
-                    f"{SpanAttributes.LLM_PROMPTS}.{index}.content",
+                    f"{GenAIAttributes.GEN_AI_PROMPT}.{index}.content",
                     message.content,
                 )
                 _set_span_attribute(
                     span,
-                    f"{SpanAttributes.LLM_PROMPTS}.{index}.role",
+                    f"{GenAIAttributes.GEN_AI_PROMPT}.{index}.role",
                     message.role,
                 )
         else:
-            input = kwargs.get("input")
+            input = kwargs.get("input") or kwargs.get("inputs")
 
             if isinstance(input, str):
                 _set_span_attribute(
-                    span, f"{SpanAttributes.LLM_PROMPTS}.0.role", "user"
+                    span, f"{GenAIAttributes.GEN_AI_PROMPT}.0.role", "user"
                 )
                 _set_span_attribute(
-                    span, f"{SpanAttributes.LLM_PROMPTS}.0.content", input
+                    span, f"{GenAIAttributes.GEN_AI_PROMPT}.0.content", input
                 )
-            else:
+            elif input:
                 for index, prompt in enumerate(input):
                     _set_span_attribute(
                         span,
-                        f"{SpanAttributes.LLM_PROMPTS}.{index}.role",
+                        f"{GenAIAttributes.GEN_AI_PROMPT}.{index}.role",
                         "user",
                     )
                     _set_span_attribute(
                         span,
-                        f"{SpanAttributes.LLM_PROMPTS}.{index}.content",
+                        f"{GenAIAttributes.GEN_AI_PROMPT}.{index}.content",
                         prompt,
                     )
 
@@ -119,11 +125,26 @@ def _set_input_attributes(span, llm_request_type, to_wrap, kwargs):
 def _set_model_input_attributes(span, to_wrap, kwargs):
     if not span.is_recording():
         return
-    _set_span_attribute(span, SpanAttributes.LLM_REQUEST_MODEL, kwargs.get("model"))
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("model"))
     _set_span_attribute(
         span,
         SpanAttributes.LLM_IS_STREAMING,
         to_wrap.get("streaming"),
+    )
+
+
+def _content_as_str(content):
+    # Reasoning models answer with a list of content chunks, which are SDK models
+    # rather than plain dicts, so they are dumped before being serialised.
+    if content is None or isinstance(content, str):
+        return content
+    return json.dumps(
+        [
+            chunk.model_dump(mode="json", exclude_none=True)
+            if hasattr(chunk, "model_dump")
+            else chunk
+            for chunk in content
+        ]
     )
 
 
@@ -134,7 +155,7 @@ def _set_response_attributes(span, llm_request_type, response):
 
     if should_send_prompts():
         for index, choice in enumerate(response.choices):
-            prefix = f"{SpanAttributes.LLM_COMPLETIONS}.{index}"
+            prefix = f"{GenAIAttributes.GEN_AI_COMPLETION}.{index}"
             _set_span_attribute(
                 span,
                 f"{prefix}.finish_reason",
@@ -143,11 +164,7 @@ def _set_response_attributes(span, llm_request_type, response):
             _set_span_attribute(
                 span,
                 f"{prefix}.content",
-                (
-                    choice.message.content
-                    if isinstance(choice.message.content, str)
-                    else json.dumps(choice.message.content)
-                ),
+                _content_as_str(choice.message.content),
             )
             _set_span_attribute(
                 span,
@@ -161,12 +178,12 @@ def _set_model_response_attributes(span, llm_request_type, response):
     if not span.is_recording():
         return
 
-    _set_span_attribute(span, GEN_AI_RESPONSE_ID, response.id)
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_ID, response.id)
 
     if llm_request_type == LLMRequestTypeValues.EMBEDDING:
         return
 
-    _set_span_attribute(span, SpanAttributes.LLM_RESPONSE_MODEL, response.model)
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, response.model)
 
     if not response.usage:
         return
@@ -182,14 +199,81 @@ def _set_model_response_attributes(span, llm_request_type, response):
     )
     _set_span_attribute(
         span,
-        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS,
         output_tokens,
     )
     _set_span_attribute(
         span,
-        SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
+        GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS,
         input_tokens,
     )
+
+    prompt_tokens_details = (
+        getattr(response.usage, "prompt_tokens_details", None)
+        or getattr(response.usage, "additional_properties", {}).get(
+            "prompt_tokens_details"
+        )
+    )
+    if prompt_tokens_details:
+        cached_tokens = (
+            prompt_tokens_details.get("cached_tokens")
+            if isinstance(prompt_tokens_details, dict)
+            else getattr(prompt_tokens_details, "cached_tokens", None)
+        )
+        if cached_tokens is not None:
+            _set_span_attribute(
+                span,
+                GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+                cached_tokens,
+            )
+
+
+def _append_chunk(chunks, chunk):
+    # A delta that continues the trailing chunk of the same type extends it, so a
+    # streamed answer ends up with the same chunks as the non-streamed one.
+    last = chunks[-1] if chunks else None
+    if last is not None and last.get("type") == chunk.get("type"):
+        if chunk.get("type") == "text":
+            last["text"] = last.get("text", "") + chunk.get("text", "")
+            return
+        if chunk.get("type") == "thinking":
+            thoughts = last.setdefault("thinking", [])
+            for thought in chunk.get("thinking") or []:
+                if (
+                    thoughts
+                    and thoughts[-1].get("type") == "text"
+                    and thought.get("type") == "text"
+                ):
+                    thoughts[-1]["text"] = thoughts[-1].get("text", "") + thought.get(
+                        "text", ""
+                    )
+                else:
+                    thoughts.append(dict(thought))
+            return
+    chunks.append(dict(chunk))
+
+
+def _merge_delta_content(current, delta):
+    # Text deltas are joined as before. Reasoning models stream lists of chunks,
+    # which are collected as plain data so the whole answer can be serialised.
+    if not delta:
+        return current
+    if isinstance(delta, str):
+        if isinstance(current, list):
+            _append_chunk(current, {"type": "text", "text": delta})
+            return current
+        return (current or "") + delta
+    chunks = current if isinstance(current, list) else []
+    if isinstance(current, str) and current:
+        chunks = [{"type": "text", "text": current}]
+    for chunk in delta:
+        _append_chunk(
+            chunks,
+            chunk.model_dump(mode="json", exclude_none=True)
+            if hasattr(chunk, "model_dump")
+            else chunk,
+        )
+    return chunks
 
 
 def _accumulate_streaming_response(span, event_logger, llm_request_type, response):
@@ -205,26 +289,30 @@ def _accumulate_streaming_response(span, event_logger, llm_request_type, respons
     for res in response:
         yield res
 
-        if res.model:
-            accumulated_response.model = res.model
-        if res.usage:
-            accumulated_response.usage = res.usage
+        # Handle new CompletionEvent structure with .data attribute
+        chunk_data = res.data if hasattr(res, 'data') else res
+        if chunk_data.model:
+            accumulated_response.model = chunk_data.model
+        if chunk_data.usage:
+            accumulated_response.usage = chunk_data.usage
         # Id is the same for all chunks, so it's safe to overwrite it every time
-        if res.id:
-            accumulated_response.id = res.id
+        if chunk_data.id:
+            accumulated_response.id = chunk_data.id
 
-        for idx, choice in enumerate(res.choices):
+        for idx, choice in enumerate(chunk_data.choices):
             if len(accumulated_response.choices) <= idx:
                 accumulated_response.choices.append(
-                    ChatCompletionResponseChoice(
+                    ChatCompletionChoice(
                         index=idx,
-                        message=ChatMessage(role="assistant", content=""),
+                        message=AssistantMessage(role="assistant", content=""),
                         finish_reason=None,
                     )
                 )
 
             accumulated_response.choices[idx].finish_reason = choice.finish_reason
-            accumulated_response.choices[idx].message.content += choice.delta.content
+            accumulated_response.choices[idx].message.content = _merge_delta_content(
+                accumulated_response.choices[idx].message.content, choice.delta.content
+            )
             accumulated_response.choices[idx].message.role = choice.delta.role
 
     _handle_response(span, event_logger, llm_request_type, accumulated_response)
@@ -247,26 +335,30 @@ async def _aaccumulate_streaming_response(
     async for res in response:
         yield res
 
-        if res.model:
-            accumulated_response.model = res.model
-        if res.usage:
-            accumulated_response.usage = res.usage
+        # Handle new CompletionEvent structure with .data attribute
+        chunk_data = res.data if hasattr(res, 'data') else res
+        if chunk_data.model:
+            accumulated_response.model = chunk_data.model
+        if chunk_data.usage:
+            accumulated_response.usage = chunk_data.usage
         # Id is the same for all chunks, so it's safe to overwrite it every time
-        if res.id:
-            accumulated_response.id = res.id
+        if chunk_data.id:
+            accumulated_response.id = chunk_data.id
 
-        for idx, choice in enumerate(res.choices):
+        for idx, choice in enumerate(chunk_data.choices):
             if len(accumulated_response.choices) <= idx:
                 accumulated_response.choices.append(
-                    ChatCompletionResponseChoice(
+                    ChatCompletionChoice(
                         index=idx,
-                        message=ChatMessage(role="assistant", content=""),
+                        message=AssistantMessage(role="assistant", content=""),
                         finish_reason=None,
                     )
                 )
 
             accumulated_response.choices[idx].finish_reason = choice.finish_reason
-            accumulated_response.choices[idx].message.content += choice.delta.content
+            accumulated_response.choices[idx].message.content = _merge_delta_content(
+                accumulated_response.choices[idx].message.content, choice.delta.content
+            )
             accumulated_response.choices[idx].message.role = choice.delta.role
 
     _handle_response(span, event_logger, llm_request_type, accumulated_response)
@@ -287,9 +379,9 @@ def _with_tracer_wrapper(func):
 
 
 def _llm_request_type_by_method(method_name):
-    if method_name == "chat" or method_name == "chat_stream":
+    if method_name == "complete" or method_name == "stream":
         return LLMRequestTypeValues.CHAT
-    elif method_name == "embeddings":
+    elif method_name == "create":
         return LLMRequestTypeValues.EMBEDDING
     else:
         return LLMRequestTypeValues.UNKNOWN
@@ -301,7 +393,7 @@ def _emit_message_events(method_wrapped: str, args, kwargs, event_logger):
     if method_wrapped == "mistralai.chat":
         messages = args[0] if len(args) > 0 else kwargs.get("messages", [])
         for message in messages:
-            if isinstance(message, ChatMessage):
+            if isinstance(message, (UserMessage, AssistantMessage, SystemMessage)):
                 role = message.role
                 content = message.content
             elif isinstance(message, dict):
@@ -313,7 +405,7 @@ def _emit_message_events(method_wrapped: str, args, kwargs, event_logger):
 
     # Handle embedding events
     elif method_wrapped == "mistralai.embeddings":
-        embedding_input = args[0] if len(args) > 0 else kwargs.get("input", [])
+        embedding_input = args[0] if len(args) > 0 else (kwargs.get("input") or kwargs.get("inputs", []))
         if isinstance(embedding_input, str):
             emit_event(MessageEvent(content=embedding_input, role="user"), event_logger)
         elif isinstance(embedding_input, list):
@@ -331,7 +423,7 @@ def _emit_choice_events(
                 ChoiceEvent(
                     index=choice.index,
                     message={
-                        "content": choice.message.content,
+                        "content": _content_as_str(choice.message.content),
                         "role": choice.message.role or "assistant",
                     },
                     finish_reason=choice.finish_reason or "unknown",
@@ -398,14 +490,21 @@ def _wrap(
         name,
         kind=SpanKind.CLIENT,
         attributes={
-            SpanAttributes.LLM_SYSTEM: "MistralAI",
+            GenAIAttributes.GEN_AI_SYSTEM: "MistralAI",
             SpanAttributes.LLM_REQUEST_TYPE: llm_request_type.value,
         },
     )
 
     _handle_input(span, event_logger, args, kwargs, to_wrap)
 
-    response = wrapped(*args, **kwargs)
+    try:
+        response = wrapped(*args, **kwargs)
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.end()
+        raise
 
     if response:
         if to_wrap.get("streaming"):
@@ -444,17 +543,21 @@ async def _awrap(
         name,
         kind=SpanKind.CLIENT,
         attributes={
-            SpanAttributes.LLM_SYSTEM: "MistralAI",
+            GenAIAttributes.GEN_AI_SYSTEM: "MistralAI",
             SpanAttributes.LLM_REQUEST_TYPE: llm_request_type.value,
         },
     )
 
     _handle_input(span, event_logger, args, kwargs, to_wrap)
 
-    if to_wrap.get("streaming"):
-        response = wrapped(*args, **kwargs)
-    else:
+    try:
         response = await wrapped(*args, **kwargs)
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.end()
+        raise
 
     if response:
         if to_wrap.get("streaming"):
@@ -488,28 +591,30 @@ class MistralAiInstrumentor(BaseInstrumentor):
 
         event_logger = None
         if not Config.use_legacy_attributes:
-            event_logger_provider = kwargs.get("event_logger_provider")
-            event_logger = get_event_logger(
-                __name__, __version__, event_logger_provider=event_logger_provider
+            logger_provider = kwargs.get("logger_provider")
+            event_logger = get_logger(
+                __name__, __version__, logger_provider=logger_provider
             )
 
         for wrapped_method in WRAPPED_METHODS:
             wrap_method = wrapped_method.get("method")
+            module_name = wrapped_method.get("module")
+            # Wrap sync methods on the class
             wrap_function_wrapper(
-                "mistralai.client",
-                f"MistralClient.{wrap_method}",
+                f"mistralai.{module_name}",
+                f"{module_name.capitalize()}.{wrap_method}",
                 _wrap(tracer, event_logger, wrapped_method),
             )
+            # Wrap async methods on the class
             wrap_function_wrapper(
-                "mistralai.async_client",
-                f"MistralAsyncClient.{wrap_method}",
+                f"mistralai.{module_name}",
+                f"{module_name.capitalize()}.{wrap_method}_async",
                 _awrap(tracer, event_logger, wrapped_method),
             )
 
     def _uninstrument(self, **kwargs):
         for wrapped_method in WRAPPED_METHODS:
-            unwrap("mistralai.client.MistralClient", wrapped_method.get("method"))
-            unwrap(
-                "mistralai.async_client.MistralAsyncClient",
-                wrapped_method.get("method"),
-            )
+            wrap_method = wrapped_method.get("method")
+            module_name = wrapped_method.get("module")
+            unwrap(f"mistralai.{module_name}.{module_name.capitalize()}", wrap_method)
+            unwrap(f"mistralai.{module_name}.{module_name.capitalize()}", f"{wrap_method}_async")

@@ -5,10 +5,9 @@ from importlib.metadata import version
 
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.groq.config import Config
-from opentelemetry.semconv_ai import SpanAttributes
-
-GEN_AI_SYSTEM = "gen_ai.system"
-GEN_AI_SYSTEM_GROQ = "groq"
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
 
 _PYDANTIC_VERSION = version("pydantic")
 
@@ -21,9 +20,9 @@ def set_span_attribute(span, name, value):
 
 
 def should_send_prompts():
-    return (
-        os.getenv(TRACELOOP_TRACE_CONTENT) or "true"
-    ).lower() == "true" or context_api.get_value("override_enable_content_tracing")
+    return (os.getenv(TRACELOOP_TRACE_CONTENT) or "true").lower() == "true" or context_api.get_value(
+        "override_enable_content_tracing"
+    )
 
 
 def dont_throw(func):
@@ -59,15 +58,29 @@ def shared_metrics_attributes(response):
 
     return {
         **common_attributes,
-        GEN_AI_SYSTEM: GEN_AI_SYSTEM_GROQ,
-        SpanAttributes.LLM_RESPONSE_MODEL: response_dict.get("model"),
+        GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAIAttributes.GenAiProviderNameValues.GROQ.value,
+        GenAIAttributes.GEN_AI_RESPONSE_MODEL: response_dict.get("model"),
+    }
+
+
+@dont_throw
+def streaming_metrics_attributes(response_model):
+    """Metrics attributes for streaming responses, where no full response object exists yet.
+
+    response_model is the model the server reported on the chunks, falling
+    back to the requested model when the chunks carry none.
+    """
+    return {
+        **Config.get_common_metrics_attributes(),
+        GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAIAttributes.GenAiProviderNameValues.GROQ.value,
+        GenAIAttributes.GEN_AI_RESPONSE_MODEL: response_model,
     }
 
 
 @dont_throw
 def error_metrics_attributes(exception):
     return {
-        GEN_AI_SYSTEM: GEN_AI_SYSTEM_GROQ,
+        GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAIAttributes.GenAiProviderNameValues.GROQ.value,
         "error.type": exception.__class__.__name__,
     }
 

@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -8,10 +9,12 @@ from importlib.metadata import version
 
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.anthropic.config import Config
-from opentelemetry.semconv_ai import SpanAttributes
-
-GEN_AI_SYSTEM = "gen_ai.system"
-GEN_AI_SYSTEM_ANTHROPIC = "anthropic"
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
+    GenAiSystemValues,
+)
 _PYDANTIC_VERSION = version("pydantic")
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
@@ -167,11 +170,14 @@ async def ashared_metrics_attributes(response):
 
     common_attributes = Config.get_common_metrics_attributes()
 
-    return {
+    attrs = {
         **common_attributes,
-        GEN_AI_SYSTEM: GEN_AI_SYSTEM_ANTHROPIC,
-        SpanAttributes.LLM_RESPONSE_MODEL: model,
+        GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAiSystemValues.ANTHROPIC.value,
     }
+    # Only include model if not None — OTLP encoder rejects None attribute values
+    if model is not None:
+        attrs[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = model
+    return attrs
 
 
 @dont_throw
@@ -204,17 +210,20 @@ def shared_metrics_attributes(response):
 
     common_attributes = Config.get_common_metrics_attributes()
 
-    return {
+    attrs = {
         **common_attributes,
-        GEN_AI_SYSTEM: GEN_AI_SYSTEM_ANTHROPIC,
-        SpanAttributes.LLM_RESPONSE_MODEL: model,
+        GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAiSystemValues.ANTHROPIC.value,
     }
+    # Only include model if not None — OTLP encoder rejects None attribute values
+    if model is not None:
+        attrs[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = model
+    return attrs
 
 
 @dont_throw
 def error_metrics_attributes(exception):
     return {
-        GEN_AI_SYSTEM: GEN_AI_SYSTEM_ANTHROPIC,
+        GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAiSystemValues.ANTHROPIC.value,
         "error.type": exception.__class__.__name__,
     }
 
@@ -290,8 +299,16 @@ class JSONEncoder(json.JSONEncoder):
         if hasattr(o, "to_json"):
             return o.to_json()
 
-        if hasattr(o, "model_dump_json"):
-            return o.model_dump_json()
+        if hasattr(o, "model_dump"):
+            return o.model_dump()
+
+        if hasattr(o, "dict"):
+            dict_method = o.dict
+            if callable(dict_method) and not inspect.iscoroutinefunction(dict_method):
+                result = dict_method()
+                if not inspect.iscoroutine(result):
+                    return result
+                result.close()
 
         try:
             return str(o)

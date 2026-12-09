@@ -1,7 +1,9 @@
 import json
 
 import pytest
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
 
 from opentelemetry.instrumentation.bedrock import GuardrailMeters
 
@@ -92,16 +94,16 @@ def assert_guardrails(reader):
         for sm in rm.scope_metrics:
             for metric in sm.metrics:
 
-                if metric.name == GuardrailMeters.LLM_BEDROCK_GUARDRAIL_ACTIVATION:
+                if metric.name == GuardrailMeters.GEN_AI_BEDROCK_GUARDRAIL_ACTIVATION:
                     found_activations = True
                     for data_point in metric.data.data_points:
                         assert data_point.attributes["gen_ai.guardrail"] != ""
                         assert data_point.value > 0
 
-                if metric.name == GuardrailMeters.LLM_BEDROCK_GUARDRAIL_LATENCY:
+                if metric.name == GuardrailMeters.GEN_AI_BEDROCK_GUARDRAIL_LATENCY:
                     found_latency = True
                     for data_point in metric.data.data_points:
-                        assert data_point.attributes[SpanAttributes.LLM_TOKEN_TYPE] in [
+                        assert data_point.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE] in [
                             "output",
                             "input",
                         ]
@@ -112,19 +114,20 @@ def assert_guardrails(reader):
                         data_point.sum > 0 for data_point in metric.data.data_points
                     )
 
-                if metric.name == GuardrailMeters.LLM_BEDROCK_GUARDRAIL_COVERAGE:
+                if metric.name == GuardrailMeters.GEN_AI_BEDROCK_GUARDRAIL_COVERAGE:
                     found_coverage = True
                     for data_point in metric.data.data_points:
-                        assert data_point.attributes[SpanAttributes.LLM_TOKEN_TYPE] in [
+                        assert data_point.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE] in [
                             "output",
                             "input",
                         ]
                         assert data_point.value > 0
 
-                assert (
-                    metric.data.data_points[0].attributes[SpanAttributes.LLM_SYSTEM]
-                    == "bedrock"
-                )
+                if metric.name.startswith(("gen_ai.", "llm.")):
+                    assert (
+                        metric.data.data_points[0].attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME]
+                        == "aws.bedrock"
+                    )
 
     assert found_activations is True
     assert found_latency is True

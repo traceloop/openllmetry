@@ -1,10 +1,7 @@
 import json
 
 import pytest
-from opentelemetry.sdk._logs import LogData
-from opentelemetry.semconv._incubating.attributes import (
-    event_attributes as EventAttributes,
-)
+from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -43,7 +40,7 @@ There's a llama in my garden  What should I do? [/INST]"""
     spans = span_exporter.get_finished_spans()
 
     meta_span = spans[0]
-    assert meta_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == endpoint_name
+    assert meta_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == endpoint_name
     assert meta_span.attributes[SpanAttributes.TRACELOOP_ENTITY_INPUT] == body
 
     logs = log_exporter.get_finished_logs()
@@ -84,7 +81,7 @@ There's a llama in my garden  What should I do? [/INST]"""
     spans = span_exporter.get_finished_spans()
 
     meta_span = spans[0]
-    assert meta_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == endpoint_name
+    assert meta_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == endpoint_name
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -136,7 +133,7 @@ There's a llama in my garden  What should I do? [/INST]"""
     spans = span_exporter.get_finished_spans()
 
     meta_span = spans[0]
-    assert meta_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == endpoint_name
+    assert meta_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == endpoint_name
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -154,8 +151,8 @@ There's a llama in my garden  What should I do? [/INST]"""
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
-def assert_message_in_logs(log: LogData, event_name: str, expected_content: dict):
-    assert log.log_record.attributes.get(EventAttributes.EVENT_NAME) == event_name
+def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
+    assert log.log_record.event_name == event_name
     assert log.log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == "sagemaker"
 
     if not expected_content:

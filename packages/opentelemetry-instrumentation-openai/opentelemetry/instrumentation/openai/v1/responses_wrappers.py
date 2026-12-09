@@ -1,9 +1,69 @@
-import json
+import logging
 import pydantic
 import re
+import threading
 import time
+from typing import Any, Optional, Union
+from collections import OrderedDict
 
 from openai import AsyncStream, Stream
+from openai._legacy_response import LegacyAPIResponse
+from openai._response import APIResponse, AsyncAPIResponse
+from opentelemetry import context as context_api
+from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+    openai_attributes as OpenAIAttributes,
+)
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.trace import SpanKind, Span, StatusCode, Tracer
+from typing_extensions import NotRequired
+from wrapt import ObjectProxy
+
+from opentelemetry.instrumentation.openai.shared import (
+    _build_tool_def_dict,
+    _extract_model_name_from_provider_format,
+    _get_openai_base_url,
+    _parse_arguments,
+    _set_request_attributes,
+    _set_span_attribute,
+    _set_tool_definitions_json,
+    metric_shared_attributes,
+    model_as_dict,
+)
+from opentelemetry.instrumentation.openai.shared.config import Config
+
+from opentelemetry.instrumentation.openai.utils import (
+    _with_responses_telemetry_wrapper,
+    dont_throw,
+    json_dumps,
+    should_send_prompts,
+)
+
+
+def _get_openai_sentinel_types() -> tuple:
+    """Dynamically discover OpenAI sentinel types available in this SDK version.
+
+    OpenAI SDK uses sentinel objects (NOT_GIVEN, Omit) for unset optional parameters.
+    These types may not exist in older SDK versions, so we discover them at runtime.
+    """
+    sentinel_types = []
+    try:
+        from openai import NotGiven
+        sentinel_types.append(NotGiven)
+    except ImportError:
+        pass
+    try:
+        from openai import Omit
+        sentinel_types.append(Omit)
+    except ImportError:
+        pass
+    return tuple(sentinel_types)
+
+
+# Tuple of OpenAI sentinel types for isinstance() checks (empty if none available)
+_OPENAI_SENTINEL_TYPES: tuple = _get_openai_sentinel_types()
 
 # Conditional imports for backward compatibility
 try:
@@ -22,7 +82,7 @@ try:
     RESPONSES_AVAILABLE = True
 except ImportError:
     # Fallback types for older OpenAI SDK versions
-    from typing import Any, Dict, List, Union
+    from typing import Dict, List
 
     # Create basic fallback types
     FunctionToolParam = Dict[str, Any]
@@ -35,37 +95,27 @@ except ImportError:
     ResponseOutputMessageParam = Dict[str, Any]
     RESPONSES_AVAILABLE = False
 
-from openai._legacy_response import LegacyAPIResponse
-from opentelemetry import context as context_api
-from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
-from opentelemetry.semconv_ai import SpanAttributes
-from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
-    GEN_AI_COMPLETION,
-    GEN_AI_PROMPT,
-    GEN_AI_USAGE_INPUT_TOKENS,
-    GEN_AI_USAGE_OUTPUT_TOKENS,
-    GEN_AI_RESPONSE_ID,
-    GEN_AI_REQUEST_MODEL,
-    GEN_AI_RESPONSE_MODEL,
-    GEN_AI_SYSTEM,
-)
-from opentelemetry.trace import SpanKind, Span, StatusCode, Tracer
-from typing import Any, Optional, Union
-from typing_extensions import NotRequired
-
-from opentelemetry.instrumentation.openai.shared import (
-    _set_span_attribute,
-    model_as_dict,
-)
-
-from opentelemetry.instrumentation.openai.utils import (
-    _with_tracer_wrapper,
-    dont_throw,
-    should_send_prompts,
-)
+logger = logging.getLogger(__name__)
 
 SPAN_NAME = "openai.response"
+
+
+def _sanitize_sentinel_values(kwargs: dict) -> dict:
+    """Remove OpenAI sentinel values (NOT_GIVEN, Omit) from kwargs.
+
+    OpenAI SDK uses sentinel objects for unset optional parameters.
+    These don't have dict methods like .get(), causing errors when
+    code chains calls like kwargs.get("reasoning", {}).get("summary").
+
+    This removes sentinel values so the default (e.g., {}) is used instead
+    when calling .get() on the sanitized dict.
+
+    If no sentinel types are available (older SDK), returns kwargs unchanged.
+    """
+    if not _OPENAI_SENTINEL_TYPES:
+        return kwargs
+    return {k: v for k, v in kwargs.items()
+            if not isinstance(v, _OPENAI_SENTINEL_TYPES)}
 
 
 def prepare_input_param(input_param: ResponseInputItemParam) -> ResponseInputItemParam:
@@ -137,18 +187,149 @@ class TracedData(pydantic.BaseModel):
     request_reasoning_effort: Optional[str] = pydantic.Field(default=None)
     response_reasoning_effort: Optional[str] = pydantic.Field(default=None)
 
+    # OpenAI service tier
+    request_service_tier: Optional[str] = pydantic.Field(default=None)
+    response_service_tier: Optional[str] = pydantic.Field(default=None)
+
+    # Response status from Responses API ("completed", "incomplete", "failed", etc.)
+    response_status: Optional[str] = pydantic.Field(default=None)
+    # Reason from incomplete_details when status is "incomplete"
+    incomplete_reason: Optional[str] = pydantic.Field(default=None)
+
+    # Trace context - to maintain trace continuity across async operations
+    trace_context: Any = pydantic.Field(default=None)
+
+    # True only when this process created the response. One first seen by a retrieve(), e.g. another worker's,
+    # is not ours to record metrics for. False by default, so a path that forgets to set it can't double count.
+    started_here: bool = pydantic.Field(default=False)
+
+    # Whether the create streamed, so a retrieve() that finishes a background stream keeps its stream label
+    is_streaming: bool = pydantic.Field(default=False)
+
+    class Config:
+        arbitrary_types_allowed = True
+
 
 responses: dict[str, TracedData] = {}
 
+# Statuses after which a response never changes again, so its entry can be freed and its span emitted.
+_TERMINAL_STATUSES = frozenset({"completed", "incomplete", "failed", "cancelled"})
 
-def parse_response(response: Union[LegacyAPIResponse, Response]) -> Response:
-    if isinstance(response, LegacyAPIResponse):
+# IDs whose finished span was already emitted, so a later retrieve() doesn't emit a degraded duplicate.
+_MAX_TRACKED_COMPLETED_RESPONSES = 2048
+_completed_response_ids: "OrderedDict[str, None]" = OrderedDict()
+_completed_response_ids_lock = threading.Lock()
+
+
+def _mark_response_completed(response_id: str) -> None:
+    """Record response_id as finished, evicting the oldest IDs past the cap.
+
+    Caller must hold _completed_response_ids_lock.
+    """
+    _completed_response_ids[response_id] = None
+    while len(_completed_response_ids) > _MAX_TRACKED_COMPLETED_RESPONSES:
+        _completed_response_ids.popitem(last=False)
+
+
+def _record_traced_data(response_id: str, traced_data: TracedData, finished: bool) -> bool:
+    """Store an unfinished response, or mark it finished and drop its entry, in one locked step.
+
+    Returns True only for the first caller finishing response_id, which then emits its span.
+    Doing the write under the same lock stops a slower poll restoring stale data after completion.
+    """
+    with _completed_response_ids_lock:
+        if response_id in _completed_response_ids:
+            _completed_response_ids.move_to_end(response_id)
+            responses.pop(response_id, None)
+            return False
+        if not finished:
+            responses[response_id] = traced_data
+            return False
+        _mark_response_completed(response_id)
+        responses.pop(response_id, None)
+        return True
+
+
+def _claim_cancelled_response(response_id: str) -> Optional[TracedData]:
+    """Pop the entry for a cancelled response and mark it finished, so a later retrieve() can't restore it."""
+    with _completed_response_ids_lock:
+        if response_id in _completed_response_ids:
+            _completed_response_ids.move_to_end(response_id)
+        else:
+            _mark_response_completed(response_id)
+        return responses.pop(response_id, None)
+
+
+def _was_response_already_completed(response_id: str) -> bool:
+    """Return True if response_id's finished span was already emitted."""
+    with _completed_response_ids_lock:
+        return response_id in _completed_response_ids
+
+
+def _derive_finish_reason(traced_data: TracedData) -> str:
+    """Derive finish_reason from response.status instead of fabricating from block types.
+
+    Mapping:
+      completed + tool calls → "tool_call"
+      completed + no tool calls → "stop"
+      incomplete + max_output_tokens → "length"
+      incomplete + content_filter → "content_filter"
+      incomplete + other → "length"
+      failed → "error"
+      None/unknown → ""
+    """
+    status = traced_data.response_status
+    if not status:
+        return ""
+    if status == "completed":
+        if traced_data.output_blocks:
+            for block in traced_data.output_blocks.values():
+                block_dict = model_as_dict(block)
+                if block_dict.get("type") in (
+                    "function_call", "file_search_call", "web_search_call",
+                    "computer_call", "code_interpreter_call",
+                ):
+                    return "tool_call"
+        return "stop"
+    if status == "incomplete":
+        reason = traced_data.incomplete_reason
+        if reason == "content_filter":
+            return "content_filter"
+        return "length"
+    if status in ("failed", "cancelled"):
+        return "error"
+    return ""
+
+
+def parse_response(response: Union[LegacyAPIResponse, APIResponse, Response]) -> Response:
+    if isinstance(response, (LegacyAPIResponse, APIResponse)):
         return response.parse()
     return response
 
 
+async def async_parse_response(response: Union[LegacyAPIResponse, APIResponse, AsyncAPIResponse, Response]) -> Response:
+    if isinstance(response, AsyncAPIResponse):
+        return await response.parse()
+    return parse_response(response)
+
+
+def _report_unparseable_response(e: Exception) -> None:
+    """The instrumentation couldn't parse a raw response, so the call goes untraced.
+    Report it like `dont_throw` does, without marking the (successful) API call as an error."""
+    logger.debug("OpenLLMetry failed to parse the raw response; leaving the call untraced: %s", e)
+    try:
+        if Config.exception_logger:
+            Config.exception_logger(e)
+    except Exception:
+        pass  # a failing callback must not reach the caller either
+
+
 def get_tools_from_kwargs(kwargs: dict) -> list[ToolParam]:
     tools_input = kwargs.get("tools", [])
+    # Handle case where tools key exists but value is None
+    # (e.g., when wrappers like openai-guardrails pass tools=None)
+    if tools_input is None:
+        tools_input = []
     tools = []
 
     for tool in tools_input:
@@ -164,17 +345,17 @@ def get_tools_from_kwargs(kwargs: dict) -> list[ToolParam]:
 def process_content_block(
     block: dict[str, Any],
 ) -> dict[str, Any]:
-    # TODO: keep the original type once backend supports it
-    if block.get("type") in ["text", "input_text", "output_text"]:
+    block_type = block.get("type")
+    if block_type in ["text", "input_text", "output_text"]:
         return {"type": "text", "text": block.get("text")}
-    elif block.get("type") in ["image", "input_image", "output_image"]:
+    elif block_type in ["image", "input_image", "output_image"]:
         return {
             "type": "image",
             "image_url": block.get("image_url"),
             "detail": block.get("detail"),
             "file_id": block.get("file_id"),
         }
-    elif block.get("type") in ["file", "input_file", "output_file"]:
+    elif block_type in ["file", "input_file", "output_file"]:
         return {
             "type": "file",
             "file_id": block.get("file_id"),
@@ -185,258 +366,262 @@ def process_content_block(
 
 
 @dont_throw
+def prepare_kwargs_for_shared_attributes(kwargs):
+    """
+    Prepare kwargs for the shared _set_request_attributes function.
+    Maps responses API specific parameters to the common format.
+    """
+    prepared_kwargs = kwargs.copy()
+
+    # Map max_output_tokens to max_tokens for the shared function
+    if "max_output_tokens" in kwargs:
+        prepared_kwargs["max_tokens"] = kwargs["max_output_tokens"]
+
+    return prepared_kwargs
+
+
+def _set_responses_json_messages(traced_response: TracedData, span: Span):
+    """Set gen_ai.input.messages and gen_ai.output.messages as JSON.
+
+    finish_reason is derived from response.status via _derive_finish_reason(),
+    not fabricated from output block types.
+    """
+    # Build input messages
+    input_messages = []
+    if traced_response.instructions:
+        input_messages.append({
+            "role": "system",
+            "parts": [{"type": "text", "content": traced_response.instructions}],
+        })
+    if isinstance(traced_response.input, str):
+        input_messages.append({
+            "role": "user",
+            "parts": [{"type": "text", "content": traced_response.input}],
+        })
+    elif traced_response.input:
+        for block in traced_response.input:
+            block_dict = model_as_dict(block)
+            block_type = block_dict.get("type", "message")
+            if block_type == "message":
+                content = block_dict.get("content")
+                if is_validator_iterator(content):
+                    content = [process_content_block(b) for b in content]
+                parts = []
+                if isinstance(content, str):
+                    parts.append({"type": "text", "content": content})
+                elif isinstance(content, list):
+                    for item in content:
+                        if isinstance(item, dict):
+                            item_type = item.get("type", "")
+                            if item_type in ("text", "input_text", "output_text"):
+                                parts.append({"type": "text", "content": item.get("text", "")})
+                            elif item_type in ("image", "input_image", "output_image"):
+                                if item.get("image_url"):
+                                    parts.append({"type": "uri", "modality": "image", "uri": item.get("image_url")})
+                                elif item.get("file_id"):
+                                    parts.append({"type": "file", "modality": "image", "file_id": item.get("file_id")})
+                            elif item_type in ("file", "input_file", "output_file"):
+                                parts.append({
+                                    "type": "file",
+                                    "file_id": item.get("file_id"),
+                                    "filename": item.get("filename"),
+                                })
+                            else:
+                                # GenericPart for unrecognized types — preserve type, wrap content
+                                parts.append({"type": item_type or "unknown", "content": item})
+                        else:
+                            parts.append({"type": "text", "content": str(item)})
+                input_messages.append({
+                    "role": block_dict.get("role", "user"),
+                    "parts": parts,
+                })
+            elif block_type == "function_call":
+                input_messages.append({
+                    "role": "assistant",
+                    "parts": [{
+                        "type": "tool_call",
+                        "name": block_dict.get("name"),
+                        "id": block_dict.get("id") or block_dict.get("call_id"),
+                        "arguments": _parse_arguments(block_dict.get("arguments")),
+                    }],
+                })
+            elif block_type == "function_call_output":
+                input_messages.append({
+                    "role": "tool",
+                    "parts": [{
+                        "type": "tool_call_response",
+                        "id": block_dict.get("call_id"),
+                        "response": block_dict.get("output", ""),
+                    }],
+                })
+
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_INPUT_MESSAGES, json_dumps(input_messages))
+
+    # Build output messages
+    output_messages = []
+    if traced_response.output_blocks:
+        parts = []
+        if traced_response.output_text:
+            parts.append({"type": "text", "content": traced_response.output_text})
+        for block in traced_response.output_blocks.values():
+            block_dict = model_as_dict(block)
+            block_type = block_dict.get("type")
+            if block_type == "function_call":
+                parts.append({
+                    "type": "tool_call",
+                    "name": block_dict.get("name"),
+                    "id": block_dict.get("id"),
+                    "arguments": _parse_arguments(block_dict.get("arguments")),
+                })
+            elif block_type == "reasoning":
+                summary = block_dict.get("summary")
+                if summary is not None and summary != []:
+                    if isinstance(summary, (dict, list)):
+                        parts.append({"type": "reasoning", "content": json_dumps(summary)})
+                    else:
+                        parts.append({"type": "reasoning", "content": summary})
+        if parts:
+            output_messages.append({
+                "role": "assistant",
+                "parts": parts,
+                "finish_reason": _derive_finish_reason(traced_response),
+            })
+
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json_dumps(output_messages))
+
+    # Tool definitions as JSON
+    if traced_response.tools:
+        tool_defs = [
+            d for tp in traced_response.tools
+            if (d := _build_tool_def_dict(model_as_dict(tp)))
+        ]
+        _set_tool_definitions_json(span, tool_defs)
+
+
 def set_data_attributes(traced_response: TracedData, span: Span):
-    _set_span_attribute(span, GEN_AI_SYSTEM, "openai")
-    _set_span_attribute(span, GEN_AI_REQUEST_MODEL, traced_response.request_model)
-    _set_span_attribute(span, GEN_AI_RESPONSE_ID, traced_response.response_id)
-    _set_span_attribute(span, GEN_AI_RESPONSE_MODEL, traced_response.response_model)
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_OPERATION_NAME, "chat")
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_ID, traced_response.response_id)
+
+    response_model = _extract_model_name_from_provider_format(traced_response.response_model)
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, response_model)
+
+    _set_span_attribute(span, OpenAIAttributes.OPENAI_RESPONSE_SERVICE_TIER, traced_response.response_service_tier)
     if usage := traced_response.usage:
-        _set_span_attribute(span, GEN_AI_USAGE_INPUT_TOKENS, usage.input_tokens)
-        _set_span_attribute(span, GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens)
-        _set_span_attribute(
-            span, SpanAttributes.LLM_USAGE_TOTAL_TOKENS, usage.total_tokens
-        )
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, usage.input_tokens)
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens)
+        _set_span_attribute(span, SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS, usage.total_tokens)
+
         if usage.input_tokens_details:
             _set_span_attribute(
                 span,
-                SpanAttributes.LLM_USAGE_CACHE_READ_INPUT_TOKENS,
+                GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
                 usage.input_tokens_details.cached_tokens,
             )
 
-        # Usage - count of reasoning tokens
         reasoning_tokens = None
-        # Support both dict-style and object-style `usage`
         tokens_details = (
             usage.get("output_tokens_details") if isinstance(usage, dict)
             else getattr(usage, "output_tokens_details", None)
         )
-
         if tokens_details:
             reasoning_tokens = (
-                tokens_details.get("reasoning_tokens", None) if isinstance(tokens_details, dict)
+                tokens_details.get("reasoning_tokens") if isinstance(tokens_details, dict)
                 else getattr(tokens_details, "reasoning_tokens", None)
             )
+        _set_span_attribute(span, SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS, reasoning_tokens)
 
+    _set_span_attribute(
+        span,
+        SpanAttributes.GEN_AI_REQUEST_REASONING_SUMMARY,
+        traced_response.request_reasoning_summary,
+    )
+    _set_span_attribute(
+        span,
+        SpanAttributes.GEN_AI_REQUEST_REASONING_EFFORT,
+        traced_response.request_reasoning_effort,
+    )
+    _set_span_attribute(
+        span,
+        SpanAttributes.GEN_AI_RESPONSE_REASONING_EFFORT,
+        traced_response.response_reasoning_effort,
+    )
+
+    finish_reason = _derive_finish_reason(traced_response)
+    if finish_reason:
         _set_span_attribute(
             span,
-            SpanAttributes.LLM_USAGE_REASONING_TOKENS,
-            reasoning_tokens or 0,
+            GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS,
+            (finish_reason,),
         )
 
-    # Reasoning attributes
-    # Request - reasoning summary
-    _set_span_attribute(
-        span,
-        f"{SpanAttributes.LLM_REQUEST_REASONING_SUMMARY}",
-        traced_response.request_reasoning_summary or (),
-    )
-    # Request - reasoning effort
-    _set_span_attribute(
-        span,
-        f"{SpanAttributes.LLM_REQUEST_REASONING_EFFORT}",
-        traced_response.request_reasoning_effort or (),
-    )
-    # Response - reasoning effort
-    _set_span_attribute(
-        span,
-        f"{SpanAttributes.LLM_RESPONSE_REASONING_EFFORT}",
-        traced_response.response_reasoning_effort or (),
-    )
-
     if should_send_prompts():
-        prompt_index = 0
-        if traced_response.tools:
-            for i, tool_param in enumerate(traced_response.tools):
-                tool_dict = model_as_dict(tool_param)
-                description = tool_dict.get("description")
-                parameters = tool_dict.get("parameters")
-                name = tool_dict.get("name")
-                if parameters is None:
-                    continue
-                _set_span_attribute(
-                    span,
-                    f"{SpanAttributes.LLM_REQUEST_FUNCTIONS}.{i}.description",
-                    description,
-                )
-                _set_span_attribute(
-                    span,
-                    f"{SpanAttributes.LLM_REQUEST_FUNCTIONS}.{i}.parameters",
-                    json.dumps(parameters),
-                )
-                _set_span_attribute(
-                    span,
-                    f"{SpanAttributes.LLM_REQUEST_FUNCTIONS}.{i}.name",
-                    name,
-                )
-        if traced_response.instructions:
-            _set_span_attribute(
-                span,
-                f"{GEN_AI_PROMPT}.{prompt_index}.content",
-                traced_response.instructions,
-            )
-            _set_span_attribute(span, f"{GEN_AI_PROMPT}.{prompt_index}.role", "system")
-            prompt_index += 1
-
-        if isinstance(traced_response.input, str):
-            _set_span_attribute(
-                span, f"{GEN_AI_PROMPT}.{prompt_index}.content", traced_response.input
-            )
-            _set_span_attribute(span, f"{GEN_AI_PROMPT}.{prompt_index}.role", "user")
-            prompt_index += 1
-        else:
-            for block in traced_response.input:
-                block_dict = model_as_dict(block)
-                if block_dict.get("type", "message") == "message":
-                    content = block_dict.get("content")
-                    if is_validator_iterator(content):
-                        # we're after the actual call here, so we can consume the iterator
-                        content = [process_content_block(block) for block in content]
-                    try:
-                        stringified_content = (
-                            content if isinstance(content, str) else json.dumps(content)
-                        )
-                    except Exception:
-                        stringified_content = (
-                            str(content) if content is not None else ""
-                        )
-                    _set_span_attribute(
-                        span,
-                        f"{GEN_AI_PROMPT}.{prompt_index}.content",
-                        stringified_content,
-                    )
-                    _set_span_attribute(
-                        span,
-                        f"{GEN_AI_PROMPT}.{prompt_index}.role",
-                        block_dict.get("role"),
-                    )
-                    prompt_index += 1
-                elif block_dict.get("type") == "computer_call_output":
-                    _set_span_attribute(
-                        span, f"{GEN_AI_PROMPT}.{prompt_index}.role", "computer-call"
-                    )
-                    output_image_url = block_dict.get("output", {}).get("image_url")
-                    if output_image_url:
-                        _set_span_attribute(
-                            span,
-                            f"{GEN_AI_PROMPT}.{prompt_index}.content",
-                            json.dumps(
-                                [
-                                    {
-                                        "type": "image_url",
-                                        "image_url": {"url": output_image_url},
-                                    }
-                                ]
-                            ),
-                        )
-                    prompt_index += 1
-                elif block_dict.get("type") == "computer_call":
-                    _set_span_attribute(
-                        span, f"{GEN_AI_PROMPT}.{prompt_index}.role", "assistant"
-                    )
-                    call_content = {}
-                    if block_dict.get("id"):
-                        call_content["id"] = block_dict.get("id")
-                    if block_dict.get("call_id"):
-                        call_content["call_id"] = block_dict.get("call_id")
-                    if block_dict.get("action"):
-                        call_content["action"] = block_dict.get("action")
-                    _set_span_attribute(
-                        span,
-                        f"{GEN_AI_PROMPT}.{prompt_index}.content",
-                        json.dumps(call_content),
-                    )
-                    prompt_index += 1
-                # TODO: handle other block types
-
-        _set_span_attribute(span, f"{GEN_AI_COMPLETION}.0.role", "assistant")
-        if traced_response.output_text:
-            _set_span_attribute(
-                span, f"{GEN_AI_COMPLETION}.0.content", traced_response.output_text
-            )
-        tool_call_index = 0
-        for block in traced_response.output_blocks.values():
-            block_dict = model_as_dict(block)
-            if block_dict.get("type") == "message":
-                # either a refusal or handled in output_text above
-                continue
-            if block_dict.get("type") == "function_call":
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.id",
-                    block_dict.get("id"),
-                )
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.name",
-                    block_dict.get("name"),
-                )
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.arguments",
-                    block_dict.get("arguments"),
-                )
-                tool_call_index += 1
-            elif block_dict.get("type") == "file_search_call":
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.id",
-                    block_dict.get("id"),
-                )
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.name",
-                    "file_search_call",
-                )
-                tool_call_index += 1
-            elif block_dict.get("type") == "web_search_call":
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.id",
-                    block_dict.get("id"),
-                )
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.name",
-                    "web_search_call",
-                )
-                tool_call_index += 1
-            elif block_dict.get("type") == "computer_call":
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.id",
-                    block_dict.get("call_id"),
-                )
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.name",
-                    "computer_call",
-                )
-                _set_span_attribute(
-                    span,
-                    f"{GEN_AI_COMPLETION}.0.tool_calls.{tool_call_index}.arguments",
-                    json.dumps(block_dict.get("action")),
-                )
-                tool_call_index += 1
-            elif block_dict.get("type") == "reasoning":
-                _set_span_attribute(
-                    span, f"{GEN_AI_COMPLETION}.0.reasoning", block_dict.get("summary")
-                )
-            # TODO: handle other block types, in particular other calls
+        _set_responses_json_messages(traced_response, span)
 
 
 @dont_throw
-@_with_tracer_wrapper
-def responses_get_or_create_wrapper(tracer: Tracer, wrapped, instance, args, kwargs):
+def _record_metrics(
+    token_histogram,
+    duration_histogram,
+    instance,
+    start_time: int,
+    response_model: Optional[str],
+    usage=None,
+    is_streaming: bool = False,
+    error_type: Optional[str] = None,
+):
+    """Record one operation's duration (with error.type on failure) and its input/output token usage."""
+    attributes = metric_shared_attributes(
+        response_model=response_model,
+        operation="chat",
+        server_address=_get_openai_base_url(instance),
+        is_streaming=is_streaming,
+    )
+    if error_type:
+        attributes[ERROR_TYPE] = error_type
+    if duration_histogram:
+        duration_histogram.record((time.time_ns() - start_time) / 1e9, attributes=attributes)
+    if usage and token_histogram:
+        for token_type, count in (("input", usage.input_tokens), ("output", usage.output_tokens)):
+            token_histogram.record(
+                count, attributes={**attributes, GenAIAttributes.GEN_AI_TOKEN_TYPE: token_type}
+            )
+
+
+@dont_throw
+@_with_responses_telemetry_wrapper
+def responses_get_or_create_wrapper(
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
+):
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return wrapped(*args, **kwargs)
     start_time = time.time_ns()
 
+    # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
+    non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
+
     try:
         response = wrapped(*args, **kwargs)
         if isinstance(response, Stream):
-            return response
+            # Capture current trace context to maintain trace continuity
+            ctx = context_api.get_current()
+            span = tracer.start_span(
+                SPAN_NAME,
+                kind=SpanKind.CLIENT,
+                start_time=start_time,
+                context=ctx,
+            )
+            _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
+
+            return ResponseStream(
+                span=span,
+                response=response,
+                start_time=start_time,
+                request_kwargs=non_sentinel_kwargs,
+                tracer=tracer,
+                started_here=not is_poll,
+            )
     except Exception as e:
-        response_id = kwargs.get("response_id")
+        response_id = non_sentinel_kwargs.get("response_id")
         existing_data = {}
         if response_id and response_id in responses:
             existing_data = responses[response_id].model_dump()
@@ -445,62 +630,98 @@ def responses_get_or_create_wrapper(tracer: Tracer, wrapped, instance, args, kwa
                 start_time=existing_data.get("start_time", start_time),
                 response_id=response_id or "",
                 input=process_input(
-                    kwargs.get("input", existing_data.get("input", []))
+                    non_sentinel_kwargs.get("input", existing_data.get("input", []))
                 ),
-                instructions=kwargs.get(
+                instructions=non_sentinel_kwargs.get(
                     "instructions", existing_data.get("instructions")
                 ),
-                tools=get_tools_from_kwargs(kwargs) or existing_data.get("tools", []),
+                tools=get_tools_from_kwargs(non_sentinel_kwargs) or existing_data.get("tools", []),
                 output_blocks=existing_data.get("output_blocks", {}),
                 usage=existing_data.get("usage"),
-                output_text=kwargs.get(
+                output_text=non_sentinel_kwargs.get(
                     "output_text", existing_data.get("output_text", "")
                 ),
-                request_model=kwargs.get(
+                request_model=non_sentinel_kwargs.get(
                     "model", existing_data.get("request_model", "")
                 ),
                 response_model=existing_data.get("response_model", ""),
                 # Reasoning attributes
                 request_reasoning_summary=(
-                    kwargs.get("reasoning", {}).get(
+                    non_sentinel_kwargs.get("reasoning", {}).get(
                         "summary", existing_data.get("request_reasoning_summary")
                     )
                 ),
                 request_reasoning_effort=(
-                    kwargs.get("reasoning", {}).get(
+                    non_sentinel_kwargs.get("reasoning", {}).get(
                         "effort", existing_data.get("request_reasoning_effort")
                     )
                 ),
-                response_reasoning_effort=kwargs.get("reasoning", {}).get("effort"),
+                response_reasoning_effort=non_sentinel_kwargs.get("reasoning", {}).get("effort"),
+                request_service_tier=non_sentinel_kwargs.get("service_tier"),
+                response_service_tier=existing_data.get("response_service_tier"),
+                # Capture trace context to maintain continuity
+                trace_context=existing_data.get("trace_context", context_api.get_current()),
             )
         except Exception:
             traced_data = None
 
+        # Restore the original trace context to maintain trace continuity
+        ctx = (traced_data.trace_context if traced_data and traced_data.trace_context
+               else context_api.get_current())
         span = tracer.start_span(
             SPAN_NAME,
             kind=SpanKind.CLIENT,
             start_time=(
                 start_time if traced_data is None else int(traced_data.start_time)
             ),
+            context=ctx,
         )
+        _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)
         span.record_exception(e)
         span.set_status(StatusCode.ERROR, str(e))
         if traced_data:
             set_data_attributes(traced_data, span)
         span.end()
+        # A failed retrieve() poll is not the operation; it is counted once it reaches a terminal status.
+        if not is_poll:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                start_time,
+                non_sentinel_kwargs.get("model"),
+                is_streaming=bool(non_sentinel_kwargs.get("stream")),
+                error_type=e.__class__.__name__,
+            )
         raise
-    parsed_response = parse_response(response)
+    try:
+        parsed_response = parse_response(response)
+    except Exception as e:
+        # A raw response whose body can't be parsed goes untraced; the caller decides
+        # whether to `.parse()` it.
+        _report_unparseable_response(e)
+        return response
+    if isinstance(parsed_response, Stream):
+        # `.with_raw_response.create(stream=True, ...)`: `response` is a raw-response
+        # wrapper (e.g. LegacyAPIResponse) whose `.parse()` returns the `Stream` itself
+        # rather than a parsed `Response`, so there's no `.id`/`.output`/etc. to build a
+        # trace from here. The pre-parse `isinstance(response, Stream)` check above only
+        # catches the direct `.create(stream=True)` case; this call goes untraced instead
+        # of crashing.
+        return response
 
     existing_data = responses.get(parsed_response.id)
+    if existing_data is None and _was_response_already_completed(parsed_response.id):
+        return response
     if existing_data is None:
         existing_data = {}
     else:
         existing_data = existing_data.model_dump()
 
-    request_tools = get_tools_from_kwargs(kwargs)
+    request_tools = get_tools_from_kwargs(non_sentinel_kwargs)
 
-    merged_tools = existing_data.get("tools", []) + request_tools
+    merged_tools = (existing_data.get("tools") or []) + request_tools
 
     try:
         parsed_response_output_text = None
@@ -514,59 +735,104 @@ def responses_get_or_create_wrapper(tracer: Tracer, wrapped, instance, args, kwa
         traced_data = TracedData(
             start_time=existing_data.get("start_time", start_time),
             response_id=parsed_response.id,
-            input=process_input(existing_data.get("input", kwargs.get("input"))),
-            instructions=existing_data.get("instructions", kwargs.get("instructions")),
-            tools=merged_tools if merged_tools else None,
+            input=process_input(existing_data.get("input", non_sentinel_kwargs.get("input"))),
+            instructions=existing_data.get("instructions", non_sentinel_kwargs.get("instructions")),
+            tools=merged_tools,
             output_blocks={block.id: block for block in parsed_response.output}
             | existing_data.get("output_blocks", {}),
-            usage=existing_data.get("usage", parsed_response.usage),
+            # A queued background create stores usage=None, so take the polled usage then.
+            usage=existing_data.get("usage") or parsed_response.usage,
             output_text=existing_data.get("output_text", parsed_response_output_text),
-            request_model=existing_data.get("request_model", kwargs.get("model")),
+            request_model=existing_data.get("request_model", non_sentinel_kwargs.get("model")),
             response_model=existing_data.get("response_model", parsed_response.model),
             # Reasoning attributes
             request_reasoning_summary=(
-                kwargs.get("reasoning", {}).get(
+                non_sentinel_kwargs.get("reasoning", {}).get(
                     "summary", existing_data.get("request_reasoning_summary")
                 )
             ),
             request_reasoning_effort=(
-                kwargs.get("reasoning", {}).get(
+                non_sentinel_kwargs.get("reasoning", {}).get(
                     "effort", existing_data.get("request_reasoning_effort")
                 )
             ),
-            response_reasoning_effort=kwargs.get("reasoning", {}).get("effort"),
+            response_reasoning_effort=non_sentinel_kwargs.get("reasoning", {}).get("effort"),
+            request_service_tier=existing_data.get("request_service_tier", non_sentinel_kwargs.get("service_tier")),
+            response_service_tier=existing_data.get("response_service_tier", parsed_response.service_tier),
+            response_status=parsed_response.status,
+            incomplete_reason=(
+                getattr(parsed_response.incomplete_details, "reason", None)
+                if getattr(parsed_response, "incomplete_details", None) else None
+            ),
+            # Capture trace context to maintain continuity across async operations
+            trace_context=existing_data.get("trace_context", context_api.get_current()),
+            started_here=existing_data.get("started_here", not is_poll),
+            is_streaming=existing_data.get("is_streaming", False),
         )
-        responses[parsed_response.id] = traced_data
     except Exception:
         return response
 
-    if parsed_response.status == "completed":
+    if _record_traced_data(parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
+        # Restore the original trace context to maintain trace continuity
+        ctx = traced_data.trace_context if traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
             SPAN_NAME,
             kind=SpanKind.CLIENT,
             start_time=int(traced_data.start_time),
+            context=ctx,
         )
+        _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
         set_data_attributes(traced_data, span)
         span.end()
+        if traced_data.started_here:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(traced_data.start_time),
+                traced_data.response_model,
+                traced_data.usage,
+                is_streaming=traced_data.is_streaming,
+            )
 
     return response
 
 
 @dont_throw
-@_with_tracer_wrapper
+@_with_responses_telemetry_wrapper
 async def async_responses_get_or_create_wrapper(
-    tracer: Tracer, wrapped, instance, args, kwargs
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return await wrapped(*args, **kwargs)
     start_time = time.time_ns()
 
+    # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
+    non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
+
     try:
         response = await wrapped(*args, **kwargs)
         if isinstance(response, (Stream, AsyncStream)):
-            return response
+            # Capture current trace context to maintain trace continuity
+            ctx = context_api.get_current()
+            span = tracer.start_span(
+                SPAN_NAME,
+                kind=SpanKind.CLIENT,
+                start_time=start_time,
+                context=ctx,
+            )
+            _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
+
+            return ResponseStream(
+                span=span,
+                response=response,
+                start_time=start_time,
+                request_kwargs=non_sentinel_kwargs,
+                tracer=tracer,
+                started_here=not is_poll,
+            )
     except Exception as e:
-        response_id = kwargs.get("response_id")
+        response_id = non_sentinel_kwargs.get("response_id")
         existing_data = {}
         if response_id and response_id in responses:
             existing_data = responses[response_id].model_dump()
@@ -575,58 +841,95 @@ async def async_responses_get_or_create_wrapper(
                 start_time=existing_data.get("start_time", start_time),
                 response_id=response_id or "",
                 input=process_input(
-                    kwargs.get("input", existing_data.get("input", []))
+                    non_sentinel_kwargs.get("input", existing_data.get("input", []))
                 ),
-                instructions=kwargs.get(
+                instructions=non_sentinel_kwargs.get(
                     "instructions", existing_data.get("instructions", "")
                 ),
-                tools=get_tools_from_kwargs(kwargs) or existing_data.get("tools", []),
+                tools=get_tools_from_kwargs(non_sentinel_kwargs) or existing_data.get("tools", []),
                 output_blocks=existing_data.get("output_blocks", {}),
                 usage=existing_data.get("usage"),
-                output_text=kwargs.get("output_text", existing_data.get("output_text")),
-                request_model=kwargs.get("model", existing_data.get("request_model")),
+                output_text=non_sentinel_kwargs.get("output_text", existing_data.get("output_text")),
+                request_model=non_sentinel_kwargs.get("model", existing_data.get("request_model")),
                 response_model=existing_data.get("response_model"),
                 # Reasoning attributes
                 request_reasoning_summary=(
-                    kwargs.get("reasoning", {}).get(
+                    non_sentinel_kwargs.get("reasoning", {}).get(
                         "summary", existing_data.get("request_reasoning_summary")
                     )
                 ),
                 request_reasoning_effort=(
-                    kwargs.get("reasoning", {}).get(
+                    non_sentinel_kwargs.get("reasoning", {}).get(
                         "effort", existing_data.get("request_reasoning_effort")
                     )
                 ),
-                response_reasoning_effort=kwargs.get("reasoning", {}).get("effort"),
+                response_reasoning_effort=non_sentinel_kwargs.get("reasoning", {}).get("effort"),
+                request_service_tier=non_sentinel_kwargs.get("service_tier"),
+                response_service_tier=existing_data.get("response_service_tier"),
+                # Capture trace context to maintain continuity
+                trace_context=existing_data.get("trace_context", context_api.get_current()),
             )
         except Exception:
             traced_data = None
 
+        # Restore the original trace context to maintain trace continuity
+        ctx = (traced_data.trace_context if traced_data and traced_data.trace_context
+               else context_api.get_current())
         span = tracer.start_span(
             SPAN_NAME,
             kind=SpanKind.CLIENT,
             start_time=(
                 start_time if traced_data is None else int(traced_data.start_time)
             ),
+            context=ctx,
         )
+        _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)
         span.record_exception(e)
         span.set_status(StatusCode.ERROR, str(e))
         if traced_data:
             set_data_attributes(traced_data, span)
         span.end()
+        # A failed retrieve() poll is not the operation; it is counted once it reaches a terminal status.
+        if not is_poll:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                start_time,
+                non_sentinel_kwargs.get("model"),
+                is_streaming=bool(non_sentinel_kwargs.get("stream")),
+                error_type=e.__class__.__name__,
+            )
         raise
-    parsed_response = parse_response(response)
+    try:
+        parsed_response = await async_parse_response(response)
+    except Exception as e:
+        # A raw response whose body can't be parsed goes untraced; the caller decides
+        # whether to `.parse()` it.
+        _report_unparseable_response(e)
+        return response
+    if isinstance(parsed_response, (Stream, AsyncStream)):
+        # `.with_raw_response.create(stream=True, ...)`: `response` is a raw-response
+        # wrapper (e.g. LegacyAPIResponse/AsyncAPIResponse) whose `.parse()` returns the
+        # `Stream`/`AsyncStream` itself rather than a parsed `Response`, so there's no
+        # `.id`/`.output`/etc. to build a trace from here. The pre-parse
+        # `isinstance(response, (Stream, AsyncStream))` check above only catches the
+        # direct `.create(stream=True)` case; this call goes untraced instead of
+        # crashing. See https://github.com/traceloop/openllmetry/issues/4476.
+        return response
 
     existing_data = responses.get(parsed_response.id)
+    if existing_data is None and _was_response_already_completed(parsed_response.id):
+        return response
     if existing_data is None:
         existing_data = {}
     else:
         existing_data = existing_data.model_dump()
 
-    request_tools = get_tools_from_kwargs(kwargs)
+    request_tools = get_tools_from_kwargs(non_sentinel_kwargs)
 
-    merged_tools = existing_data.get("tools", []) + request_tools
+    merged_tools = (existing_data.get("tools") or []) + request_tools
 
     try:
         parsed_response_output_text = None
@@ -641,92 +944,402 @@ async def async_responses_get_or_create_wrapper(
         traced_data = TracedData(
             start_time=existing_data.get("start_time", start_time),
             response_id=parsed_response.id,
-            input=process_input(existing_data.get("input", kwargs.get("input"))),
-            instructions=existing_data.get("instructions", kwargs.get("instructions")),
-            tools=merged_tools if merged_tools else None,
+            input=process_input(existing_data.get("input", non_sentinel_kwargs.get("input"))),
+            instructions=existing_data.get("instructions", non_sentinel_kwargs.get("instructions")),
+            tools=merged_tools,
             output_blocks={block.id: block for block in parsed_response.output}
             | existing_data.get("output_blocks", {}),
-            usage=existing_data.get("usage", parsed_response.usage),
+            # A queued background create stores usage=None, so take the polled usage then.
+            usage=existing_data.get("usage") or parsed_response.usage,
             output_text=existing_data.get("output_text", parsed_response_output_text),
-            request_model=existing_data.get("request_model", kwargs.get("model")),
+            request_model=existing_data.get("request_model", non_sentinel_kwargs.get("model")),
             response_model=existing_data.get("response_model", parsed_response.model),
             # Reasoning attributes
             request_reasoning_summary=(
-                kwargs.get("reasoning", {}).get(
+                non_sentinel_kwargs.get("reasoning", {}).get(
                     "summary", existing_data.get("request_reasoning_summary")
                 )
             ),
             request_reasoning_effort=(
-                kwargs.get("reasoning", {}).get(
+                non_sentinel_kwargs.get("reasoning", {}).get(
                     "effort", existing_data.get("request_reasoning_effort")
                 )
             ),
-            response_reasoning_effort=kwargs.get("reasoning", {}).get("effort"),
+            response_reasoning_effort=non_sentinel_kwargs.get("reasoning", {}).get("effort"),
+            request_service_tier=existing_data.get("request_service_tier", non_sentinel_kwargs.get("service_tier")),
+            response_service_tier=existing_data.get("response_service_tier", parsed_response.service_tier),
+            response_status=parsed_response.status,
+            incomplete_reason=(
+                getattr(parsed_response.incomplete_details, "reason", None)
+                if getattr(parsed_response, "incomplete_details", None) else None
+            ),
+            # Capture trace context to maintain continuity across async operations
+            trace_context=existing_data.get("trace_context", context_api.get_current()),
+            started_here=existing_data.get("started_here", not is_poll),
+            is_streaming=existing_data.get("is_streaming", False),
         )
-        responses[parsed_response.id] = traced_data
     except Exception:
         return response
 
-    if parsed_response.status == "completed":
+    if _record_traced_data(parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
+        # Restore the original trace context to maintain trace continuity
+        ctx = traced_data.trace_context if traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
             SPAN_NAME,
             kind=SpanKind.CLIENT,
             start_time=int(traced_data.start_time),
+            context=ctx,
         )
+        _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
         set_data_attributes(traced_data, span)
         span.end()
+        if traced_data.started_here:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(traced_data.start_time),
+                traced_data.response_model,
+                traced_data.usage,
+                is_streaming=traced_data.is_streaming,
+            )
 
     return response
 
 
 @dont_throw
-@_with_tracer_wrapper
-def responses_cancel_wrapper(tracer: Tracer, wrapped, instance, args, kwargs):
+@_with_responses_telemetry_wrapper
+def responses_cancel_wrapper(
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
+):
+    # is_poll is unused: a cancel always ends the operation.
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return wrapped(*args, **kwargs)
+
+    non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
 
     response = wrapped(*args, **kwargs)
     if isinstance(response, Stream):
         return response
-    parsed_response = parse_response(response)
-    existing_data = responses.pop(parsed_response.id, None)
+    try:
+        parsed_response = parse_response(response)
+    except Exception as e:
+        _report_unparseable_response(e)
+        return response
+    existing_data = _claim_cancelled_response(parsed_response.id)
     if existing_data is not None:
+        # Restore the original trace context to maintain trace continuity
+        ctx = existing_data.trace_context if existing_data.trace_context else context_api.get_current()
         span = tracer.start_span(
             SPAN_NAME,
             kind=SpanKind.CLIENT,
             start_time=existing_data.start_time,
             record_exception=True,
+            context=ctx,
         )
+        _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
         span.record_exception(Exception("Response cancelled"))
         set_data_attributes(existing_data, span)
         span.end()
+        if existing_data.started_here:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(existing_data.start_time),
+                existing_data.response_model or parsed_response.model,
+                # The response may have finished just before the cancel, so take the usage it returned
+                existing_data.usage or parsed_response.usage,
+                is_streaming=existing_data.is_streaming,
+            )
     return response
 
 
 @dont_throw
-@_with_tracer_wrapper
+@_with_responses_telemetry_wrapper
 async def async_responses_cancel_wrapper(
-    tracer: Tracer, wrapped, instance, args, kwargs
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
+    # is_poll is unused: a cancel always ends the operation.
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return await wrapped(*args, **kwargs)
+
+    non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
 
     response = await wrapped(*args, **kwargs)
     if isinstance(response, (Stream, AsyncStream)):
         return response
-    parsed_response = parse_response(response)
-    existing_data = responses.pop(parsed_response.id, None)
+    try:
+        parsed_response = await async_parse_response(response)
+    except Exception as e:
+        _report_unparseable_response(e)
+        return response
+    existing_data = _claim_cancelled_response(parsed_response.id)
     if existing_data is not None:
+        # Restore the original trace context to maintain trace continuity
+        ctx = existing_data.trace_context if existing_data.trace_context else context_api.get_current()
         span = tracer.start_span(
             SPAN_NAME,
             kind=SpanKind.CLIENT,
             start_time=existing_data.start_time,
             record_exception=True,
+            context=ctx,
         )
+        _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
         span.record_exception(Exception("Response cancelled"))
         set_data_attributes(existing_data, span)
         span.end()
+        if existing_data.started_here:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(existing_data.start_time),
+                existing_data.response_model or parsed_response.model,
+                # The response may have finished just before the cancel, so take the usage it returned
+                existing_data.usage or parsed_response.usage,
+                is_streaming=existing_data.is_streaming,
+            )
     return response
 
 
-# TODO: build streaming responses
+class ResponseStream(ObjectProxy):
+    """Proxy class for streaming responses to capture telemetry data"""
+
+    _span = None
+    _start_time = None
+    _request_kwargs = None
+    _tracer = None
+    _traced_data = None
+
+    def __init__(
+        self,
+        span,
+        response,
+        start_time=None,
+        request_kwargs=None,
+        tracer=None,
+        traced_data=None,
+        started_here=False,
+    ):
+        super().__init__(response)
+        self._span = span
+        self._start_time = start_time
+        # Filter sentinel values (defensive, in case called directly without prior filtering)
+        self._request_kwargs = _sanitize_sentinel_values(request_kwargs or {})
+        self._tracer = tracer
+        self._traced_data = traced_data or TracedData(
+            start_time=start_time,
+            response_id="",
+            input=process_input(self._request_kwargs.get("input", [])),
+            instructions=self._request_kwargs.get("instructions"),
+            tools=get_tools_from_kwargs(self._request_kwargs),
+            output_blocks={},
+            usage=None,
+            output_text="",
+            request_model=self._request_kwargs.get("model", ""),
+            response_model="",
+            request_reasoning_summary=self._request_kwargs.get("reasoning", {}).get(
+                "summary"
+            ),
+            request_reasoning_effort=self._request_kwargs.get("reasoning", {}).get(
+                "effort"
+            ),
+            response_reasoning_effort=None,
+            request_service_tier=self._request_kwargs.get("service_tier"),
+            response_service_tier=None,
+            started_here=started_here,
+            is_streaming=True,
+        )
+
+        self._complete_response_data = None
+        self._output_text = ""
+
+        self._cleanup_completed = False
+        self._cleanup_lock = threading.Lock()
+
+    def __del__(self):
+        """Cleanup when object is garbage collected"""
+        if hasattr(self, "_cleanup_completed") and not self._cleanup_completed:
+            self._ensure_cleanup()
+
+    def __enter__(self):
+        """Context manager entry"""
+        if hasattr(self.__wrapped__, "__enter__"):
+            self.__wrapped__.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Context manager exit"""
+        suppress = False
+        try:
+            if exc_type is not None:
+                self._handle_exception(exc_val)
+            else:
+                self._process_complete_response()
+        finally:
+            if hasattr(self.__wrapped__, "__exit__"):
+                suppress = bool(self.__wrapped__.__exit__(exc_type, exc_val, exc_tb))
+        return suppress
+
+    async def __aenter__(self):
+        """Async context manager entry"""
+        if hasattr(self.__wrapped__, "__aenter__"):
+            await self.__wrapped__.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        """Async context manager exit"""
+        suppress = False
+        try:
+            if exc_type is not None:
+                self._handle_exception(exc_val)
+            else:
+                self._process_complete_response()
+        finally:
+            if hasattr(self.__wrapped__, "__aexit__"):
+                suppress = bool(await self.__wrapped__.__aexit__(exc_type, exc_val, exc_tb))
+        return suppress
+
+    def close(self):
+        self._ensure_cleanup()
+        if hasattr(self.__wrapped__, "close"):
+            return self.__wrapped__.close()
+
+    async def aclose(self):
+        self._ensure_cleanup()
+        if hasattr(self.__wrapped__, "aclose"):
+            return await self.__wrapped__.aclose()
+
+    def __iter__(self):
+        """Synchronous iterator"""
+        return self
+
+    def __next__(self):
+        """Synchronous iteration"""
+        try:
+            chunk = self.__wrapped__.__next__()
+        except StopIteration:
+            self._process_complete_response()
+            raise
+        except Exception as e:
+            self._handle_exception(e)
+            raise
+        else:
+            self._process_chunk(chunk)
+            return chunk
+
+    def __aiter__(self):
+        """Async iterator"""
+        return self
+
+    async def __anext__(self):
+        """Async iteration"""
+        try:
+            chunk = await self.__wrapped__.__anext__()
+        except StopAsyncIteration:
+            self._process_complete_response()
+            raise
+        except Exception as e:
+            self._handle_exception(e)
+            raise
+        else:
+            self._process_chunk(chunk)
+            return chunk
+
+    def _process_chunk(self, chunk):
+        """Process a streaming chunk"""
+        if hasattr(chunk, "type"):
+            if chunk.type == "response.output_text.delta":
+                if hasattr(chunk, "delta") and chunk.delta:
+                    self._output_text += chunk.delta
+            elif chunk.type == "response.completed" and hasattr(chunk, "response"):
+                self._complete_response_data = chunk.response
+
+        if hasattr(chunk, "delta"):
+            if hasattr(chunk.delta, "text") and chunk.delta.text:
+                self._output_text += chunk.delta.text
+
+        if hasattr(chunk, "response") and chunk.response:
+            self._complete_response_data = chunk.response
+
+    @dont_throw
+    def _process_complete_response(self):
+        """Process the complete response and emit span"""
+        with self._cleanup_lock:
+            if self._cleanup_completed:
+                return
+
+            try:
+                if self._complete_response_data:
+                    parsed_response = parse_response(self._complete_response_data)
+
+                    self._traced_data.response_id = parsed_response.id
+                    self._traced_data.response_model = parsed_response.model
+                    self._traced_data.output_text = self._output_text
+                    self._traced_data.response_status = parsed_response.status
+                    self._traced_data.incomplete_reason = (
+                        getattr(parsed_response.incomplete_details, "reason", None)
+                        if getattr(parsed_response, "incomplete_details", None) else None
+                    )
+
+                    if parsed_response.usage:
+                        self._traced_data.usage = parsed_response.usage
+
+                    if parsed_response.output:
+                        self._traced_data.output_blocks = {
+                            block.id: block for block in parsed_response.output
+                        }
+
+                    # Only an unfinished background stream keeps its entry, so a later retrieve() can merge
+                    # the original request; nothing can resume any other stream.
+                    finished = (
+                        parsed_response.status in _TERMINAL_STATUSES
+                        or not self._request_kwargs.get("background")
+                    )
+                    _record_traced_data(parsed_response.id, self._traced_data, finished)
+
+                set_data_attributes(self._traced_data, self._span)
+                self._span.set_status(StatusCode.OK)
+                self._span.end()
+                self._cleanup_completed = True
+
+            except Exception as e:
+                if self._span and self._span.is_recording():
+                    self._span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+                    self._span.set_status(StatusCode.ERROR, str(e))
+                    self._span.end()
+                self._cleanup_completed = True
+
+    @dont_throw
+    def _handle_exception(self, exception):
+        """Handle exceptions during streaming"""
+        with self._cleanup_lock:
+            if self._cleanup_completed:
+                return
+
+            if self._span and self._span.is_recording():
+                self._span.set_attribute(ERROR_TYPE, exception.__class__.__name__)
+                self._span.record_exception(exception)
+                self._span.set_status(StatusCode.ERROR, str(exception))
+                self._span.end()
+
+            self._cleanup_completed = True
+
+    @dont_throw
+    def _ensure_cleanup(self):
+        """Ensure cleanup happens even if stream is not fully consumed"""
+        with self._cleanup_lock:
+            if self._cleanup_completed:
+                return
+
+            try:
+                if self._span and self._span.is_recording():
+                    set_data_attributes(self._traced_data, self._span)
+                    self._span.set_status(StatusCode.OK)
+                    self._span.end()
+
+                self._cleanup_completed = True
+
+            except Exception:
+                self._cleanup_completed = True

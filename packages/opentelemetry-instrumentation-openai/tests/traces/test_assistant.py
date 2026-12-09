@@ -1,14 +1,12 @@
 import pytest
 from openai import AssistantEventHandler
-from opentelemetry.sdk._logs import LogData
-from opentelemetry.semconv._incubating.attributes import (
-    event_attributes as EventAttributes,
-)
+from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
-from opentelemetry.semconv_ai import SpanAttributes
 from typing_extensions import override
+
+from .utils import get_input_messages, get_output_messages
 
 
 @pytest.fixture
@@ -17,7 +15,7 @@ def assistant(openai_client):
         name="Math Tutor",
         instructions="You are a personal math tutor. Write and run code to answer math questions.",
         tools=[{"type": "code_interpreter"}],
-        model="gpt-4-turbo-preview",
+        model="gpt-4o-mini",
     )
 
 
@@ -59,55 +57,41 @@ def test_new_assistant(
         "openai.assistant.run",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "You are a personal math tutor. Write and run code to answer math questions."
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "system"
+    assert input_messages[0]["parts"][0]["content"] == (
+        "You are a personal math tutor."
+        " Write and run code to answer math questions."
     )
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "system"
-    assert (
-        open_ai_span.attributes.get(f"{SpanAttributes.LLM_PROMPTS}.1.content")
-        == "Please address the user as Jane Doe. The user has a premium account."
+    assert input_messages[1]["role"] == "system"
+    assert input_messages[1]["parts"][0]["content"] == (
+        "Please address the user as Jane Doe."
+        " The user has a premium account."
     )
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.role"] == "system"
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.2.role"] == "user"
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.2.content"]
-        == user_message
-    )
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 145
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 155
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert input_messages[2]["role"] == "user"
+    assert input_messages[2]["parts"][0]["content"] == user_message
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 89
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
-    completion_index = 0
-    for message in messages.data:
-        if message.role in ["user", "system"]:
-            continue
+    output_messages = get_output_messages(open_ai_span)
+    assistant_messages = [m for m in messages.data if m.role not in ["user", "system"]]
+    for idx, message in enumerate(assistant_messages):
+        assert output_messages[idx]["role"] == message.role
+        assert output_messages[idx]["parts"][0]["content"] == message.content[0].text.value
         assert (
-            open_ai_span.attributes[
-                f"{SpanAttributes.LLM_COMPLETIONS}.{completion_index}.content"
-            ]
-            == message.content[0].text.value
-        )
-        assert (
-            open_ai_span.attributes[
-                f"{SpanAttributes.LLM_COMPLETIONS}.{completion_index}.role"
-            ]
-            == message.role
-        )
-        assert (
-            open_ai_span.attributes[f"gen_ai.response.{completion_index}.id"]
+            open_ai_span.attributes[f"gen_ai.response.{idx}.id"]
             == message.id
         )
-        completion_index += 1
 
     logs = log_exporter.get_finished_logs()
     assert (
@@ -156,19 +140,19 @@ def test_new_assistant_with_events_with_content(
         "openai.assistant.run",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
 
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 145
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 155
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 88
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 4
@@ -237,18 +221,18 @@ def test_new_assistant_with_events_with_no_content(
         "openai.assistant.run",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 145
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 155
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 88
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 4
@@ -301,46 +285,35 @@ def test_new_assistant_with_polling(
         "openai.assistant.run",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes["llm.request.type"] == "chat"
-    assert open_ai_span.attributes["gen_ai.request.model"] == "gpt-4-turbo-preview"
-    assert open_ai_span.attributes["gen_ai.response.model"] == "gpt-4-turbo-preview"
-    assert (
-        open_ai_span.attributes["gen_ai.prompt.0.content"]
-        == "You are a personal math tutor. Write and run code to answer math questions."
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
+    assert open_ai_span.attributes["gen_ai.request.model"] == "gpt-4o-mini"
+    assert open_ai_span.attributes["gen_ai.response.model"] == "gpt-4o-mini"
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "system"
+    assert input_messages[0]["parts"][0]["content"] == (
+        "You are a personal math tutor."
+        " Write and run code to answer math questions."
     )
-    assert open_ai_span.attributes["gen_ai.prompt.0.role"] == "system"
-    assert (
-        open_ai_span.attributes.get("gen_ai.prompt.1.content")
-        == "Please address the user as Jane Doe. The user has a premium account."
+    assert input_messages[1]["role"] == "system"
+    assert input_messages[1]["parts"][0]["content"] == (
+        "Please address the user as Jane Doe."
+        " The user has a premium account."
     )
-    assert open_ai_span.attributes["gen_ai.prompt.1.role"] == "system"
-    assert open_ai_span.attributes["gen_ai.prompt.2.role"] == "user"
-    assert open_ai_span.attributes["gen_ai.prompt.2.content"] == user_message
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 374
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 86
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert input_messages[2]["role"] == "user"
+    assert input_messages[2]["parts"][0]["content"] == user_message
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 88
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
-    completion_index = 0
-    for message in messages.data:
-        if message.role in ["user", "system"]:
-            continue
+    output_messages = get_output_messages(open_ai_span)
+    assistant_messages = [m for m in messages.data if m.role not in ["user", "system"]]
+    for idx, message in enumerate(assistant_messages):
+        assert output_messages[idx]["role"] == message.role
+        assert output_messages[idx]["parts"][0]["content"] == message.content[0].text.value
         assert (
-            open_ai_span.attributes[
-                f"{SpanAttributes.LLM_COMPLETIONS}.{completion_index}.content"
-            ]
-            == message.content[0].text.value
-        )
-        assert (
-            open_ai_span.attributes[
-                f"{SpanAttributes.LLM_COMPLETIONS}.{completion_index}.role"
-            ]
-            == message.role
-        )
-        assert (
-            open_ai_span.attributes[f"gen_ai.response.{completion_index}.id"]
+            open_ai_span.attributes[f"gen_ai.response.{idx}.id"]
             == message.id
         )
-        completion_index += 1
 
     logs = log_exporter.get_finished_logs()
     assert (
@@ -381,12 +354,12 @@ def test_new_assistant_with_polling_with_events_with_content(
         "openai.assistant.run",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes["llm.request.type"] == "chat"
-    assert open_ai_span.attributes["gen_ai.request.model"] == "gpt-4-turbo-preview"
-    assert open_ai_span.attributes["gen_ai.response.model"] == "gpt-4-turbo-preview"
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 374
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 86
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
+    assert open_ai_span.attributes["gen_ai.request.model"] == "gpt-4o-mini"
+    assert open_ai_span.attributes["gen_ai.response.model"] == "gpt-4o-mini"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 376
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 83
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 4
@@ -455,12 +428,12 @@ def test_new_assistant_with_polling_with_events_with_no_content(
         "openai.assistant.run",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes["llm.request.type"] == "chat"
-    assert open_ai_span.attributes["gen_ai.request.model"] == "gpt-4-turbo-preview"
-    assert open_ai_span.attributes["gen_ai.response.model"] == "gpt-4-turbo-preview"
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 374
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 86
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
+    assert open_ai_span.attributes["gen_ai.request.model"] == "gpt-4o-mini"
+    assert open_ai_span.attributes["gen_ai.response.model"] == "gpt-4o-mini"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 89
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 4
@@ -495,7 +468,7 @@ def test_existing_assistant(
 
     run = openai_client.beta.threads.runs.create(
         thread_id=thread.id,
-        assistant_id="asst_rr3RGZE5iqoMCxqFOpb7AZmr",
+        assistant_id="asst_D2BqLQ9rNgOjd5A3NpS9m9s4",
         instructions="Please address the user as Jane Doe. The user has a premium account.",
     )
 
@@ -519,50 +492,39 @@ def test_existing_assistant(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "You are a personal math tutor. Write and run code to answer math questions."
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "system"
+    assert input_messages[0]["parts"][0]["content"] == (
+        "You are a personal math tutor."
+        " Write and run code to answer math questions."
     )
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "system"
-    assert (
-        open_ai_span.attributes.get(f"{SpanAttributes.LLM_PROMPTS}.1.content")
-        == "Please address the user as Jane Doe. The user has a premium account."
+    assert input_messages[1]["role"] == "system"
+    assert input_messages[1]["parts"][0]["content"] == (
+        "Please address the user as Jane Doe."
+        " The user has a premium account."
     )
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.role"] == "system"
-    assert open_ai_span.attributes["gen_ai.prompt.2.role"] == "user"
-    assert open_ai_span.attributes["gen_ai.prompt.2.content"] == user_message
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 639
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 170
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert input_messages[2]["role"] == "user"
+    assert input_messages[2]["parts"][0]["content"] == user_message
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 88
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
-    completion_index = 0
-    for message in messages.data:
-        if message.role in ["user", "system"]:
-            continue
+    output_messages = get_output_messages(open_ai_span)
+    assistant_messages = [m for m in messages.data if m.role not in ["user", "system"]]
+    for idx, message in enumerate(assistant_messages):
+        assert output_messages[idx]["role"] == message.role
+        assert output_messages[idx]["parts"][0]["content"] == message.content[0].text.value
         assert (
-            open_ai_span.attributes[
-                f"{SpanAttributes.LLM_COMPLETIONS}.{completion_index}.content"
-            ]
-            == message.content[0].text.value
-        )
-        assert (
-            open_ai_span.attributes[
-                f"{SpanAttributes.LLM_COMPLETIONS}.{completion_index}.role"
-            ]
-            == message.role
-        )
-        assert (
-            open_ai_span.attributes[f"gen_ai.response.{completion_index}.id"]
+            open_ai_span.attributes[f"gen_ai.response.{idx}.id"]
             == message.id
         )
-        completion_index += 1
 
     logs = log_exporter.get_finished_logs()
     assert (
@@ -585,7 +547,7 @@ def test_existing_assistant_with_events_with_content(
 
     run = openai_client.beta.threads.runs.create(
         thread_id=thread.id,
-        assistant_id="asst_rr3RGZE5iqoMCxqFOpb7AZmr",
+        assistant_id="asst_D2BqLQ9rNgOjd5A3NpS9m9s4",
         instructions="Please address the user as Jane Doe. The user has a premium account.",
     )
 
@@ -609,20 +571,20 @@ def test_existing_assistant_with_events_with_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
 
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 639
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 170
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 88
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
-    assert len(logs) == 5
+    assert len(logs) == 4
 
     # Validate run system message Event
     assert_message_in_logs(
@@ -650,21 +612,13 @@ def test_existing_assistant_with_events_with_content(
         {"content": user_message},
     )
 
-    # Validate the first ai response
+    # Validate the ai response
     choice_event = {
         "index": 0,
         "finish_reason": "unknown",
-        "message": {"content": messages.data[-2].content[0].text.value},
-    }
-    assert_message_in_logs(logs[3], "gen_ai.choice", choice_event)
-
-    # Validate the second ai response
-    choice_event = {
-        "index": 1,
-        "finish_reason": "unknown",
         "message": {"content": messages.data[-1].content[0].text.value},
     }
-    assert_message_in_logs(logs[4], "gen_ai.choice", choice_event)
+    assert_message_in_logs(logs[3], "gen_ai.choice", choice_event)
 
 
 @pytest.mark.vcr
@@ -682,7 +636,7 @@ def test_existing_assistant_with_events_with_no_content(
 
     run = openai_client.beta.threads.runs.create(
         thread_id=thread.id,
-        assistant_id="asst_rr3RGZE5iqoMCxqFOpb7AZmr",
+        assistant_id="asst_D2BqLQ9rNgOjd5A3NpS9m9s4",
         instructions="Please address the user as Jane Doe. The user has a premium account.",
     )
 
@@ -704,20 +658,20 @@ def test_existing_assistant_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
 
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 639
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 170
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 89
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
-    assert len(logs) == 5
+    assert len(logs) == 4
 
     # Validate run system message Event
     assert_message_in_logs(logs[0], "gen_ai.system.message", {})
@@ -729,13 +683,9 @@ def test_existing_assistant_with_events_with_no_content(
     user_message_log = logs[2]
     assert_message_in_logs(user_message_log, "gen_ai.user.message", {})
 
-    # Validate the first ai response
+    # Validate the ai response
     choice_event = {"index": 0, "finish_reason": "unknown", "message": {}}
     assert_message_in_logs(logs[3], "gen_ai.choice", choice_event)
-
-    # Validate the second ai response
-    choice_event = {"index": 1, "finish_reason": "unknown", "message": {}}
-    assert_message_in_logs(logs[4], "gen_ai.choice", choice_event)
 
 
 @pytest.mark.vcr
@@ -775,39 +725,35 @@ def test_streaming_new_assistant(
         "openai.assistant.run_stream",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "You are a personal math tutor. Write and run code to answer math questions."
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "system"
+    assert input_messages[0]["parts"][0]["content"] == (
+        "You are a personal math tutor."
+        " Write and run code to answer math questions."
     )
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "system"
-    assert (
-        open_ai_span.attributes.get(f"{SpanAttributes.LLM_PROMPTS}.1.content")
-        == "Please address the user as Jane Doe. The user has a premium account."
+    assert input_messages[1]["role"] == "system"
+    assert input_messages[1]["parts"][0]["content"] == (
+        "Please address the user as Jane Doe."
+        " The user has a premium account."
     )
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.role"] == "system"
 
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 790
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 225
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 88
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
+    output_messages = get_output_messages(open_ai_span)
     for idx, message in enumerate(assistant_messages):
-        assert (
-            open_ai_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.{idx}.content"]
-            == message
-        )
-        assert (
-            open_ai_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.{idx}.role"]
-            == "assistant"
-        )
+        assert output_messages[idx]["role"] == "assistant"
+        assert output_messages[idx]["parts"][0]["content"] == message
         assert open_ai_span.attributes[f"gen_ai.response.{idx}.id"].startswith("msg")
 
     logs = log_exporter.get_finished_logs()
@@ -853,22 +799,22 @@ def test_streaming_new_assistant_with_events_with_content(
         "openai.assistant.run_stream",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
 
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 790
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 225
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 89
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
-    assert len(logs) == 4
+    assert len(logs) == 3
 
     # Validate run system message Event
     assert_message_in_logs(
@@ -902,21 +848,6 @@ def test_streaming_new_assistant_with_events_with_content(
         },
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
-
-    # Validate the second ai response
-    choice_event = {
-        "index": 1,
-        "finish_reason": "unknown",
-        "message": {
-            "content": [
-                {
-                    "text": {"annotations": [], "value": assistant_messages[1]},
-                    "type": "text",
-                }
-            ],
-        },
-    }
-    assert_message_in_logs(logs[3], "gen_ai.choice", choice_event)
 
 
 @pytest.mark.vcr
@@ -956,22 +887,22 @@ def test_streaming_new_assistant_with_events_with_no_content(
         "openai.assistant.run_stream",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
 
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 790
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 225
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 382
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 90
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
-    assert len(logs) == 4
+    assert len(logs) == 3
 
     # Validate run system message Event
     assert_message_in_logs(logs[0], "gen_ai.system.message", {})
@@ -982,10 +913,6 @@ def test_streaming_new_assistant_with_events_with_no_content(
     # Validate the first ai response
     choice_event = {"index": 0, "finish_reason": "unknown", "message": {}}
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
-
-    # Validate the second ai response
-    choice_event = {"index": 1, "finish_reason": "unknown", "message": {}}
-    assert_message_in_logs(logs[3], "gen_ai.choice", choice_event)
 
 
 @pytest.mark.vcr
@@ -1013,7 +940,7 @@ def test_streaming_existing_assistant(
 
     with openai_client.beta.threads.runs.create_and_stream(
         thread_id=thread.id,
-        assistant_id="asst_rr3RGZE5iqoMCxqFOpb7AZmr",
+        assistant_id="asst_D2BqLQ9rNgOjd5A3NpS9m9s4",
         instructions="Please address the user as Jane Doe. The user has a premium account.",
         event_handler=EventHandler(),
     ) as stream:
@@ -1025,38 +952,34 @@ def test_streaming_existing_assistant(
         "openai.assistant.run_stream",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
-    assert (
-        open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"]
-        == "You are a personal math tutor. Write and run code to answer math questions."
+    input_messages = get_input_messages(open_ai_span)
+    assert input_messages[0]["role"] == "system"
+    assert input_messages[0]["parts"][0]["content"] == (
+        "You are a personal math tutor."
+        " Write and run code to answer math questions."
     )
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "system"
-    assert (
-        open_ai_span.attributes.get(f"{SpanAttributes.LLM_PROMPTS}.1.content")
-        == "Please address the user as Jane Doe. The user has a premium account."
+    assert input_messages[1]["role"] == "system"
+    assert input_messages[1]["parts"][0]["content"] == (
+        "Please address the user as Jane Doe."
+        " The user has a premium account."
     )
-    assert open_ai_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.role"] == "system"
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 364
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 88
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 89
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
+    output_messages = get_output_messages(open_ai_span)
     for idx, message in enumerate(assistant_messages):
-        assert (
-            open_ai_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.{idx}.content"]
-            == message
-        )
-        assert (
-            open_ai_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.{idx}.role"]
-            == "assistant"
-        )
+        assert output_messages[idx]["role"] == "assistant"
+        assert output_messages[idx]["parts"][0]["content"] == message
         assert open_ai_span.attributes[f"gen_ai.response.{idx}.id"].startswith("msg_")
 
     logs = log_exporter.get_finished_logs()
@@ -1090,7 +1013,7 @@ def test_streaming_existing_assistant_with_events_with_content(
 
     with openai_client.beta.threads.runs.create_and_stream(
         thread_id=thread.id,
-        assistant_id="asst_rr3RGZE5iqoMCxqFOpb7AZmr",
+        assistant_id="asst_D2BqLQ9rNgOjd5A3NpS9m9s4",
         instructions="Please address the user as Jane Doe. The user has a premium account.",
         event_handler=EventHandler(),
     ) as stream:
@@ -1102,19 +1025,19 @@ def test_streaming_existing_assistant_with_events_with_content(
         "openai.assistant.run_stream",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
 
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 364
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 88
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 380
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 90
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -1124,7 +1047,8 @@ def test_streaming_existing_assistant_with_events_with_content(
         logs[0],
         "gen_ai.system.message",
         {
-            "content": "You are a personal math tutor. Write and run code to answer math questions.",
+            "content": "You are a personal math tutor."
+            " Write and run code to answer math questions."
         },
     )
 
@@ -1133,7 +1057,8 @@ def test_streaming_existing_assistant_with_events_with_content(
         logs[1],
         "gen_ai.system.message",
         {
-            "content": "Please address the user as Jane Doe. The user has a premium account.",
+            "content": "Please address the user as Jane Doe."
+            " The user has a premium account."
         },
     )
 
@@ -1178,7 +1103,7 @@ def test_streaming_existing_assistant_with_events_with_no_content(
 
     with openai_client.beta.threads.runs.create_and_stream(
         thread_id=thread.id,
-        assistant_id="asst_rr3RGZE5iqoMCxqFOpb7AZmr",
+        assistant_id="asst_D2BqLQ9rNgOjd5A3NpS9m9s4",
         instructions="Please address the user as Jane Doe. The user has a premium account.",
         event_handler=EventHandler(),
     ) as stream:
@@ -1190,19 +1115,19 @@ def test_streaming_existing_assistant_with_events_with_no_content(
         "openai.assistant.run_stream",
     ]
     open_ai_span = spans[0]
-    assert open_ai_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_REQUEST_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "gpt-4o-mini"
     )
     assert (
-        open_ai_span.attributes[SpanAttributes.LLM_RESPONSE_MODEL]
-        == "gpt-4-turbo-preview"
+        open_ai_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini"
     )
 
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == 364
-    assert open_ai_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS] == 88
-    assert open_ai_span.attributes[SpanAttributes.LLM_SYSTEM] == "openai"
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 381
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 88
+    assert open_ai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -1218,10 +1143,10 @@ def test_streaming_existing_assistant_with_events_with_no_content(
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
 
 
-def assert_message_in_logs(log: LogData, event_name: str, expected_content: dict):
-    assert log.log_record.attributes.get(EventAttributes.EVENT_NAME) == event_name
+def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
+    assert log.log_record.event_name == event_name
     assert (
-        log.log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM)
+        log.log_record.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME)
         == GenAIAttributes.GenAiSystemValues.OPENAI.value
     )
 

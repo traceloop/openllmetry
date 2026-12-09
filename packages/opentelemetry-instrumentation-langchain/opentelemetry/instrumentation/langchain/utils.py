@@ -7,7 +7,7 @@ import os
 import traceback
 
 from opentelemetry import context as context_api
-from opentelemetry._events import EventLogger
+from opentelemetry._logs import Logger
 from opentelemetry.instrumentation.langchain.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
-EVENT_ATTRIBUTES = {GenAIAttributes.GEN_AI_SYSTEM: "langchain"}
+EVENT_ATTRIBUTES = {GenAIAttributes.GEN_AI_PROVIDER_NAME: "langchain"}
 
 
 class CallbackFilteredJSONEncoder(json.JSONEncoder):
@@ -32,8 +32,8 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
         if hasattr(o, "to_json"):
             return o.to_json()
 
-        if isinstance(o, BaseModel) and hasattr(o, "model_dump_json"):
-            return o.model_dump_json()
+        if isinstance(o, BaseModel) and hasattr(o, "model_dump"):
+            return o.model_dump()
 
         if isinstance(o, datetime.datetime):
             return o.isoformat()
@@ -83,7 +83,7 @@ def should_emit_events() -> bool:
     and if the event logger is not None.
     """
     return not Config.use_legacy_attributes and isinstance(
-        Config.event_logger, EventLogger
+        Config.event_logger, Logger
     )
 
 

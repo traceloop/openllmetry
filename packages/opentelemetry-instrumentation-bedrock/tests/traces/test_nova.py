@@ -1,14 +1,17 @@
+import io
 import json
 
 import pytest
-from opentelemetry.sdk._logs import LogData
-from opentelemetry.semconv._incubating.attributes import (
-    event_attributes as EventAttributes,
-)
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
+    GenAiOperationNameValues,
+    GenAiSystemValues,
+)
 from opentelemetry.semconv_ai import SpanAttributes
+
+from tests.traces import assert_message_in_logs
 
 
 @pytest.mark.vcr
@@ -38,47 +41,53 @@ def test_nova_completion(instrument_legacy, brt, span_exporter, log_exporter):
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
-    # Assert on system prompt
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "system"
-    assert bedrock_span.attributes[
-        f"{SpanAttributes.LLM_PROMPTS}.0.content"
-    ] == system_list[0].get("text")
+    # Assert on system instructions
+    system_instructions = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS])
+    assert system_instructions[0]["content"] == system_list[0].get("text")
 
     # Assert on prompt
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.role"] == "user"
+    input_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"] == [{"type": "text", "content": "A camping trip"}]
 
-    assert bedrock_span.attributes[
-        f"{SpanAttributes.LLM_PROMPTS}.1.content"
-    ] == json.dumps(message_list[0].get("content"), default=str)
-
-    # Assert on response
+    # Assert on response — one OutputMessage with all content blocks as parts
     generated_text = response_body["output"]["message"]["content"]
-    for i in range(0, len(generated_text)):
-        assert (
-            bedrock_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.{i}.content"]
-            == generated_text[i]["text"]
-        )
+    output_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    assert len(output_messages) == 1
+    assert output_messages[0]["finish_reason"] == "stop"
+    for i in range(len(generated_text)):
+        assert output_messages[0]["parts"][i]["content"] == generated_text[i]["text"]
+
+    # Assert on finish reasons
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop",)
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 500
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.7
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.9
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
     # There is no response id for Amazon Titan models in the response body,
     # only request id in the response.
     assert bedrock_span.attributes.get("gen_ai.response.id") is None
+
+    # Token usage — values from the recorded cassette.
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 30
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 51
 
     logs = log_exporter.get_finished_logs()
     assert (
@@ -115,26 +124,29 @@ def test_nova_completion_with_events_with_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
     # Assert on response
     generated_text = response_body["output"]["message"]["content"]
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 500
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.7
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.9
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
     # There is no response id for Amazon Titan models in the response body,
     # only request id in the response.
     assert bedrock_span.attributes.get("gen_ai.response.id") is None
@@ -161,7 +173,7 @@ def test_nova_completion_with_events_with_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "end_turn",
+        "finish_reason": "stop",
         "message": {"content": generated_text},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
@@ -194,23 +206,26 @@ def test_nova_completion_with_events_with_no_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 500
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.7
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.9
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
     # There is no response id for Amazon Titan models in the response body,
     # only request id in the response.
     assert bedrock_span.attributes.get("gen_ai.response.id") is None
@@ -229,7 +244,7 @@ def test_nova_completion_with_events_with_no_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "end_turn",
+        "finish_reason": "stop",
         "message": {},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
@@ -273,52 +288,53 @@ def test_nova_invoke_stream(instrument_legacy, brt, span_exporter, log_exporter)
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
-    # Assert on system prompt
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "system"
-    assert bedrock_span.attributes[
-        f"{SpanAttributes.LLM_PROMPTS}.0.content"
-    ] == system_list[0].get("text")
+    # Assert on system instructions
+    system_instructions = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS])
+    assert system_instructions[0]["content"] == system_list[0].get("text")
 
     # Assert on prompt
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.1.role"] == "user"
-
-    assert bedrock_span.attributes[
-        f"{SpanAttributes.LLM_PROMPTS}.1.content"
-    ] == json.dumps(message_list[0].get("content"), default=str)
+    input_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"] == [{"type": "text", "content": "A camping trip"}]
 
     # Assert on response
     completion_msg = "".join(generated_text)
-    assert (
-        bedrock_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.content"]
-        == completion_msg
-    )
+    output_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    assert output_messages[0]["parts"][0]["content"] == completion_msg
 
     # Assert on other request parameters
     assert bedrock_span.attributes[
-        SpanAttributes.LLM_REQUEST_MAX_TOKENS
+        GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS
     ] == inf_params.get("maxTokens")
     assert bedrock_span.attributes[
-        SpanAttributes.LLM_REQUEST_TEMPERATURE
+        GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE
     ] == inf_params.get("temperature")
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == inf_params.get(
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == inf_params.get(
         "topP"
     )
     # There is no response id for Amazon Titan models in the response body,
     # only request id in the response.
     assert bedrock_span.attributes.get("gen_ai.response.id") is None
+
+    # Token usage — usage comes from the trailing `metadata` event in the stream.
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] > 0
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] > 0
 
     logs = log_exporter.get_finished_logs()
     assert (
@@ -366,30 +382,33 @@ def test_nova_invoke_stream_with_events_with_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
     # Assert on response
     completion_msg = "".join(generated_text)
 
     # Assert on other request parameters
     assert bedrock_span.attributes[
-        SpanAttributes.LLM_REQUEST_MAX_TOKENS
+        GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS
     ] == inf_params.get("maxTokens")
     assert bedrock_span.attributes[
-        SpanAttributes.LLM_REQUEST_TEMPERATURE
+        GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE
     ] == inf_params.get("temperature")
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == inf_params.get(
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == inf_params.get(
         "topP"
     )
     # There is no response id for Amazon Titan models in the response body,
@@ -418,7 +437,7 @@ def test_nova_invoke_stream_with_events_with_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "end_turn",
+        "finish_reason": "stop",
         "message": {"content": completion_msg},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
@@ -464,27 +483,30 @@ def test_nova_invoke_stream_with_events_with_no_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
     # Assert on other request parameters
     assert bedrock_span.attributes[
-        SpanAttributes.LLM_REQUEST_MAX_TOKENS
+        GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS
     ] == inf_params.get("maxTokens")
     assert bedrock_span.attributes[
-        SpanAttributes.LLM_REQUEST_TEMPERATURE
+        GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE
     ] == inf_params.get("temperature")
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == inf_params.get(
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == inf_params.get(
         "topP"
     )
     # There is no response id for Amazon Titan models in the response body,
@@ -505,7 +527,7 @@ def test_nova_invoke_stream_with_events_with_no_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "end_turn",
+        "finish_reason": "stop",
         "message": {},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
@@ -560,42 +582,45 @@ def test_nova_converse(instrument_legacy, brt, span_exporter, log_exporter):
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.converse"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
     # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
 
-    # Assert on system prompt
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "system"
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"] == system[
-        0
-    ].get("text")
+    # Assert on system instructions
+    system_instructions = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS])
+    assert system_instructions[0]["content"] == system[0].get("text")
 
     # Assert on prompt
-    assert bedrock_span.attributes[
-        f"{SpanAttributes.LLM_PROMPTS}.1.content"
-    ] == json.dumps(messages[0].get("content"), default=str)
+    input_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    # User content has 3 blocks: 2 guardContent + 1 text, each becomes a part
+    assert len(input_messages[0]["parts"]) == 3
+    assert input_messages[0]["parts"][0]["type"] == "text"
+    assert input_messages[0]["parts"][2]["content"] == "What is the capital of Japan?"
 
-    # Assert on response
+    # Assert on response (guardrail_intervened maps to content_filter) — one OutputMessage
     generated_text = response["output"]["message"]["content"]
-    for i in range(0, len(generated_text)):
-        assert (
-            bedrock_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.{i}.content"]
-            == generated_text[i]["text"]
-        )
+    output_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    assert len(output_messages) == 1
+    assert output_messages[0]["finish_reason"] == "content_filter"
+    for i in range(len(generated_text)):
+        assert output_messages[0]["parts"][i]["content"] == generated_text[i]["text"]
+
+    # Assert on finish reasons
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("content_filter",)
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 300
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.3
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.1
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 300
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.1
 
     logs = log_exporter.get_finished_logs()
     assert (
@@ -654,23 +679,23 @@ def test_nova_converse_with_events_with_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.converse"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
     # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 300
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.3
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.1
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 300
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.1
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -693,7 +718,7 @@ def test_nova_converse_with_events_with_content(
     generated_text = response["output"]["message"]["content"]
     choice_event = {
         "index": 0,
-        "finish_reason": "guardrail_intervened",
+        "finish_reason": "content_filter",
         "message": {"content": generated_text},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
@@ -750,23 +775,23 @@ def test_nova_converse_with_events_with_no_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.converse"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
     # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 300
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.3
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.1
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 300
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.1
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -782,7 +807,7 @@ def test_nova_converse_with_events_with_no_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "guardrail_intervened",
+        "finish_reason": "content_filter",
         "message": {},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
@@ -858,55 +883,54 @@ def test_nova_converse_stream(instrument_legacy, brt, span_exporter, log_exporte
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.converse"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
     # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
 
-    # Assert on system prompt
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "system"
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.content"] == system[
-        0
-    ].get("text")
+    # Assert on system instructions
+    system_instructions = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS])
+    assert system_instructions[0]["content"] == system[0].get("text")
 
     # Assert on prompt
-    assert bedrock_span.attributes[
-        f"{SpanAttributes.LLM_PROMPTS}.1.content"
-    ] == json.dumps(messages[0].get("content"), default=str)
+    input_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    # User content has 3 blocks: 2 guardContent + 1 text, each becomes a part
+    assert len(input_messages[0]["parts"]) == 3
+    assert input_messages[0]["parts"][0]["type"] == "text"
+    assert input_messages[0]["parts"][2]["content"] == "What is the capital of Japan?"
 
-    # Assert on response
-    assert (
-        bedrock_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.content"]
-        == content
-    )
-    assert (
-        bedrock_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.0.role"]
-        == response_role
-    )
+    # Assert on response (guardrail_intervened maps to content_filter)
+    output_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    assert output_messages[0]["parts"][0]["content"] == content
+    assert output_messages[0]["role"] == response_role
+    assert output_messages[0]["finish_reason"] == "content_filter"
+
+    # Assert on finish reasons
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("content_filter",)
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 300
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.3
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.1
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 300
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.1
 
     # Assert on usage data
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == inputTokens
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == inputTokens
     )
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS]
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
         == outputTokens
     )
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_TOTAL_TOKENS]
+        bedrock_span.attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS]
         == inputTokens + outputTokens
     )
 
@@ -984,34 +1008,34 @@ def test_nova_converse_stream_with_events_with_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.converse"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
     # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 300
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.3
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.1
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 300
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.1
 
     # Assert on usage data
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == inputTokens
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == inputTokens
     )
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS]
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
         == outputTokens
     )
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_TOTAL_TOKENS]
+        bedrock_span.attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS]
         == inputTokens + outputTokens
     )
 
@@ -1035,7 +1059,7 @@ def test_nova_converse_stream_with_events_with_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "guardrail_intervened",
+        "finish_reason": "content_filter",
         "message": {"content": content},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
@@ -1109,34 +1133,34 @@ def test_nova_converse_stream_with_events_with_no_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.converse"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
 
     # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
     # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "chat"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 300
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.3
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.1
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 300
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.1
 
     # Assert on usage data
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_PROMPT_TOKENS] == inputTokens
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == inputTokens
     )
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_COMPLETION_TOKENS]
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
         == outputTokens
     )
     assert (
-        bedrock_span.attributes[SpanAttributes.LLM_USAGE_TOTAL_TOKENS]
+        bedrock_span.attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS]
         == inputTokens + outputTokens
     )
 
@@ -1154,7 +1178,7 @@ def test_nova_converse_stream_with_events_with_no_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "guardrail_intervened",
+        "finish_reason": "content_filter",
         "message": {},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)
@@ -1186,39 +1210,40 @@ def test_nova_cross_region_invoke(instrument_legacy, brt, span_exporter, log_exp
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name and vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
-
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
     # Assert on prompt
-    assert bedrock_span.attributes[f"{SpanAttributes.LLM_PROMPTS}.0.role"] == "user"
+    input_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    assert input_messages[0]["role"] == "user"
+    assert input_messages[0]["parts"] == [{"type": "text", "content": "Tell me a joke about OpenTelemetry"}]
 
-    assert bedrock_span.attributes[
-        f"{SpanAttributes.LLM_PROMPTS}.0.content"
-    ] == json.dumps(message_list[0].get("content"), default=str)
-
-    # Assert on response
+    # Assert on response — one OutputMessage with all content blocks as parts
     generated_text = response_body["output"]["message"]["content"]
-    for i in range(0, len(generated_text)):
-        assert (
-            bedrock_span.attributes[f"{SpanAttributes.LLM_COMPLETIONS}.{i}.content"]
-            == generated_text[i]["text"]
-        )
+    output_messages = json.loads(bedrock_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    assert len(output_messages) == 1
+    assert output_messages[0]["finish_reason"] == "stop"
+    for i in range(len(generated_text)):
+        assert output_messages[0]["parts"][i]["content"] == generated_text[i]["text"]
+
+    # Assert on finish reasons
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop",)
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 500
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.7
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.9
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
     # There is no response id for Amazon Titan models in the response body,
     # only request id in the response.
     assert bedrock_span.attributes.get("gen_ai.response.id") is None
@@ -1257,24 +1282,24 @@ def test_nova_cross_region_invoke_with_events_with_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name and vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
-
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 500
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.7
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.9
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
     # There is no response id for Amazon Titan models in the response body,
     # only request id in the response.
     assert bedrock_span.attributes.get("gen_ai.response.id") is None
@@ -1292,7 +1317,7 @@ def test_nova_cross_region_invoke_with_events_with_content(
     generated_text = response_body["output"]["message"]["content"]
     choice_event = {
         "index": 0,
-        "finish_reason": "end_turn",
+        "finish_reason": "stop",
         "message": {"content": generated_text},
     }
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
@@ -1324,24 +1349,24 @@ def test_nova_cross_region_invoke_with_events_with_no_content(
 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].name == "bedrock.completion"
+    assert spans[0].name == "chat nova-lite-v1:0"
 
     bedrock_span = spans[0]
 
     # Assert on model name and vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MODEL] == "nova-lite-v1:0"
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
 
-    # Assert on vendor
-    assert bedrock_span.attributes[SpanAttributes.LLM_SYSTEM] == "AWS"
-
-    # Assert on request type
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TYPE] == "completion"
+    # Assert on request type — messages-based request → chat
+    assert (
+        bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+        == GenAiOperationNameValues.CHAT.value
+    )
 
     # Assert on other request parameters
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_MAX_TOKENS] == 500
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TEMPERATURE] == 0.7
-    assert bedrock_span.attributes[SpanAttributes.LLM_REQUEST_TOP_P] == 0.9
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert bedrock_span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
     # There is no response id for Amazon Titan models in the response body,
     # only request id in the response.
     assert bedrock_span.attributes.get("gen_ai.response.id") is None
@@ -1356,21 +1381,121 @@ def test_nova_cross_region_invoke_with_events_with_no_content(
     # Validate the ai response
     choice_event = {
         "index": 0,
-        "finish_reason": "end_turn",
+        "finish_reason": "stop",
         "message": {},
     }
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
-def assert_message_in_logs(log: LogData, event_name: str, expected_content: dict):
-    assert log.log_record.attributes.get(EventAttributes.EVENT_NAME) == event_name
-    assert (
-        log.log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM)
-        == GenAIAttributes.GenAiSystemValues.AWS_BEDROCK.value
+def _nova_request_body():
+    return {
+        "schemaVersion": "messages-v1",
+        "messages": [{"role": "user", "content": [{"text": "A camping trip"}]}],
+        "system": [{"text": "tell me a very two sentence story."}],
+        "inferenceConfig": {"maxTokens": 500, "topP": 0.9, "topK": 20, "temperature": 0.7},
+    }
+
+
+@pytest.mark.vcr
+def test_nova_completion_file_like_body(instrument_legacy, brt, span_exporter, log_exporter):
+    """boto3 accepts a file-like `body`; it must be traced like a bytes body."""
+    request_body = _nova_request_body()
+
+    response = brt.invoke_model(
+        body=io.BytesIO(json.dumps(request_body).encode()),
+        modelId="amazon.nova-lite-v1:0",
+        accept="application/json",
+        contentType="application/json",
+    )
+    response_body = json.loads(response.get("body").read())
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == "chat nova-lite-v1:0"
+    assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
+    assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+    assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 30
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 51
+
+    input_messages = json.loads(span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    assert input_messages[0]["parts"] == [{"type": "text", "content": "A camping trip"}]
+    generated_text = response_body["output"]["message"]["content"]
+    output_messages = json.loads(span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    assert output_messages[0]["parts"][0]["content"] == generated_text[0]["text"]
+
+    assert len(log_exporter.get_finished_logs()) == 0
+
+
+@pytest.mark.vcr
+def test_nova_completion_file_like_body_with_events_with_content(
+    instrument_with_content, brt, span_exporter, log_exporter
+):
+    request_body = _nova_request_body()
+
+    response = brt.invoke_model(
+        body=io.BytesIO(json.dumps(request_body).encode()),
+        modelId="amazon.nova-lite-v1:0",
+        accept="application/json",
+        contentType="application/json",
+    )
+    response_body = json.loads(response.get("body").read())
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
+    assert spans[0].attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 3
+    assert_message_in_logs(
+        logs[0], "gen_ai.system.message", {"content": "tell me a very two sentence story."}
+    )
+    assert_message_in_logs(
+        logs[1], "gen_ai.user.message", {"content": [{"text": "A camping trip"}]}
+    )
+    assert_message_in_logs(
+        logs[2],
+        "gen_ai.choice",
+        {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"content": response_body["output"]["message"]["content"]},
+        },
     )
 
-    if not expected_content:
-        assert not log.log_record.body
-    else:
-        assert log.log_record.body
-        assert dict(log.log_record.body) == expected_content
+
+@pytest.mark.vcr
+def test_nova_invoke_stream_file_like_body(instrument_legacy, brt, span_exporter, log_exporter):
+    request_body = _nova_request_body()
+
+    response = brt.invoke_model_with_response_stream(
+        body=io.BytesIO(json.dumps(request_body).encode()),
+        modelId="amazon.nova-lite-v1:0",
+        accept="application/json",
+        contentType="application/json",
+    )
+
+    generated_text = []
+    for event in response.get("body"):
+        if "chunk" in event:
+            chunk = json.loads(event["chunk"].get("bytes").decode())
+            delta = chunk.get("contentBlockDelta")
+            if delta:
+                generated_text.append(delta.get("delta").get("text"))
+    assert len(generated_text) > 0
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == "chat nova-lite-v1:0"
+    assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
+    assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 500
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] > 0
+    assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] > 0
+    input_messages = json.loads(span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    assert input_messages[0]["parts"] == [{"type": "text", "content": "A camping trip"}]
+    output_messages = json.loads(span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    assert output_messages[0]["parts"][0]["content"] == "".join(generated_text)
