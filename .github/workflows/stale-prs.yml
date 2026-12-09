@@ -9,7 +9,13 @@ name: Stale PRs
 #                      bot threads don't count)
 # PRs waiting on a maintainer review are never touched, including PRs whose author replied
 # to a change request without pushing. Draft PRs are never marked stale or closed. Add
-# `keep-open` to exempt a PR.
+# `keep-open` to exempt a PR. A PR whose labels couldn't be updated gets
+# `stale-check-failed`, which also exempts it, until a later run updates it.
+# Every label change the `label` job makes counts as activity to actions/stale: it restarts
+# the PR's inactivity clock and removes `stale`. So when a PR's reason changes (its author
+# signs the CLA while changes are still requested, say) it gets the full stale and close
+# periods again. That errs toward keeping PRs open. ignore-pr-updates would avoid it, but it
+# measures from PR creation, so an old PR would be marked stale the day it's labeled.
 
 on:
   schedule:
@@ -23,6 +29,11 @@ on:
 
 permissions: {}
 
+# Read by both jobs: the label job's dry-run preview and actions/stale's settings and messages.
+env:
+  DAYS_BEFORE_STALE: 14
+  DAYS_BEFORE_CLOSE: 7
+
 concurrency:
   group: stale-prs
   cancel-in-progress: false
@@ -33,8 +44,11 @@ jobs:
     permissions:
       issues: write
       pull-requests: write
+    outputs:
+      safe: ${{ steps.sync.outputs.safe }}
     steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - id: sync
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           DRY_RUN: ${{ inputs.dry_run || false }}
         with:
@@ -46,9 +60,9 @@ jobs:
             const WAITING = 'waiting-on-author';
             const STALE = 'stale';
             const KEEP = 'keep-open';
-            // Keep in sync with days-before-pr-stale and days-before-pr-close in the stale job.
-            const DAYS_BEFORE_STALE = 14;
-            const DAYS_BEFORE_CLOSE = 7;
+            const SYNC_FAILED = 'stale-check-failed';
+            const DAYS_BEFORE_STALE = Number(process.env.DAYS_BEFORE_STALE);
+            const DAYS_BEFORE_CLOSE = Number(process.env.DAYS_BEFORE_CLOSE);
             const DAY = 24 * 60 * 60 * 1000;
             // Accounts that act like bots but are not GitHub Apps (CLAassistant is a user account),
             // or that are mentioned by a different login than they comment with (@copilot).
@@ -199,10 +213,14 @@ jobs:
 
               // The author pushed if a commit after the reviewed one was authored or committed by
               // them. Compare commits, not timestamps: a commit's dates come from the author's clock,
-              // not from when it was pushed. Commits from maintainers, bots (pre-commit.ci) and the
-              // "Update branch" button don't count. If the reviewed commit is gone (force-push),
-              // every commit is new. Commits whose email isn't linked to the author's account don't
-              // count either, but CLA Assistant flags those as unsigned anyway.
+              // not from when it was pushed. Commits from maintainers and bots (pre-commit.ci) don't
+              // count, including a maintainer clicking "Update branch". Merge commits by the author
+              // do count, including the author clicking "Update branch" (GitHub makes the clicker the
+              // merge commit's author): a merge can resolve conflicts a maintainer asked about, and
+              // leaving an unaddressed PR open is better than closing an addressed one. If the
+              // reviewed commit is gone (force-push), every commit is new. Commits whose email isn't
+              // linked to the author's account don't count either, but CLA Assistant flags those as
+              // unsigned anyway.
               const commits = pr.commits.nodes.map((n) => n.commit);
               const reviewed = commits.findIndex((c) => c.oid === lastRequest?.commit?.oid);
               const pushedSince = !lastRequest?.commit || (author != null && commits.slice(reviewed + 1)
@@ -239,12 +257,14 @@ jobs:
 
               if (dryRun && (claUnsigned || waiting) && !labels.has(KEEP) && !pr.isDraft) {
                 // The stale job only sees labels that already exist, so preview its outcome here.
-                // Adding a label updates the PR, which restarts actions/stale's inactivity clock.
+                // Any label change below updates the PR, which restarts actions/stale's inactivity
+                // clock and makes it remove `stale`.
                 const reason = claUnsigned ? CLA : WAITING;
                 const idle = Math.floor((Date.now() - Date.parse(pr.updatedAt)) / DAY);
-                const newlyLabeled = (claUnsigned && !labels.has(CLA)) || (waiting && !labels.has(WAITING));
-                const outcome = newlyLabeled
-                  ? `gets labeled; earliest stale warning in ${DAYS_BEFORE_STALE} days`
+                const relabeled = claUnsigned !== labels.has(CLA) || waiting !== labels.has(WAITING)
+                  || labels.has(SYNC_FAILED);
+                const outcome = relabeled
+                  ? `labels change; earliest stale warning in ${DAYS_BEFORE_STALE} days`
                   : labels.has(STALE)
                     ? (idle >= DAYS_BEFORE_CLOSE ? 'would be closed'
                       : `stale; closes in ${DAYS_BEFORE_CLOSE - idle} day(s) without activity`)
@@ -258,9 +278,17 @@ jobs:
               // Drafts keep their other labels, so they're right once the PR is ready for review,
               // but the stale job skips drafts and would never clear a `stale` label on one.
               if (pr.isDraft || (!claUnsigned && !waiting)) await setLabel(pr.number, labels, STALE, false);
+              // Last, so the PR stays exempt unless every label above was updated.
+              await setLabel(pr.number, labels, SYNC_FAILED, false);
             };
 
-            let failures = 0;
+            // A PR that fails to sync may have labels that are out of date, and the stale job must
+            // not act on them (closing a PR whose author has since signed the CLA, for example).
+            // Exempt just that PR with SYNC_FAILED so the other PRs are still handled. Adding the
+            // label updates the PR, which restarts its inactivity clock; that errs toward keeping
+            // it open.
+            const failed = [];
+            let unexempted = 0;
             let cursor = null;
             do {
               const { repository: { pullRequests: page } } = await github.graphql(query, { ...context.repo, cursor });
@@ -268,18 +296,32 @@ jobs:
                 try {
                   await sync(pr);
                 } catch (error) {
-                  failures += 1;
+                  failed.push(pr.number);
                   core.warning(`#${pr.number}: could not update labels: ${error.message}`);
+                  if (dryRun || pr.labels.nodes.some((l) => l.name === SYNC_FAILED)) continue;
+                  try {
+                    await github.rest.issues.addLabels({ ...context.repo, issue_number: pr.number, labels: [SYNC_FAILED] });
+                  } catch (labelError) {
+                    unexempted += 1;
+                    core.warning(`#${pr.number}: could not add ${SYNC_FAILED}: ${labelError.message}`);
+                  }
                 }
               }
               cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
             } while (cursor);
-            // Fail the job so the stale job, which needs it, doesn't act on labels that are out of
-            // date (closing a PR whose author has since signed the CLA, for example).
-            if (failures) core.setFailed(`${failures} PR(s) could not be updated; not closing any PRs this run.`);
+            // The stale job runs only if this is reached and every failed PR is exempt. The job
+            // still fails when any PR failed, so the run shows as failed and someone looks.
+            core.setOutput('safe', String(unexempted === 0));
+            if (failed.length) {
+              core.setFailed(unexempted
+                ? `${unexempted} PR(s) could not be updated or exempted; not closing any PRs this run.`
+                : `PR(s) ${failed.map((n) => `#${n}`).join(', ')} could not be updated; labeled ${SYNC_FAILED} and skipped.`);
+            }
 
   stale:
     needs: label
+    # Runs even when the label job failed, as long as every PR it couldn't update is exempt.
+    if: ${{ !cancelled() && needs.label.outputs.safe == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write # actions/stale keeps its state in the Actions cache
@@ -295,13 +337,13 @@ jobs:
           days-before-issue-stale: -1
           days-before-issue-close: -1
           any-of-pr-labels: cla-unsigned,waiting-on-author
-          exempt-pr-labels: keep-open
+          exempt-pr-labels: keep-open,stale-check-failed
           exempt-draft-pr: true
-          days-before-pr-stale: 14
-          days-before-pr-close: 7
+          days-before-pr-stale: ${{ env.DAYS_BEFORE_STALE }}
+          days-before-pr-close: ${{ env.DAYS_BEFORE_CLOSE }}
           stale-pr-label: stale
           stale-pr-message: |
-            This PR is waiting on its author and has had no activity for 14 days. It will be closed in 7 days unless it's updated. The label on this PR says what's needed:
+            This PR is waiting on its author and has had no activity for ${{ env.DAYS_BEFORE_STALE }} days. It will be closed in ${{ env.DAYS_BEFORE_CLOSE }} days unless it's updated. The label on this PR says what's needed:
 
             - `cla-unsigned`: every commit author must sign the Contributor License Agreement (see the license/cla check). If you already signed, make sure your commit email is linked to your GitHub account.
             - `waiting-on-author`: a maintainer requested changes. Push an update, or reply if you disagree with the feedback.
