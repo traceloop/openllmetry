@@ -1,0 +1,147 @@
+name: Stale PRs
+
+# Closes pull requests that are waiting on their author and have gone quiet.
+# A PR is only ever eligible when it carries one of these labels, which the
+# `label` job below keeps in sync on every run:
+#   cla-unsigned       the CLA Assistant check (license/cla) is not passing
+#   waiting-on-author  a maintainer requested changes and nothing was pushed since
+# PRs waiting on a maintainer review are never touched. Add `keep-open` to exempt a PR.
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Log what would happen without labeling, commenting or closing"
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: stale-prs
+  cancel-in-progress: false
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        with:
+          script: |
+            const dryRun = process.env.DRY_RUN === 'true';
+            const CLA = 'cla-unsigned';
+            const WAITING = 'waiting-on-author';
+            const STALE = 'stale';
+
+            const query = `query($owner: String!, $repo: String!, $cursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequests(states: OPEN, first: 50, after: $cursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number
+                    reviewDecision
+                    labels(first: 50) { nodes { name } }
+                    reviews(last: 20, states: CHANGES_REQUESTED) { nodes { submittedAt } }
+                    comments(first: 10) { nodes { author { login } body } }
+                    commits(last: 1) {
+                      nodes { commit { committedDate status { context(name: "license/cla") { state } } } }
+                    }
+                  }
+                }
+              }
+            }`;
+
+            const setLabel = async (pr, labels, name, want) => {
+              if (want === labels.has(name)) return;
+              core.info(`#${pr}: ${want ? 'add' : 'remove'} ${name}`);
+              if (dryRun) return;
+              if (want) {
+                await github.rest.issues.addLabels({ ...context.repo, issue_number: pr, labels: [name] });
+              } else {
+                await github.rest.issues.removeLabel({ ...context.repo, issue_number: pr, name });
+              }
+              want ? labels.add(name) : labels.delete(name);
+            };
+
+            let cursor = null;
+            do {
+              const { repository: { pullRequests: page } } = await github.graphql(query, { ...context.repo, cursor });
+              for (const pr of page.nodes) {
+                const labels = new Set(pr.labels.nodes.map((l) => l.name));
+                const head = pr.commits.nodes[0]?.commit;
+
+                // CLA Assistant reports `pending` until every committer has signed. Some PRs have no
+                // status on their head commit; fall back to the badge in CLA Assistant's comment,
+                // which it rewrites from not_signed to signed once everyone signs.
+                const claState = head?.status?.context?.state;
+                const claComment = pr.comments.nodes.find((c) => c.author?.login === 'CLAassistant');
+                const claUnsigned = claState != null
+                  ? claState !== 'SUCCESS'
+                  : /badge\/not_signed/.test(claComment?.body ?? '');
+
+                // reviewDecision only counts reviewers with write access, so bot reviews are ignored.
+                // It stays CHANGES_REQUESTED after the author pushes, so compare against the head commit.
+                const lastRequest = Math.max(0, ...pr.reviews.nodes.map((r) => Date.parse(r.submittedAt)));
+                const waiting = pr.reviewDecision === 'CHANGES_REQUESTED'
+                  && lastRequest > Date.parse(head?.committedDate ?? 0);
+
+                await setLabel(pr.number, labels, CLA, claUnsigned);
+                await setLabel(pr.number, labels, WAITING, waiting);
+                if (!claUnsigned && !waiting) await setLabel(pr.number, labels, STALE, false);
+              }
+              cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+            } while (cursor);
+
+  stale:
+    needs: label
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # actions/stale keeps its state in the Actions cache
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Close PRs with an unsigned CLA
+        uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          debug-only: ${{ inputs.dry_run || false }}
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          any-of-pr-labels: cla-unsigned
+          exempt-pr-labels: keep-open
+          days-before-pr-stale: 14
+          days-before-pr-close: 7
+          stale-pr-label: stale
+          stale-pr-message: >
+            This PR can't be merged until the Contributor License Agreement is signed by every
+            commit author (see the license/cla check). It will be closed in 7 days if the CLA is
+            still unsigned. If you already signed, make sure your commit email is linked to your
+            GitHub account.
+          close-pr-message: >
+            Closing because the CLA was not signed. Sign it and reopen this PR, or open a new one,
+            whenever you're ready.
+          operations-per-run: 100
+
+      - name: Close PRs waiting on the author
+        uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          debug-only: ${{ inputs.dry_run || false }}
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          any-of-pr-labels: waiting-on-author
+          exempt-pr-labels: keep-open,cla-unsigned
+          days-before-pr-stale: 14
+          days-before-pr-close: 7
+          stale-pr-label: stale
+          stale-pr-message: >
+            Changes were requested on this PR 14+ days ago with no update since. It will be closed
+            in 7 days unless new commits are pushed.
+          close-pr-message: >
+            Closing due to inactivity. Feel free to reopen once the review feedback is addressed.
+          operations-per-run: 100
