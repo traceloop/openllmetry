@@ -1,8 +1,10 @@
 """
-Unit tests for finish_reason attribution on multi-output Responses API spans.
+Unit tests for output messages and finish reasons on Responses API spans.
 
 Tests _extract_response_attributes directly with mock response objects
-to verify per-message finish_reason mapping and top-level dedup.
+to verify that each response becomes one assistant output message whose
+parts keep output order, with a single finish reason derived from the
+response status and whether the turn called tools.
 """
 
 import json
@@ -319,20 +321,33 @@ class TestParallelToolCallsGrouped:
         assert msgs[0]["finish_reason"] == "tool_call"
 
     @pytest.mark.parametrize(
-        "reasoning",
+        "reasoning, expected_reasoning",
         [
-            SimpleNamespace(
-                type="reasoning",
-                summary=[],
-                content=[SimpleNamespace(type="reasoning_text", text="hmm")],
+            (
+                SimpleNamespace(
+                    type="reasoning",
+                    summary=[],
+                    content=[SimpleNamespace(type="reasoning_text", text="hmm")],
+                ),
+                ["hmm"],
             ),
-            SimpleNamespace(type="reasoning", summary=[], content=None),
+            (
+                SimpleNamespace(
+                    type="reasoning",
+                    summary=[SimpleNamespace(type="summary_text", text="thinking")],
+                    content=None,
+                ),
+                ["thinking"],
+            ),
+            (SimpleNamespace(type="reasoning", summary=[], content=None), []),
         ],
-        ids=["with-content", "without-content"],
+        ids=["with-content", "summary-only", "empty"],
     )
-    def test_reasoning_item_between_tool_calls_does_not_split(self, span, reasoning):
-        """Whether a reasoning item carries content must not change how many
-        messages the parallel calls around it produce."""
+    def test_reasoning_item_between_tool_calls_does_not_split(
+        self, span, reasoning, expected_reasoning
+    ):
+        """A reasoning item between parallel calls becomes a reasoning part of
+        the same message (or nothing, if it carries no text)."""
         response = _make_response(
             output=[
                 _tool_call("get_weather", '{"city": "NYC"}', "call_1"),
@@ -348,6 +363,52 @@ class TestParallelToolCallsGrouped:
         assert len(msgs) == 1
         tool_ids = [p["id"] for p in msgs[0]["parts"] if p["type"] == "tool_call"]
         assert tool_ids == ["call_1", "call_2"]
+        reasoning_parts = [p["content"] for p in msgs[0]["parts"] if p["type"] == "reasoning"]
+        assert reasoning_parts == expected_reasoning
+        assert all(p["type"] in ("tool_call", "reasoning") for p in msgs[0]["parts"])
+        assert msgs[0]["finish_reason"] == "tool_call"
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    @pytest.mark.parametrize("trace_content", [True, False])
+    def test_summary_only_reasoning_with_text_finishes_with_stop(self, span, trace_content):
+        """A top-level reasoning item is not a tool call and keeps its summary text."""
+        response = _make_response(
+            output=[
+                SimpleNamespace(
+                    type="reasoning",
+                    summary=[SimpleNamespace(type="summary_text", text="thinking")],
+                    content=None,
+                ),
+                _text_message("Done"),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response, trace_content=trace_content)
+
+        assert _get_finish_reasons(span) == ("stop",)
+        if trace_content:
+            msgs = _get_output_messages(span)
+            assert msgs == [{
+                "role": "assistant",
+                "parts": [
+                    {"type": "reasoning", "content": "thinking"},
+                    {"type": "text", "content": "Done"},
+                ],
+                "finish_reason": "stop",
+            }]
+
+    @pytest.mark.parametrize("status", ["", "in_progress", "queued"])
+    def test_tool_call_with_unmapped_status_finishes_with_tool_call(self, span, status):
+        """A status that is not an abnormal ending must not hide the tool call."""
+        response = _make_response(
+            output=[_tool_call("get_weather", '{"city": "NYC"}', "call_1")],
+            status=status,
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
         assert msgs[0]["finish_reason"] == "tool_call"
         assert _get_finish_reasons(span) == ("tool_call",)
 
@@ -375,11 +436,11 @@ class TestParallelToolCallsGrouped:
 
 
 class TestFinishReasonsWithoutContent:
-    """finish_reason granularity must be preserved when trace_content=False.
+    """The response finish reason must be the same when trace_content=False.
 
     gen_ai.response.finish_reasons is Recommended metadata, not opt-in content.
-    The code must iterate output items for their inherent finish reasons even
-    when message content is suppressed.
+    The code must still look at output items to find tool calls when message
+    content is suppressed.
     """
 
     def test_tool_call_only_output_with_responses_api_completed_status(self, span):
@@ -553,3 +614,133 @@ class TestContentItemTypeClassification:
         msgs = _get_output_messages(span)
         assert len(msgs) == 1
         assert msgs[0]["parts"][0]["type"] == "image_file"
+
+
+class TestNonFunctionToolCalls:
+    """Every Responses API tool-call output item is a tool call, not just
+    function_call, so the turn finishes with "tool_call" and each call
+    becomes a tool_call part."""
+
+    @pytest.mark.parametrize(
+        "item, expected_part",
+        [
+            (
+                SimpleNamespace(
+                    type="computer_call", id="cu_1", call_id="call_c",
+                    action=SimpleNamespace(type="click", x=1, y=2),
+                ),
+                {"type": "tool_call", "name": "computer", "id": "call_c",
+                 "arguments": {"type": "click", "x": 1, "y": 2}},
+            ),
+            (
+                SimpleNamespace(
+                    type="web_search_call", id="ws_1",
+                    action={"type": "search", "query": "weather"},
+                ),
+                {"type": "tool_call", "name": "web_search", "id": "ws_1",
+                 "arguments": {"type": "search", "query": "weather"}},
+            ),
+            (
+                SimpleNamespace(type="file_search_call", id="fs_1", queries=["q"]),
+                {"type": "tool_call", "name": "file_search", "id": "fs_1"},
+            ),
+            (
+                SimpleNamespace(type="code_interpreter_call", id="ci_1", code="1+1"),
+                {"type": "tool_call", "name": "code_interpreter", "id": "ci_1"},
+            ),
+            (
+                SimpleNamespace(
+                    type="mcp_call", id="mcp_1", name="lookup",
+                    arguments='{"k": "v"}', server_label="srv",
+                ),
+                {"type": "tool_call", "name": "lookup", "id": "mcp_1",
+                 "arguments": {"k": "v"}},
+            ),
+            (
+                SimpleNamespace(
+                    type="custom_tool_call", id="ct_1", call_id="call_ct",
+                    name="grammar_tool", input="raw text",
+                ),
+                {"type": "tool_call", "name": "grammar_tool", "id": "call_ct",
+                 "arguments": {"_raw": "raw text"}},
+            ),
+            (
+                SimpleNamespace(
+                    type="local_shell_call", id="ls_1", call_id="call_ls",
+                    action=SimpleNamespace(type="exec", command=["ls"]),
+                ),
+                {"type": "tool_call", "name": "local_shell", "id": "call_ls",
+                 "arguments": {"type": "exec", "command": ["ls"]}},
+            ),
+            (
+                SimpleNamespace(
+                    type="shell_call", id="sh_1", call_id="call_sh",
+                    action=SimpleNamespace(commands=["pwd"]),
+                ),
+                {"type": "tool_call", "name": "shell", "id": "call_sh",
+                 "arguments": {"commands": ["pwd"]}},
+            ),
+            (
+                SimpleNamespace(type="apply_patch_call", id="ap_1", call_id="call_ap"),
+                {"type": "tool_call", "name": "apply_patch", "id": "call_ap"},
+            ),
+            (
+                SimpleNamespace(type="image_generation_call", id="ig_1"),
+                {"type": "tool_call", "name": "image_generation", "id": "ig_1"},
+            ),
+        ],
+        ids=[
+            "computer_call", "web_search_call", "file_search_call",
+            "code_interpreter_call", "mcp_call", "custom_tool_call",
+            "local_shell_call", "shell_call", "apply_patch_call",
+            "image_generation_call",
+        ],
+    )
+    def test_tool_call_item_becomes_tool_call_part(self, span, item, expected_part):
+        response = _make_response(
+            output=[_text_message("Working on it"), item],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert msgs == [{
+            "role": "assistant",
+            "parts": [{"type": "text", "content": "Working on it"}, expected_part],
+            "finish_reason": "tool_call",
+        }]
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    def test_computer_call_without_content_still_finishes_with_tool_call(self, span):
+        response = _make_response(
+            output=[
+                _text_message("Clicking"),
+                SimpleNamespace(
+                    type="computer_call", id="cu_1", call_id="call_c",
+                    action=SimpleNamespace(type="click", x=1, y=2),
+                ),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response, trace_content=False)
+
+        assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in span.attributes
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    def test_tool_call_output_item_is_not_a_tool_call(self, span):
+        """*_call_output items are results, not calls the model made."""
+        response = _make_response(
+            output=[
+                SimpleNamespace(type="computer_call_output", id="o_1", call_id="call_c"),
+                _text_message("Done"),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert msgs[0]["finish_reason"] == "stop"
+        assert _get_finish_reasons(span) == ("stop",)

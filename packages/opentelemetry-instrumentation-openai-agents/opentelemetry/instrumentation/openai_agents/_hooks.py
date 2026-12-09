@@ -88,6 +88,84 @@ def _map_finish_reason(raw):
     return _FINISH_REASON_MAP.get(raw, raw)
 
 
+# Responses-level reasons that mean the turn did not finish normally. Every
+# other status (stop, unknown or empty) gives way to "tool_call" when the turn
+# called tools.
+_ABNORMAL_FINISH_REASONS = frozenset(
+    {"length", "content_filter", "error", "cancelled", "incomplete"}
+)
+
+# Responses API output items that are tool calls made by the model, whether
+# the client runs them (function, custom, computer, shell, apply_patch) or
+# OpenAI hosts them (web/file search, code interpreter, MCP, image generation).
+# Their *_output counterparts are results, not calls.
+_TOOL_CALL_ITEM_TYPES = frozenset({
+    "function_call",
+    "custom_tool_call",
+    "computer_call",
+    "local_shell_call",
+    "shell_call",
+    "apply_patch_call",
+    "web_search_call",
+    "file_search_call",
+    "code_interpreter_call",
+    "image_generation_call",
+    "mcp_call",
+    "tool_search_call",
+})
+
+
+def _object_to_dict(value):
+    """Best-effort conversion of an SDK object (pydantic or plain) to a JSON-safe dict."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return value
+    if hasattr(value, "model_dump"):
+        return value.model_dump(exclude_none=True)
+    if hasattr(value, "__dict__"):
+        return json.loads(json.dumps(vars(value), default=str))
+    return {"_raw": str(value)}
+
+
+def _output_tool_call_part(output, item_type) -> dict:
+    """Build an OTel tool_call part from a Responses API tool-call output item."""
+    name = getattr(output, "name", None)
+    if not name:
+        if item_type and item_type.endswith("_call") and item_type != "function_call":
+            name = item_type[: -len("_call")]
+        else:
+            name = "unknown_tool"
+    part: dict = {"type": "tool_call", "name": name}
+
+    tool_call_id = getattr(output, "call_id", None) or getattr(output, "id", None)
+    if tool_call_id:
+        part["id"] = tool_call_id
+
+    if getattr(output, "arguments", None) is not None:
+        arguments = _parse_arguments(output.arguments)
+    elif getattr(output, "input", None) is not None:
+        arguments = _parse_arguments(output.input)
+    else:
+        arguments = _object_to_dict(getattr(output, "action", None))
+    if arguments is not None:
+        part["arguments"] = arguments
+    return part
+
+
+def _reasoning_item_text(output) -> str:
+    """Text of a top-level reasoning output item: its summary, else its reasoning_text content."""
+    summary = getattr(output, "summary", None)
+    if isinstance(summary, list) and summary:
+        return " ".join(_reasoning_text(s) for s in summary)
+    if isinstance(summary, str) and summary:
+        return summary
+    content = getattr(output, "content", None)
+    if isinstance(content, list):
+        return " ".join(_reasoning_text(c) for c in content)
+    return ""
+
+
 def _parse_arguments(args):
     """Best-effort parse of tool-call arguments to a dict (object) or None.
 
@@ -455,9 +533,10 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
     mapped_finish_reason = _map_finish_reason(raw_finish_reason)
 
     # Extract completions from response.output.
-    # One response is one assistant turn, so every output item (text, refusal,
-    # reasoning and parallel tool calls) becomes a part of a single assistant
-    # message, matching the openai Responses instrumentation.
+    # One response is one assistant turn, so its text, refusal and reasoning
+    # output and all its tool calls (see _TOOL_CALL_ITEM_TYPES) become parts of
+    # a single assistant message, in output order.  Other item types (e.g.
+    # *_call_output results, MCP list/approval items) add no part.
     # gen_ai.response.finish_reasons is Recommended metadata (not opt-in content),
     # so we always iterate output items to discover tool calls, even when
     # trace_content=False.  Message content is only serialised when trace_content
@@ -470,21 +549,20 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
         for output in response.output:
             item_type = getattr(output, "type", None)
 
-            if item_type == "function_call" or (
+            if item_type in _TOOL_CALL_ITEM_TYPES or (
                 item_type is None and getattr(output, "call_id", None)
             ):
                 has_tool_call = True
 
                 if trace_content:
-                    tool_name = getattr(output, "name", "unknown_tool")
-                    tool_call_id = getattr(output, "call_id", None)
-                    part: dict = {"type": "tool_call", "name": tool_name}
-                    if tool_call_id:
-                        part["id"] = tool_call_id
-                    raw_args = getattr(output, "arguments", None)
-                    if raw_args is not None:
-                        part["arguments"] = _parse_arguments(raw_args)
-                    parts.append(part)
+                    parts.append(_output_tool_call_part(output, item_type))
+
+            elif item_type == "reasoning":
+                if trace_content:
+                    reasoning = _reasoning_item_text(output)
+                    if reasoning:
+                        has_message_item = True
+                        parts.append({"type": "reasoning", "content": reasoning})
 
             elif hasattr(output, "content") and output.content:
                 # Text message with content array (ResponseOutputMessage)
@@ -531,10 +609,10 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                 if trace_content and output.text:
                     parts.append({"type": "text", "content": output.text})
 
-        # A turn that completed by calling tools finished with "tool_call", even
-        # when the response-level status maps to "stop". Abnormal endings
-        # (incomplete, error, cancelled, ...) keep their own reason.
-        if has_tool_call and mapped_finish_reason in (None, "stop"):
+        # A turn that called tools finished with "tool_call", even when the
+        # response-level status maps to "stop" or is unknown/empty.  Abnormal
+        # endings (incomplete, error, cancelled, ...) keep their own reason.
+        if has_tool_call and mapped_finish_reason not in _ABNORMAL_FINISH_REASONS:
             finish_reason = _map_finish_reason("tool_calls")
         else:
             finish_reason = mapped_finish_reason or ""
