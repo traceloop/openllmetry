@@ -203,6 +203,9 @@ class TracedData(pydantic.BaseModel):
     # is not ours to record metrics for. False by default, so a path that forgets to set it can't double count.
     started_here: bool = pydantic.Field(default=False)
 
+    # Whether the create streamed, so a retrieve() that finishes a background stream keeps its stream label
+    is_streaming: bool = pydantic.Field(default=False)
+
     class Config:
         arbitrary_types_allowed = True
 
@@ -764,6 +767,7 @@ def responses_get_or_create_wrapper(
             # Capture trace context to maintain continuity across async operations
             trace_context=existing_data.get("trace_context", context_api.get_current()),
             started_here=existing_data.get("started_here", not is_poll),
+            is_streaming=existing_data.get("is_streaming", False),
         )
     except Exception:
         return response
@@ -788,6 +792,7 @@ def responses_get_or_create_wrapper(
                 int(traced_data.start_time),
                 traced_data.response_model,
                 traced_data.usage,
+                is_streaming=traced_data.is_streaming,
             )
 
     return response
@@ -971,6 +976,7 @@ async def async_responses_get_or_create_wrapper(
             # Capture trace context to maintain continuity across async operations
             trace_context=existing_data.get("trace_context", context_api.get_current()),
             started_here=existing_data.get("started_here", not is_poll),
+            is_streaming=existing_data.get("is_streaming", False),
         )
     except Exception:
         return response
@@ -995,6 +1001,7 @@ async def async_responses_get_or_create_wrapper(
                 int(traced_data.start_time),
                 traced_data.response_model,
                 traced_data.usage,
+                is_streaming=traced_data.is_streaming,
             )
 
     return response
@@ -1040,8 +1047,10 @@ def responses_cancel_wrapper(
                 duration_histogram,
                 instance,
                 int(existing_data.start_time),
-                existing_data.response_model,
-                existing_data.usage,
+                existing_data.response_model or parsed_response.model,
+                # The response may have finished just before the cancel, so take the usage it returned
+                existing_data.usage or parsed_response.usage,
+                is_streaming=existing_data.is_streaming,
             )
     return response
 
@@ -1086,8 +1095,10 @@ async def async_responses_cancel_wrapper(
                 duration_histogram,
                 instance,
                 int(existing_data.start_time),
-                existing_data.response_model,
-                existing_data.usage,
+                existing_data.response_model or parsed_response.model,
+                # The response may have finished just before the cancel, so take the usage it returned
+                existing_data.usage or parsed_response.usage,
+                is_streaming=existing_data.is_streaming,
             )
     return response
 
@@ -1138,6 +1149,7 @@ class ResponseStream(ObjectProxy):
             request_service_tier=self._request_kwargs.get("service_tier"),
             response_service_tier=None,
             started_here=started_here,
+            is_streaming=True,
         )
 
         self._complete_response_data = None

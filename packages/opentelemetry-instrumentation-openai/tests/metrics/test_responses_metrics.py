@@ -124,7 +124,7 @@ def _assert_starts_with_span(duration, span, finished_ns):
     assert (span.end_time - span.start_time) / 1e9 <= duration.sum <= (finished_ns - span.start_time) / 1e9
 
 
-def _assert_success_metrics(points, span_exporter, finished_ns):
+def _assert_success_metrics(points, span_exporter, finished_ns, stream=False):
     [span] = span_exporter.get_finished_spans()
     [duration] = points[Meters.LLM_OPERATION_DURATION]
     assert duration.count == 1
@@ -133,7 +133,7 @@ def _assert_success_metrics(points, span_exporter, finished_ns):
     assert duration.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert duration.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "gpt-4.1-nano-2025-04-14"
     assert duration.attributes["server.address"] == "https://api.openai.com/v1/"
-    assert duration.attributes["stream"] is False
+    assert duration.attributes["stream"] is stream
 
     tokens = {
         p.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE]: p.sum for p in points.get(Meters.LLM_TOKEN_USAGE, [])
@@ -316,7 +316,7 @@ def test_background_stream_polled_here_records_duration(instrument_legacy, span_
     span_exporter.clear()
 
     client.responses.retrieve(response_id)
-    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns(), stream=True)
 
 
 @pytest.mark.asyncio
@@ -331,7 +331,7 @@ async def test_async_background_stream_polled_here_records_duration(
     span_exporter.clear()
 
     await client.responses.retrieve(response_id)
-    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns(), stream=True)
 
 
 def _assert_raw_untraced(response, points, span_exporter):
@@ -394,3 +394,25 @@ async def test_async_responses_raw_unparseable_body_survives_failing_exception_l
     response = await getattr(raw, method)(*args, **kwargs)
 
     _assert_raw_untraced(response, metric_points(), span_exporter)
+
+
+def test_cancel_of_finished_response_records_returned_usage(instrument_legacy, span_exporter, metric_points):
+    # The response finished on the server just before the cancel, which returns it completed with usage.
+    response_id, respond = _background("queued", "completed")
+    client = _client(respond)
+    client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    client.responses.cancel(response_id)
+
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+@pytest.mark.asyncio
+async def test_async_cancel_of_finished_response_records_returned_usage(
+    instrument_legacy, span_exporter, metric_points
+):
+    response_id, respond = _background("queued", "completed")
+    client = _async_client(respond)
+    await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    await client.responses.cancel(response_id)
+
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
