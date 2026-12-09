@@ -3,6 +3,7 @@ import inspect
 import logging
 import threading
 import time
+from collections.abc import Iterator
 from functools import singledispatch
 from typing import List, Optional, Union
 
@@ -87,6 +88,7 @@ def chat_wrapper(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
         return wrapped(*args, **kwargs)
+    _materialize_one_shot_iterables(kwargs)
     # span needs to be opened and closed manually because the response is a generator
 
     span = tracer.start_span(
@@ -186,6 +188,7 @@ async def achat_wrapper(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
         return await wrapped(*args, **kwargs)
+    _materialize_one_shot_iterables(kwargs)
 
     span = tracer.start_span(
         SPAN_NAME,
@@ -267,6 +270,17 @@ async def achat_wrapper(
         span.end()
 
         return response
+
+
+def _materialize_one_shot_iterables(kwargs):
+    # Generators and map objects can be read only once. The request handling reads them
+    # before the SDK does, so both must see the same list. Runs outside dont_throw so an
+    # error raised by the caller's own iterator reaches the caller unchanged.
+    # Each dict entry is copied as it is read, as the SDK does, so a generator that yields
+    # the same dict again after changing it still sends every state it yielded.
+    for key in ("messages", "tools", "functions"):
+        if isinstance(kwargs.get(key), Iterator):
+            kwargs[key] = [dict(item) if isinstance(item, dict) else item for item in kwargs[key]]
 
 
 @dont_throw
@@ -1069,6 +1083,9 @@ def _parse_tool_calls(
     """
     if tool_calls is None:
         return tool_calls
+    if isinstance(tool_calls, Iterator):
+        # Reading a one-shot iterable here would empty it before the SDK sends it.
+        return None
 
     result = []
 
