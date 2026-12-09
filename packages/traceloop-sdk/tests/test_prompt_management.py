@@ -1,12 +1,15 @@
 import json
+import warnings
 
 import pytest
 from openai import OpenAI
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from pydantic.warnings import PydanticDeprecatedSince20
 from traceloop.sdk.prompts import get_prompt
 from traceloop.sdk.prompts.client import PromptRegistryClient
+from traceloop.sdk.prompts.model import PromptVersion
 
 prompts_json = """
 {
@@ -276,3 +279,51 @@ def test_prompt_management_with_response_format(exporter, openai_client):
         json.loads(content)
     except json.JSONDecodeError:
         pytest.fail("Response content is not valid JSON")
+
+
+def test_render_messages_with_image_content_emits_no_pydantic_deprecation():
+    prompt_version = PromptVersion(
+        id="version-id",
+        hash="abc123",
+        version=0,
+        created_at="2024-01-07T08:25:17.194Z",
+        provider="openai",
+        templating_engine="jinja2",
+        messages=[
+            {
+                "index": 0,
+                "role": "user",
+                "template": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "https://example.com/cat.png"},
+                    }
+                ],
+            }
+        ],
+        llm_config={
+            "mode": "chat",
+            "model": "gpt-4o",
+            "temperature": 0.5,
+            "top_p": 1,
+            "stop": [],
+            "frequency_penalty": 0,
+            "presence_penalty": 0,
+        },
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", PydanticDeprecatedSince20)
+        rendered = PromptRegistryClient().render_messages(prompt_version)
+
+    assert rendered == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.com/cat.png"},
+                }
+            ],
+        }
+    ]
