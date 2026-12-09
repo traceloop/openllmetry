@@ -16,7 +16,7 @@ from opentelemetry.semconv._incubating.attributes import (
     openai_attributes as OpenAIAttributes,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, SpanAttributes
 from opentelemetry.trace import SpanKind, Span, StatusCode, Tracer
 from typing_extensions import NotRequired
 from wrapt import ObjectProxy
@@ -592,7 +592,9 @@ def _record_metrics(
 def responses_get_or_create_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    ):
         return wrapped(*args, **kwargs)
     start_time = time.time_ns()
 
@@ -803,7 +805,9 @@ def responses_get_or_create_wrapper(
 async def async_responses_get_or_create_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    ):
         return await wrapped(*args, **kwargs)
     start_time = time.time_ns()
 
@@ -1013,7 +1017,9 @@ def responses_cancel_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
     # is_poll is unused: a cancel always ends the operation.
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    ):
         return wrapped(*args, **kwargs)
 
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
@@ -1061,7 +1067,9 @@ async def async_responses_cancel_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
     # is_poll is unused: a cancel always ends the operation.
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    ):
         return await wrapped(*args, **kwargs)
 
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)

@@ -1,16 +1,18 @@
 import json
 import time
 import uuid
+from contextlib import contextmanager
 
 import httpx
 import openai
 import pytest
+from opentelemetry import context as context_api
 from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai import Meters
+from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, Meters
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel
 
@@ -334,11 +336,15 @@ async def test_async_background_stream_polled_here_records_duration(
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns(), stream=True)
 
 
-def _assert_raw_untraced(response, points, span_exporter):
-    assert response.status_code == 200
+def _assert_untraced(points, span_exporter):
     assert span_exporter.get_finished_spans() == ()
     assert Meters.LLM_OPERATION_DURATION not in points
     assert Meters.LLM_TOKEN_USAGE not in points
+
+
+def _assert_raw_untraced(response, points, span_exporter):
+    assert response.status_code == 200
+    _assert_untraced(points, span_exporter)
 
 
 def _assert_parse_failure_reported(reported):
@@ -416,3 +422,94 @@ async def test_async_cancel_of_finished_response_records_returned_usage(
     await client.responses.cancel(response_id)
 
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+@contextmanager
+def _language_model_instrumentation_suppressed():
+    # LangChain and LiteLLM set this around the LLM calls they trace themselves.
+    token = context_api.attach(context_api.set_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, True))
+    try:
+        yield
+    finally:
+        context_api.detach(token)
+
+
+_SUPPRESSED_CREATES = [
+    pytest.param("create", {"model": "gpt-4.1-nano", "input": "hello"}, id="create"),
+    pytest.param("parse", {"model": "gpt-4.1-nano", "input": "Alice is 30", "text_format": Person}, id="parse"),
+    pytest.param(
+        "create", {"model": "gpt-4.1-nano", "input": "hello", "background": True, "stream": True}, id="stream"
+    ),
+]
+
+
+def _create_handler(kwargs):
+    return _background_stream()[1] if kwargs.get("stream") else _respond
+
+
+@pytest.mark.parametrize("method, kwargs", _SUPPRESSED_CREATES)
+def test_suppressed_create_records_nothing(instrument_legacy, span_exporter, metric_points, method, kwargs):
+    with _language_model_instrumentation_suppressed():
+        response = getattr(_client(_create_handler(kwargs)).responses, method)(**kwargs)
+        if kwargs.get("stream"):
+            list(response)
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, kwargs", _SUPPRESSED_CREATES)
+async def test_async_suppressed_create_records_nothing(instrument_legacy, span_exporter, metric_points, method, kwargs):
+    with _language_model_instrumentation_suppressed():
+        response = await getattr(_async_client(_create_handler(kwargs)).responses, method)(**kwargs)
+        if kwargs.get("stream"):
+            [_ async for _ in response]
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+def test_suppressed_retrieve_records_nothing(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background("queued", "completed", "completed")
+    client = _client(respond)
+    client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    with _language_model_instrumentation_suppressed():
+        client.responses.retrieve(response_id)
+
+    _assert_untraced(metric_points(), span_exporter)
+    # The suppressed poll left the response tracked, so the next poll still records the operation.
+    client.responses.retrieve(response_id)
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+@pytest.mark.asyncio
+async def test_async_suppressed_retrieve_records_nothing(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background("queued", "completed", "completed")
+    client = _async_client(respond)
+    await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    with _language_model_instrumentation_suppressed():
+        await client.responses.retrieve(response_id)
+
+    _assert_untraced(metric_points(), span_exporter)
+    await client.responses.retrieve(response_id)
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+def test_suppressed_cancel_records_nothing(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background("queued", "cancelled")
+    client = _client(respond)
+    client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    with _language_model_instrumentation_suppressed():
+        client.responses.cancel(response_id)
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_suppressed_cancel_records_nothing(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background("queued", "cancelled")
+    client = _async_client(respond)
+    await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    with _language_model_instrumentation_suppressed():
+        await client.responses.cancel(response_id)
+
+    _assert_untraced(metric_points(), span_exporter)
