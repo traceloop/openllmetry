@@ -1,3 +1,4 @@
+import asyncio
 import re
 
 import pytest
@@ -418,6 +419,32 @@ class TestRunLocallyEvaluatorErrors:
         assert results == []
         assert len(errors) == 1
         assert "evaluator unavailable" in errors[0]
+
+    @pytest.mark.anyio(backends=["asyncio"])
+    async def test_stop_on_error_cancels_remaining_rows(self):
+        experiment = _experiment_with_failing_evaluator()
+        experiment._datasets.get_version_jsonl = Mock(
+            return_value='{"columns":{}}\n{"input": "fast"}\n{"input": "slow"}'
+        )
+        slow_row_finished = asyncio.Event()
+
+        async def task(row):
+            if row["input"] == "slow":
+                await asyncio.sleep(0.2)
+                slow_row_finished.set()
+            return {"text": "hello"}
+
+        results, errors = await experiment._run_locally(
+            task=task,
+            evaluators=["pii-detector"],
+            dataset_slug="test-dataset",
+            dataset_version="v1",
+            stop_on_error=True,
+        )
+        await asyncio.sleep(0.3)
+
+        assert len(errors) == 1
+        assert not slow_row_finished.is_set()
 
     @pytest.mark.anyio(backends=["asyncio"])
     async def test_evaluator_failure_is_recorded_without_stop_on_error(self):
