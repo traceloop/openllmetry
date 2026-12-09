@@ -82,6 +82,7 @@ WRAPPED_METHODS = [
 
 @dont_throw
 def _set_input_attributes(span, instance, kwargs):
+    """Set span attributes for Pinecone Index operations."""
     set_span_attribute(span, SpanAttributes.SERVER_ADDRESS, instance._config.host)
 
 
@@ -109,7 +110,7 @@ def _set_inference_input_attributes(span, kwargs):
 
     top_n = kwargs.get("top_n")
     if top_n is not None:
-        set_span_attribute(span, SpanAttributes.PINECONE_RERANK_TOP_N, top_n)
+        set_span_attribute(span, AISpanAttributes.PINECONE_RERANK_TOP_N, top_n)
 
 
 @dont_throw
@@ -128,14 +129,14 @@ def _set_inference_response_attributes(span, response):
         if hasattr(first_emb, "values") and first_emb.values:
             set_span_attribute(
                 span,
-                SpanAttributes.PINECONE_EMBEDDING_DIMENSIONALITY,
+                AISpanAttributes.PINECONE_EMBEDDING_DIMENSIONALITY,
                 len(first_emb.values),
             )
 
     # For rerank responses
     if hasattr(response, "results") and response.results:
         set_span_attribute(
-            span, SpanAttributes.PINECONE_RERANK_RESULT_COUNT, len(response.results)
+            span, AISpanAttributes.PINECONE_RERANK_RESULT_COUNT, len(response.results)
         )
 
     # Usage info
@@ -159,6 +160,7 @@ def _set_inference_response_attributes(span, response):
 def _set_response_attributes(
     span, read_units_metric, write_units_metric, shared_attributes, response
 ):
+    """Set span attributes for Pinecone DB query responses."""
     if response.get("usage"):
         read_units = response.get("usage").get("read_units") or 0
         write_units = response.get("usage").get("write_units") or 0
@@ -181,7 +183,9 @@ def _with_wrapper(func):
         scores_metric,
         to_wrap,
     ):
+        """Create a wrapper function with the given tracer and metrics."""
         def wrapper(wrapped, instance, args, kwargs):
+            """Wrapper that calls the instrumented function."""
             return func(
                 tracer,
                 query_duration_metric,
@@ -284,13 +288,16 @@ class PineconeInstrumentor(BaseInstrumentor):
     """An instrumentor for Pinecone's client library."""
 
     def __init__(self, exception_logger=None):
+        """Initialize the PineconeInstrumentor."""
         super().__init__()
         Config.exception_logger = exception_logger
 
     def instrumentation_dependencies(self) -> Collection[str]:
+        """Return the instrumentation dependencies."""
         return _instruments
 
     def _instrument(self, **kwargs):
+        """Instrument the Pinecone client library."""
         if is_metrics_enabled():
             meter_provider = kwargs.get("meter_provider")
             meter = get_meter(__name__, __version__, meter_provider)
@@ -380,6 +387,7 @@ class PineconeInstrumentor(BaseInstrumentor):
                     )
 
     def _uninstrument(self, **kwargs):
+        """Uninstrument the Pinecone client library."""
         for wrapped_method in WRAPPED_METHODS:
             wrap_object = wrapped_method.get("object")
             wrap_method_name = wrapped_method.get("method")
