@@ -617,9 +617,10 @@ class TestContentItemTypeClassification:
 
 
 class TestNonFunctionToolCalls:
-    """Every Responses API tool-call output item is a tool call, not just
-    function_call, so the turn finishes with "tool_call" and each call
-    becomes a tool_call part."""
+    """Every Responses API tool-call output item becomes a tool_call part, not
+    just function_call.  Only calls the client must run end the turn with
+    "tool_call"; calls OpenAI runs itself (web/file search, code interpreter,
+    MCP, image generation, tool search) do not."""
 
     @pytest.mark.parametrize(
         "item, expected_part",
@@ -631,30 +632,6 @@ class TestNonFunctionToolCalls:
                 ),
                 {"type": "tool_call", "name": "computer", "id": "call_c",
                  "arguments": {"type": "click", "x": 1, "y": 2}},
-            ),
-            (
-                SimpleNamespace(
-                    type="web_search_call", id="ws_1",
-                    action={"type": "search", "query": "weather"},
-                ),
-                {"type": "tool_call", "name": "web_search", "id": "ws_1",
-                 "arguments": {"type": "search", "query": "weather"}},
-            ),
-            (
-                SimpleNamespace(type="file_search_call", id="fs_1", queries=["q"]),
-                {"type": "tool_call", "name": "file_search", "id": "fs_1"},
-            ),
-            (
-                SimpleNamespace(type="code_interpreter_call", id="ci_1", code="1+1"),
-                {"type": "tool_call", "name": "code_interpreter", "id": "ci_1"},
-            ),
-            (
-                SimpleNamespace(
-                    type="mcp_call", id="mcp_1", name="lookup",
-                    arguments='{"k": "v"}', server_label="srv",
-                ),
-                {"type": "tool_call", "name": "lookup", "id": "mcp_1",
-                 "arguments": {"k": "v"}},
             ),
             (
                 SimpleNamespace(
@@ -684,19 +661,13 @@ class TestNonFunctionToolCalls:
                 SimpleNamespace(type="apply_patch_call", id="ap_1", call_id="call_ap"),
                 {"type": "tool_call", "name": "apply_patch", "id": "call_ap"},
             ),
-            (
-                SimpleNamespace(type="image_generation_call", id="ig_1"),
-                {"type": "tool_call", "name": "image_generation", "id": "ig_1"},
-            ),
         ],
         ids=[
-            "computer_call", "web_search_call", "file_search_call",
-            "code_interpreter_call", "mcp_call", "custom_tool_call",
-            "local_shell_call", "shell_call", "apply_patch_call",
-            "image_generation_call",
+            "computer_call", "custom_tool_call", "local_shell_call",
+            "shell_call", "apply_patch_call",
         ],
     )
-    def test_tool_call_item_becomes_tool_call_part(self, span, item, expected_part):
+    def test_client_tool_call_item_becomes_tool_call_part(self, span, item, expected_part):
         response = _make_response(
             output=[_text_message("Working on it"), item],
             status="completed",
@@ -710,6 +681,117 @@ class TestNonFunctionToolCalls:
             "parts": [{"type": "text", "content": "Working on it"}, expected_part],
             "finish_reason": "tool_call",
         }]
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    @pytest.mark.parametrize(
+        "item, expected_part",
+        [
+            (
+                SimpleNamespace(
+                    type="web_search_call", id="ws_1",
+                    action={"type": "search", "query": "weather"},
+                ),
+                {"type": "tool_call", "name": "web_search", "id": "ws_1",
+                 "arguments": {"type": "search", "query": "weather"}},
+            ),
+            (
+                SimpleNamespace(type="file_search_call", id="fs_1", queries=["q"]),
+                {"type": "tool_call", "name": "file_search", "id": "fs_1"},
+            ),
+            (
+                SimpleNamespace(type="code_interpreter_call", id="ci_1", code="1+1"),
+                {"type": "tool_call", "name": "code_interpreter", "id": "ci_1"},
+            ),
+            (
+                SimpleNamespace(
+                    type="mcp_call", id="mcp_1", name="lookup",
+                    arguments='{"k": "v"}', server_label="srv",
+                ),
+                {"type": "tool_call", "name": "lookup", "id": "mcp_1",
+                 "arguments": {"k": "v"}},
+            ),
+            (
+                SimpleNamespace(type="image_generation_call", id="ig_1"),
+                {"type": "tool_call", "name": "image_generation", "id": "ig_1"},
+            ),
+            (
+                SimpleNamespace(type="tool_search_call", id="ts_1"),
+                {"type": "tool_call", "name": "tool_search", "id": "ts_1"},
+            ),
+        ],
+        ids=[
+            "web_search_call", "file_search_call", "code_interpreter_call",
+            "mcp_call", "image_generation_call", "tool_search_call",
+        ],
+    )
+    def test_server_tool_call_item_is_part_but_turn_finishes_with_stop(
+        self, span, item, expected_part
+    ):
+        """OpenAI ran the tool and the model answered in the same response, so
+        nothing is left for the client to run: the turn finished with "stop"."""
+        response = _make_response(
+            output=[item, _text_message("It is 20C in Paris")],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert msgs == [{
+            "role": "assistant",
+            "parts": [expected_part, {"type": "text", "content": "It is 20C in Paris"}],
+            "finish_reason": "stop",
+        }]
+        assert _get_finish_reasons(span) == ("stop",)
+
+    def test_server_tool_call_without_content_finishes_with_stop(self, span):
+        response = _make_response(
+            output=[
+                SimpleNamespace(type="web_search_call", id="ws_1"),
+                _text_message("It is 20C in Paris"),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response, trace_content=False)
+
+        assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in span.attributes
+        assert _get_finish_reasons(span) == ("stop",)
+
+    def test_server_tool_call_alone_is_still_an_output_message(self, span):
+        response = _make_response(
+            output=[SimpleNamespace(type="web_search_call", id="ws_1")],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        assert _get_output_messages(span) == [{
+            "role": "assistant",
+            "parts": [{"type": "tool_call", "name": "web_search", "id": "ws_1"}],
+            "finish_reason": "stop",
+        }]
+        assert _get_finish_reasons(span) == ("stop",)
+
+    def test_server_and_client_tool_calls_finish_with_tool_call(self, span):
+        """A function call still needs the client to run it, even when OpenAI
+        also ran a hosted tool in the same response."""
+        response = _make_response(
+            output=[
+                SimpleNamespace(type="web_search_call", id="ws_1"),
+                SimpleNamespace(
+                    type="function_call", id="fc_1", call_id="call_1",
+                    name="get_weather", arguments='{"city": "Paris"}',
+                ),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert msgs[0]["finish_reason"] == "tool_call"
+        assert [p["name"] for p in msgs[0]["parts"]] == ["web_search", "get_weather"]
         assert _get_finish_reasons(span) == ("tool_call",)
 
     def test_computer_call_without_content_still_finishes_with_tool_call(self, span):

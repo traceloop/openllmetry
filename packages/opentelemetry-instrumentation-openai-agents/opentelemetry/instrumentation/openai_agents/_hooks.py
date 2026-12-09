@@ -95,17 +95,22 @@ _ABNORMAL_FINISH_REASONS = frozenset(
     {"length", "content_filter", "error", "cancelled", "incomplete"}
 )
 
-# Responses API output items that are tool calls made by the model, whether
-# the client runs them (function, custom, computer, shell, apply_patch) or
-# OpenAI hosts them (web/file search, code interpreter, MCP, image generation).
+# Responses API output items that are tool calls the client must run.  The
+# turn stops so the client can run them, so it finishes with "tool_call".
 # Their *_output counterparts are results, not calls.
-_TOOL_CALL_ITEM_TYPES = frozenset({
+_CLIENT_TOOL_CALL_ITEM_TYPES = frozenset({
     "function_call",
     "custom_tool_call",
     "computer_call",
     "local_shell_call",
     "shell_call",
     "apply_patch_call",
+})
+
+# Responses API output items that are tool calls OpenAI runs itself within the
+# same response.  They are recorded as tool_call parts but leave the finish
+# reason alone: the model can still give its final answer in that response.
+_SERVER_TOOL_CALL_ITEM_TYPES = frozenset({
     "web_search_call",
     "file_search_call",
     "code_interpreter_call",
@@ -534,8 +539,9 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
 
     # Extract completions from response.output.
     # One response is one assistant turn, so its text, refusal and reasoning
-    # output and all its tool calls (see _TOOL_CALL_ITEM_TYPES) become parts of
-    # a single assistant message, in output order.  Other item types (e.g.
+    # output and all its tool calls (see _CLIENT_TOOL_CALL_ITEM_TYPES and
+    # _SERVER_TOOL_CALL_ITEM_TYPES) become parts of a single assistant message,
+    # in output order.  Other item types (e.g.
     # *_call_output results, MCP list/approval items) add no part.
     # gen_ai.response.finish_reasons is Recommended metadata (not opt-in content),
     # so we always iterate output items to discover tool calls, even when
@@ -549,10 +555,18 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
         for output in response.output:
             item_type = getattr(output, "type", None)
 
-            if item_type in _TOOL_CALL_ITEM_TYPES or (
+            if item_type in _CLIENT_TOOL_CALL_ITEM_TYPES or (
                 item_type is None and getattr(output, "call_id", None)
             ):
                 has_tool_call = True
+
+                if trace_content:
+                    parts.append(_output_tool_call_part(output, item_type))
+
+            elif item_type in _SERVER_TOOL_CALL_ITEM_TYPES:
+                # OpenAI already ran it, so it does not make the turn a
+                # "tool_call" one; it is still part of the assistant message.
+                has_message_item = True
 
                 if trace_content:
                     parts.append(_output_tool_call_part(output, item_type))
@@ -609,9 +623,10 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                 if trace_content and output.text:
                     parts.append({"type": "text", "content": output.text})
 
-        # A turn that called tools finished with "tool_call", even when the
-        # response-level status maps to "stop" or is unknown/empty.  Abnormal
-        # endings (incomplete, error, cancelled, ...) keep their own reason.
+        # A turn that called tools the client must run finished with
+        # "tool_call", even when the response-level status maps to "stop" or
+        # is unknown/empty.  Abnormal endings (incomplete, error, cancelled,
+        # ...) keep their own reason.
         if has_tool_call and mapped_finish_reason not in _ABNORMAL_FINISH_REASONS:
             finish_reason = _map_finish_reason("tool_calls")
         else:
