@@ -9,6 +9,7 @@ response status and whether the turn called tools.
 
 import json
 import pytest
+from datetime import datetime
 from types import SimpleNamespace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.semconv._incubating.attributes import (
@@ -398,9 +399,23 @@ class TestParallelToolCallsGrouped:
                 "finish_reason": "stop",
             }]
 
-    @pytest.mark.parametrize("status", ["", "in_progress", "queued"])
-    def test_tool_call_with_unmapped_status_finishes_with_tool_call(self, span, status):
-        """A status that is not an abnormal ending must not hide the tool call."""
+    def test_tool_call_with_empty_status_finishes_with_tool_call(self, span):
+        """An empty status says nothing, so it must not hide the tool call."""
+        response = _make_response(
+            output=[_tool_call("get_weather", '{"city": "NYC"}', "call_1")],
+            status="",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert msgs[0]["finish_reason"] == "tool_call"
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    @pytest.mark.parametrize("status", ["in_progress", "queued"])
+    def test_tool_call_with_unfinished_status_keeps_status(self, span, status):
+        """A turn that has not finished must not be reported as one that
+        finished to call a tool, and must match the no-tool-call case."""
         response = _make_response(
             output=[_tool_call("get_weather", '{"city": "NYC"}', "call_1")],
             status=status,
@@ -409,8 +424,22 @@ class TestParallelToolCallsGrouped:
         _extract(span, response)
 
         msgs = _get_output_messages(span)
-        assert msgs[0]["finish_reason"] == "tool_call"
-        assert _get_finish_reasons(span) == ("tool_call",)
+        assert msgs[0]["finish_reason"] == status
+        assert _get_finish_reasons(span) == (status,)
+
+    def test_tool_call_with_unmapped_truncation_reason_keeps_it(self, span):
+        """A provider truncation reason outside the map (e.g. 'max_tokens')
+        is not a normal finish, so it is not turned into "tool_call"."""
+        response = _make_response(
+            output=[_tool_call("get_weather", '{"city": "NYC"}', "call_1")],
+            finish_reason="max_tokens",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert msgs[0]["finish_reason"] == "max_tokens"
+        assert _get_finish_reasons(span) == ("max_tokens",)
 
     @pytest.mark.parametrize(
         "status, expected",
@@ -643,6 +672,14 @@ class TestNonFunctionToolCalls:
             ),
             (
                 SimpleNamespace(
+                    type="custom_tool_call", id="ct_2", call_id="call_ct_json",
+                    name="grammar_tool", input='{"looks": "like json"}',
+                ),
+                {"type": "tool_call", "name": "grammar_tool", "id": "call_ct_json",
+                 "arguments": {"_raw": '{"looks": "like json"}'}},
+            ),
+            (
+                SimpleNamespace(
                     type="local_shell_call", id="ls_1", call_id="call_ls",
                     action=SimpleNamespace(type="exec", command=["ls"]),
                 ),
@@ -658,13 +695,37 @@ class TestNonFunctionToolCalls:
                  "arguments": {"commands": ["pwd"]}},
             ),
             (
-                SimpleNamespace(type="apply_patch_call", id="ap_1", call_id="call_ap"),
-                {"type": "tool_call", "name": "apply_patch", "id": "call_ap"},
+                SimpleNamespace(
+                    type="apply_patch_call", id="ap_1", call_id="call_ap",
+                    operation=SimpleNamespace(
+                        type="update_file", path="a.py", diff="@@ -1 +1 @@",
+                    ),
+                ),
+                {"type": "tool_call", "name": "apply_patch", "id": "call_ap",
+                 "arguments": {"type": "update_file", "path": "a.py",
+                               "diff": "@@ -1 +1 @@"}},
+            ),
+            (
+                SimpleNamespace(
+                    type="mcp_approval_request", id="mcpr_1", name="delete_file",
+                    arguments='{"path": "a.txt"}', server_label="srv",
+                ),
+                {"type": "tool_call", "name": "delete_file", "id": "mcpr_1",
+                 "arguments": {"path": "a.txt"}},
+            ),
+            (
+                SimpleNamespace(
+                    type="tool_search_call", id="ts_c", call_id="call_ts",
+                    execution="client", arguments={"query": "weather"},
+                ),
+                {"type": "tool_call", "name": "tool_search", "id": "call_ts",
+                 "arguments": {"query": "weather"}},
             ),
         ],
         ids=[
-            "computer_call", "custom_tool_call", "local_shell_call",
-            "shell_call", "apply_patch_call",
+            "computer_call", "custom_tool_call", "custom_tool_call_json_input",
+            "local_shell_call", "shell_call", "apply_patch_call",
+            "mcp_approval_request", "tool_search_call_client",
         ],
     )
     def test_client_tool_call_item_becomes_tool_call_part(self, span, item, expected_part):
@@ -696,11 +757,16 @@ class TestNonFunctionToolCalls:
             ),
             (
                 SimpleNamespace(type="file_search_call", id="fs_1", queries=["q"]),
-                {"type": "tool_call", "name": "file_search", "id": "fs_1"},
+                {"type": "tool_call", "name": "file_search", "id": "fs_1",
+                 "arguments": {"queries": ["q"]}},
             ),
             (
-                SimpleNamespace(type="code_interpreter_call", id="ci_1", code="1+1"),
-                {"type": "tool_call", "name": "code_interpreter", "id": "ci_1"},
+                SimpleNamespace(
+                    type="code_interpreter_call", id="ci_1", code="1+1",
+                    container_id="cntr_1",
+                ),
+                {"type": "tool_call", "name": "code_interpreter", "id": "ci_1",
+                 "arguments": {"code": "1+1"}},
             ),
             (
                 SimpleNamespace(
@@ -715,8 +781,12 @@ class TestNonFunctionToolCalls:
                 {"type": "tool_call", "name": "image_generation", "id": "ig_1"},
             ),
             (
-                SimpleNamespace(type="tool_search_call", id="ts_1"),
-                {"type": "tool_call", "name": "tool_search", "id": "ts_1"},
+                SimpleNamespace(
+                    type="tool_search_call", id="ts_1", execution="server",
+                    arguments={"query": "weather"},
+                ),
+                {"type": "tool_call", "name": "tool_search", "id": "ts_1",
+                 "arguments": {"query": "weather"}},
             ),
         ],
         ids=[
@@ -826,3 +896,53 @@ class TestNonFunctionToolCalls:
         msgs = _get_output_messages(span)
         assert msgs[0]["finish_reason"] == "stop"
         assert _get_finish_reasons(span) == ("stop",)
+
+
+class TestToolCallArgumentsAreJsonSafe:
+    """Tool-call arguments built from SDK objects must serialise, or the span
+    loses its output messages and finish reason."""
+
+    def test_dict_action_with_non_json_values(self, span):
+        when = datetime(2026, 1, 2, 3, 4, 5)
+        response = _make_response(
+            output=[
+                SimpleNamespace(
+                    type="computer_call", id="cu_1", call_id="call_c",
+                    action={"type": "screenshot", "at": when, "raw": b"\x00"},
+                ),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        assert _get_finish_reasons(span) == ("tool_call",)
+        msgs = _get_output_messages(span)
+        assert msgs[0]["parts"][0]["arguments"] == {
+            "type": "screenshot", "at": str(when), "raw": str(b"\x00"),
+        }
+
+    def test_pydantic_action_with_non_json_values(self, span):
+        from pydantic import BaseModel
+
+        class Action(BaseModel):
+            type: str
+            at: datetime
+            note: str | None = None
+
+        when = datetime(2026, 1, 2, 3, 4, 5)
+        response = _make_response(
+            output=[
+                SimpleNamespace(
+                    type="computer_call", id="cu_1", call_id="call_c",
+                    action=Action(type="wait", at=when),
+                ),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        assert _get_finish_reasons(span) == ("tool_call",)
+        msgs = _get_output_messages(span)
+        assert msgs[0]["parts"][0]["arguments"] == {"type": "wait", "at": str(when)}

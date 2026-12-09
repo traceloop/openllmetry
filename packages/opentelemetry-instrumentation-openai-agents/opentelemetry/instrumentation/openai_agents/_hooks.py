@@ -88,16 +88,17 @@ def _map_finish_reason(raw):
     return _FINISH_REASON_MAP.get(raw, raw)
 
 
-# Responses-level reasons that mean the turn did not finish normally. Every
-# other status (stop, unknown or empty) gives way to "tool_call" when the turn
-# called tools.
-_ABNORMAL_FINISH_REASONS = frozenset(
-    {"length", "content_filter", "error", "cancelled", "incomplete"}
-)
+# Finish reasons that give way to "tool_call" when the turn called a tool the
+# client must run: a normal finish, or no reason at all.  Any other reason
+# (length, error, in_progress, a provider's own truncation reason, ...) means
+# the turn did not finish normally, so it is kept.
+_TOOL_CALL_OVERRIDABLE_FINISH_REASONS = frozenset({None, "", "stop"})
 
-# Responses API output items that are tool calls the client must run.  The
-# turn stops so the client can run them, so it finishes with "tool_call".
-# Their *_output counterparts are results, not calls.
+# Responses API output items that are tool calls the client must run (or, for
+# mcp_approval_request, approve).  The turn stops so the client can act on
+# them, so it finishes with "tool_call".  Their *_output counterparts are
+# results, not calls.  A tool_search_call is one too when its execution is
+# "client" (see _is_client_tool_call).
 _CLIENT_TOOL_CALL_ITEM_TYPES = frozenset({
     "function_call",
     "custom_tool_call",
@@ -105,11 +106,13 @@ _CLIENT_TOOL_CALL_ITEM_TYPES = frozenset({
     "local_shell_call",
     "shell_call",
     "apply_patch_call",
+    "mcp_approval_request",
 })
 
 # Responses API output items that are tool calls OpenAI runs itself within the
-# same response.  They are recorded as tool_call parts but leave the finish
-# reason alone: the model can still give its final answer in that response.
+# same response (tool_search_call only when its execution is not "client").
+# They are recorded as tool_call parts but leave the finish reason alone: the
+# model can still give its final answer in that response.
 _SERVER_TOOL_CALL_ITEM_TYPES = frozenset({
     "web_search_call",
     "file_search_call",
@@ -121,16 +124,55 @@ _SERVER_TOOL_CALL_ITEM_TYPES = frozenset({
 
 
 def _object_to_dict(value):
-    """Best-effort conversion of an SDK object (pydantic or plain) to a JSON-safe dict."""
+    """Best-effort conversion of an SDK object (pydantic or plain) to a JSON-safe dict.
+
+    Values JSON cannot hold (datetimes, bytes, enums, ...) become strings, so
+    the result can always be serialised into gen_ai.output.messages.
+    """
     if value is None:
         return None
-    if isinstance(value, dict):
-        return value
     if hasattr(value, "model_dump"):
-        return value.model_dump(exclude_none=True)
-    if hasattr(value, "__dict__"):
-        return json.loads(json.dumps(vars(value), default=str))
-    return {"_raw": str(value)}
+        value = value.model_dump(exclude_none=True)
+    elif not isinstance(value, dict):
+        if not hasattr(value, "__dict__"):
+            return {"_raw": str(value)}
+        value = vars(value)
+    return json.loads(json.dumps(value, default=str))
+
+
+def _is_client_tool_call(output, item_type) -> bool:
+    """Whether a Responses API output item is a tool call the client must act on."""
+    if item_type in _CLIENT_TOOL_CALL_ITEM_TYPES:
+        return True
+    if item_type == "tool_search_call":
+        return getattr(output, "execution", None) == "client"
+    return item_type is None and bool(getattr(output, "call_id", None))
+
+
+# Tool-call items whose input is a single field other than arguments/action.
+_TOOL_CALL_INPUT_FIELDS = {
+    "code_interpreter_call": "code",
+    "file_search_call": "queries",
+}
+
+
+def _output_tool_call_arguments(output, item_type):
+    """The input of a Responses API tool-call output item, as a dict, or None."""
+    if item_type == "custom_tool_call":
+        # Free-form text, not JSON arguments: never parse it.
+        raw = getattr(output, "input", None)
+        return None if raw is None else {"_raw": raw}
+    field = _TOOL_CALL_INPUT_FIELDS.get(item_type)
+    if field:
+        value = getattr(output, field, None)
+        return None if value is None else _object_to_dict({field: value})
+    if item_type == "apply_patch_call":
+        return _object_to_dict(getattr(output, "operation", None))
+    if getattr(output, "arguments", None) is not None:
+        return _parse_arguments(output.arguments)
+    if getattr(output, "input", None) is not None:
+        return _parse_arguments(output.input)
+    return _object_to_dict(getattr(output, "action", None))
 
 
 def _output_tool_call_part(output, item_type) -> dict:
@@ -147,12 +189,7 @@ def _output_tool_call_part(output, item_type) -> dict:
     if tool_call_id:
         part["id"] = tool_call_id
 
-    if getattr(output, "arguments", None) is not None:
-        arguments = _parse_arguments(output.arguments)
-    elif getattr(output, "input", None) is not None:
-        arguments = _parse_arguments(output.input)
-    else:
-        arguments = _object_to_dict(getattr(output, "action", None))
+    arguments = _output_tool_call_arguments(output, item_type)
     if arguments is not None:
         part["arguments"] = arguments
     return part
@@ -541,8 +578,8 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
     # One response is one assistant turn, so its text, refusal and reasoning
     # output and all its tool calls (see _CLIENT_TOOL_CALL_ITEM_TYPES and
     # _SERVER_TOOL_CALL_ITEM_TYPES) become parts of a single assistant message,
-    # in output order.  Other item types (e.g.
-    # *_call_output results, MCP list/approval items) add no part.
+    # in output order.  Other item types (e.g. *_call_output results,
+    # mcp_list_tools) add no part.
     # gen_ai.response.finish_reasons is Recommended metadata (not opt-in content),
     # so we always iterate output items to discover tool calls, even when
     # trace_content=False.  Message content is only serialised when trace_content
@@ -555,9 +592,7 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
         for output in response.output:
             item_type = getattr(output, "type", None)
 
-            if item_type in _CLIENT_TOOL_CALL_ITEM_TYPES or (
-                item_type is None and getattr(output, "call_id", None)
-            ):
+            if _is_client_tool_call(output, item_type):
                 has_tool_call = True
 
                 if trace_content:
@@ -624,10 +659,10 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                     parts.append({"type": "text", "content": output.text})
 
         # A turn that called tools the client must run finished with
-        # "tool_call", even when the response-level status maps to "stop" or
-        # is unknown/empty.  Abnormal endings (incomplete, error, cancelled,
-        # ...) keep their own reason.
-        if has_tool_call and mapped_finish_reason not in _ABNORMAL_FINISH_REASONS:
+        # "tool_call" when the response-level status maps to "stop" or is
+        # empty.  Any other reason (incomplete, error, in_progress, ...) means
+        # the turn did not finish normally, so it is kept.
+        if has_tool_call and mapped_finish_reason in _TOOL_CALL_OVERRIDABLE_FINISH_REASONS:
             finish_reason = _map_finish_reason("tool_calls")
         else:
             finish_reason = mapped_finish_reason or ""
