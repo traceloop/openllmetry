@@ -455,16 +455,17 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
     mapped_finish_reason = _map_finish_reason(raw_finish_reason)
 
     # Extract completions from response.output.
+    # One response is one assistant turn, so every output item (text, refusal,
+    # reasoning and parallel tool calls) becomes a part of a single assistant
+    # message, matching the openai Responses instrumentation.
     # gen_ai.response.finish_reasons is Recommended metadata (not opt-in content),
-    # so we always iterate output items to collect per-item finish reasons, even
-    # when trace_content=False.  Message content is only serialised when trace_content
+    # so we always iterate output items to discover tool calls, even when
+    # trace_content=False.  Message content is only serialised when trace_content
     # is True.
     if hasattr(response, "output") and response.output:
-        output_messages = []
-        per_item_reasons: list = []
-        # Parallel tool calls from one response share a single assistant
-        # message (one tool_call part each) instead of one message apiece.
-        tool_call_message = None
+        parts = []
+        has_tool_call = False
+        has_message_item = False
 
         for output in response.output:
             item_type = getattr(output, "type", None)
@@ -472,10 +473,7 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
             if item_type == "function_call" or (
                 item_type is None and getattr(output, "call_id", None)
             ):
-                # Function/tool call always contributes "tool_call" regardless of
-                # the response-level finish_reason.
-                item_reason = _map_finish_reason("tool_calls")
-                per_item_reasons.append(item_reason)
+                has_tool_call = True
 
                 if trace_content:
                     tool_name = getattr(output, "name", "unknown_tool")
@@ -486,22 +484,13 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                     raw_args = getattr(output, "arguments", None)
                     if raw_args is not None:
                         part["arguments"] = _parse_arguments(raw_args)
-                    if tool_call_message is None:
-                        tool_call_message = {
-                            "role": "assistant",
-                            "parts": [],
-                            "finish_reason": item_reason,
-                        }
-                        output_messages.append(tool_call_message)
-                    tool_call_message["parts"].append(part)
+                    parts.append(part)
 
             elif hasattr(output, "content") and output.content:
                 # Text message with content array (ResponseOutputMessage)
-                item_reason = mapped_finish_reason or ""
-                per_item_reasons.append(item_reason)
+                has_message_item = True
 
                 if trace_content:
-                    parts = []
                     for content_item in output.content:
                         ci_type = getattr(content_item, "type", None)
                         # Check known types first; use hasattr(.text) only as last resort
@@ -534,46 +523,36 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                                 "type": "text",
                                 "content": content_item.text,
                             })
-                    output_messages.append({
-                        "role": getattr(output, "role", "assistant"),
-                        "parts": parts,
-                        "finish_reason": item_reason,
-                    })
-                    tool_call_message = None
 
             elif hasattr(output, "text"):
                 # Direct text content
-                item_reason = mapped_finish_reason or ""
-                per_item_reasons.append(item_reason)
+                has_message_item = True
 
-                if trace_content:
-                    parts = []
-                    if output.text:
-                        parts.append({"type": "text", "content": output.text})
-                    output_messages.append({
-                        "role": getattr(output, "role", "assistant"),
-                        "parts": parts,
-                        "finish_reason": item_reason,
-                    })
-                    tool_call_message = None
+                if trace_content and output.text:
+                    parts.append({"type": "text", "content": output.text})
 
-        if trace_content and output_messages:
+        # A turn that completed by calling tools finished with "tool_call", even
+        # when the response-level status maps to "stop". Abnormal endings
+        # (incomplete, error, cancelled, ...) keep their own reason.
+        if has_tool_call and mapped_finish_reason in (None, "stop"):
+            finish_reason = _map_finish_reason("tool_calls")
+        else:
+            finish_reason = mapped_finish_reason or ""
+
+        if trace_content and (has_tool_call or has_message_item):
+            output_messages = [{
+                "role": "assistant",
+                "parts": parts,
+                "finish_reason": finish_reason,
+            }]
             otel_span.set_attribute(
                 GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json.dumps(output_messages)
             )
 
-        # Set top-level finish_reasons from per-item discovery; fall back to the
-        # response-level reason if no output items provided reasons.
-        meaningful_reasons = list(dict.fromkeys(r for r in per_item_reasons if r))
-        if meaningful_reasons:
+        if finish_reason:
             otel_span.set_attribute(
                 GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS,
-                tuple(meaningful_reasons),
-            )
-        elif mapped_finish_reason is not None:
-            otel_span.set_attribute(
-                GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS,
-                (mapped_finish_reason,),
+                (finish_reason,),
             )
     else:
         if mapped_finish_reason is not None:

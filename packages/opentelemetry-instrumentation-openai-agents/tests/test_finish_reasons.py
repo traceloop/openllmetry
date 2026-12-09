@@ -93,24 +93,18 @@ class TestMultiOutputFinishReasons:
 
         _extract(span, response)
 
+        # One response is one assistant turn: reasoning, text and the tool
+        # call are parts of a single message, in output order.
         msgs = _get_output_messages(span)
-        assert len(msgs) == 2
-
-        # Message 0: text+reasoning → mapped "stop"
+        assert len(msgs) == 1
         assert msgs[0]["role"] == "assistant"
-        assert msgs[0]["finish_reason"] == "stop"
         part_types = [p["type"] for p in msgs[0]["parts"]]
-        assert "reasoning" in part_types
-        assert "text" in part_types
+        assert part_types == ["reasoning", "text", "tool_call"]
+        assert msgs[0]["parts"][2]["name"] == "get_weather"
 
-        # Message 1: tool call → mapped "tool_call" (singular, per OTel spec)
-        assert msgs[1]["role"] == "assistant"
-        assert msgs[1]["finish_reason"] == "tool_call"
-        assert msgs[1]["parts"][0]["type"] == "tool_call"
-        assert msgs[1]["parts"][0]["name"] == "get_weather"
-
-        # Top-level: deduped, order-preserved
-        assert _get_finish_reasons(span) == ("stop", "tool_call")
+        # The turn ended to call a tool → "tool_call" (singular, per OTel spec)
+        assert msgs[0]["finish_reason"] == "tool_call"
+        assert _get_finish_reasons(span) == ("tool_call",)
 
     def test_tool_calls_mapped_to_singular(self, span):
         """'tool_calls' (OpenAI) must map to 'tool_call' (OTel singular)."""
@@ -138,8 +132,8 @@ class TestMultiOutputFinishReasons:
         assert msgs[0]["finish_reason"] == "stop"
         assert _get_finish_reasons(span) == ("stop",)
 
-    def test_multiple_text_messages_dedup_finish_reason(self, span):
-        """Two text outputs with the same finish_reason should dedup to one top-level entry."""
+    def test_multiple_text_messages_merged_into_one(self, span):
+        """Two text outputs of one response are two parts of one message."""
         response = _make_response(
             output=[
                 _text_message("Part 1"),
@@ -151,14 +145,17 @@ class TestMultiOutputFinishReasons:
         _extract(span, response)
 
         msgs = _get_output_messages(span)
-        assert len(msgs) == 2
+        assert len(msgs) == 1
+        assert msgs[0]["parts"] == [
+            {"type": "text", "content": "Part 1"},
+            {"type": "text", "content": "Part 2"},
+        ]
         assert msgs[0]["finish_reason"] == "stop"
-        assert msgs[1]["finish_reason"] == "stop"
-        # Deduped: only one "stop"
         assert _get_finish_reasons(span) == ("stop",)
 
-    def test_text_and_tool_call_distinct_reasons(self, span):
-        """Text ('stop') + tool call ('tool_call') → both in top-level tuple."""
+    def test_text_and_tool_call_finish_with_tool_call(self, span):
+        """Text + tool call is one turn that stopped to call a tool, so the
+        response-level 'stop' must not be reported."""
         response = _make_response(
             output=[
                 _text_message("Here you go"),
@@ -169,7 +166,10 @@ class TestMultiOutputFinishReasons:
 
         _extract(span, response)
 
-        assert _get_finish_reasons(span) == ("stop", "tool_call")
+        msgs = _get_output_messages(span)
+        assert len(msgs) == 1
+        assert msgs[0]["finish_reason"] == "tool_call"
+        assert _get_finish_reasons(span) == ("tool_call",)
 
     def test_trace_content_false_still_sets_finish_reasons(self, span):
         """When trace_content=False, output messages are omitted but top-level
@@ -186,8 +186,8 @@ class TestMultiOutputFinishReasons:
 
         # No output messages (content suppressed)
         assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in span.attributes
-        # finish_reasons must reflect both the text (stop) and the tool call (tool_call)
-        assert _get_finish_reasons(span) == ("stop", "tool_call")
+        # finish_reasons must still reflect the tool call
+        assert _get_finish_reasons(span) == ("tool_call",)
 
     def test_incomplete_response_preserves_incomplete_finish_reason(self, span):
         """Responses API status='incomplete' must preserve 'incomplete', not remap to 'length'.
@@ -265,25 +265,113 @@ class TestParallelToolCallsGrouped:
         assert _get_finish_reasons(span) == ("tool_call",)
 
     def test_text_then_multiple_tool_calls(self, span):
-        """Text stays its own message; the tool calls after it share one message."""
+        """Text followed by parallel tool calls is one message, like the openai
+        Responses instrumentation, not a text message plus a tool-call message."""
         response = _make_response(
             output=[
                 _text_message("Let me check both cities"),
                 _tool_call("get_weather", '{"city": "NYC"}', "call_1"),
                 _tool_call("get_weather", '{"city": "Paris"}', "call_2"),
             ],
-            finish_reason="stop",
+            status="completed",
         )
 
         _extract(span, response)
 
         msgs = _get_output_messages(span)
-        assert len(msgs) == 2
-        assert msgs[0]["parts"] == [{"type": "text", "content": "Let me check both cities"}]
-        assert msgs[0]["finish_reason"] == "stop"
-        assert msgs[1]["finish_reason"] == "tool_call"
-        assert [p["id"] for p in msgs[1]["parts"]] == ["call_1", "call_2"]
-        assert _get_finish_reasons(span) == ("stop", "tool_call")
+        assert len(msgs) == 1
+        assert msgs[0]["finish_reason"] == "tool_call"
+        assert msgs[0]["parts"] == [
+            {"type": "text", "content": "Let me check both cities"},
+            {"type": "tool_call", "name": "get_weather", "id": "call_1", "arguments": {"city": "NYC"}},
+            {"type": "tool_call", "name": "get_weather", "id": "call_2", "arguments": {"city": "Paris"}},
+        ]
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    @pytest.mark.parametrize(
+        "between",
+        [
+            _text_message("checking"),
+            SimpleNamespace(text="checking"),
+        ],
+        ids=["message-item", "direct-text-item"],
+    )
+    def test_text_between_tool_calls_keeps_output_order(self, span, between):
+        """Text between two tool calls must not split or reorder the turn."""
+        response = _make_response(
+            output=[
+                _tool_call("get_weather", '{"city": "NYC"}', "call_1"),
+                between,
+                _tool_call("get_weather", '{"city": "Paris"}', "call_2"),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert len(msgs) == 1
+        assert [(p["type"], p.get("id")) for p in msgs[0]["parts"]] == [
+            ("tool_call", "call_1"),
+            ("text", None),
+            ("tool_call", "call_2"),
+        ]
+        assert msgs[0]["finish_reason"] == "tool_call"
+
+    @pytest.mark.parametrize(
+        "reasoning",
+        [
+            SimpleNamespace(
+                type="reasoning",
+                summary=[],
+                content=[SimpleNamespace(type="reasoning_text", text="hmm")],
+            ),
+            SimpleNamespace(type="reasoning", summary=[], content=None),
+        ],
+        ids=["with-content", "without-content"],
+    )
+    def test_reasoning_item_between_tool_calls_does_not_split(self, span, reasoning):
+        """Whether a reasoning item carries content must not change how many
+        messages the parallel calls around it produce."""
+        response = _make_response(
+            output=[
+                _tool_call("get_weather", '{"city": "NYC"}', "call_1"),
+                reasoning,
+                _tool_call("get_weather", '{"city": "Paris"}', "call_2"),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert len(msgs) == 1
+        tool_ids = [p["id"] for p in msgs[0]["parts"] if p["type"] == "tool_call"]
+        assert tool_ids == ["call_1", "call_2"]
+        assert msgs[0]["finish_reason"] == "tool_call"
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    @pytest.mark.parametrize(
+        "status, expected",
+        [("incomplete", "incomplete"), ("failed", "error"), ("cancelled", "cancelled")],
+    )
+    def test_abnormal_status_with_tool_calls_keeps_status_reason(self, span, status, expected):
+        """A turn that did not complete keeps its status reason even if it
+        produced tool calls."""
+        response = _make_response(
+            output=[
+                _text_message("Let me check"),
+                _tool_call("get_weather", '{"city": "NYC"}', "call_1"),
+            ],
+            status=status,
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert len(msgs) == 1
+        assert msgs[0]["finish_reason"] == expected
+        assert _get_finish_reasons(span) == (expected,)
 
 
 class TestFinishReasonsWithoutContent:
