@@ -462,6 +462,9 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
     if hasattr(response, "output") and response.output:
         output_messages = []
         per_item_reasons: list = []
+        # Parallel tool calls from one response share a single assistant
+        # message (one tool_call part each) instead of one message apiece.
+        tool_call_message = None
 
         for output in response.output:
             item_type = getattr(output, "type", None)
@@ -483,11 +486,14 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                     raw_args = getattr(output, "arguments", None)
                     if raw_args is not None:
                         part["arguments"] = _parse_arguments(raw_args)
-                    output_messages.append({
-                        "role": "assistant",
-                        "parts": [part],
-                        "finish_reason": item_reason,
-                    })
+                    if tool_call_message is None:
+                        tool_call_message = {
+                            "role": "assistant",
+                            "parts": [],
+                            "finish_reason": item_reason,
+                        }
+                        output_messages.append(tool_call_message)
+                    tool_call_message["parts"].append(part)
 
             elif hasattr(output, "content") and output.content:
                 # Text message with content array (ResponseOutputMessage)
@@ -533,6 +539,7 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                         "parts": parts,
                         "finish_reason": item_reason,
                     })
+                    tool_call_message = None
 
             elif hasattr(output, "text"):
                 # Direct text content
@@ -548,6 +555,7 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                         "parts": parts,
                         "finish_reason": item_reason,
                     })
+                    tool_call_message = None
 
         if trace_content and output_messages:
             otel_span.set_attribute(

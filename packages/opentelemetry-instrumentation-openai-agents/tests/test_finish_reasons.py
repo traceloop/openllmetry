@@ -237,6 +237,55 @@ class TestMultiOutputFinishReasons:
         assert _get_finish_reasons(span) == ("error",)
 
 
+class TestParallelToolCallsGrouped:
+    """Parallel tool calls from one response belong to one assistant message
+    with one tool_call part each, not one output message (choice) per call."""
+
+    def test_multiple_tool_calls_grouped_into_single_message(self, span):
+        response = _make_response(
+            output=[
+                _tool_call("get_weather", '{"city": "NYC"}', "call_1"),
+                _tool_call("get_weather", '{"city": "Paris"}', "call_2"),
+                _tool_call("get_time", '{"tz": "UTC"}', "call_3"),
+            ],
+            status="completed",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert len(msgs) == 1
+        assert msgs[0]["role"] == "assistant"
+        assert msgs[0]["finish_reason"] == "tool_call"
+        assert msgs[0]["parts"] == [
+            {"type": "tool_call", "name": "get_weather", "id": "call_1", "arguments": {"city": "NYC"}},
+            {"type": "tool_call", "name": "get_weather", "id": "call_2", "arguments": {"city": "Paris"}},
+            {"type": "tool_call", "name": "get_time", "id": "call_3", "arguments": {"tz": "UTC"}},
+        ]
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    def test_text_then_multiple_tool_calls(self, span):
+        """Text stays its own message; the tool calls after it share one message."""
+        response = _make_response(
+            output=[
+                _text_message("Let me check both cities"),
+                _tool_call("get_weather", '{"city": "NYC"}', "call_1"),
+                _tool_call("get_weather", '{"city": "Paris"}', "call_2"),
+            ],
+            finish_reason="stop",
+        )
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert len(msgs) == 2
+        assert msgs[0]["parts"] == [{"type": "text", "content": "Let me check both cities"}]
+        assert msgs[0]["finish_reason"] == "stop"
+        assert msgs[1]["finish_reason"] == "tool_call"
+        assert [p["id"] for p in msgs[1]["parts"]] == ["call_1", "call_2"]
+        assert _get_finish_reasons(span) == ("stop", "tool_call")
+
+
 class TestFinishReasonsWithoutContent:
     """finish_reason granularity must be preserved when trace_content=False.
 
