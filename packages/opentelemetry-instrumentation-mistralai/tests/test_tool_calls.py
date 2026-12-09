@@ -184,7 +184,12 @@ def _stream_with_split_tool_calls():
         ToolCall,
     )
 
-    def event(tool_calls, finish_reason=None):
+    # Only the first delta carries role; later deltas omit it, as Mistral
+    # streams do, so the accumulator must keep the first role.
+    def event(tool_calls, finish_reason=None, role=None):
+        delta_kwargs = {"tool_calls": tool_calls}
+        if role is not None:
+            delta_kwargs["role"] = role
         return CompletionEvent(
             data=CompletionChunk(
                 id="tool-stream-id",
@@ -192,7 +197,7 @@ def _stream_with_split_tool_calls():
                 choices=[
                     CompletionResponseStreamChoice(
                         index=0,
-                        delta=DeltaMessage(role="assistant", tool_calls=tool_calls),
+                        delta=DeltaMessage(**delta_kwargs),
                         finish_reason=finish_reason,
                     )
                 ],
@@ -201,7 +206,8 @@ def _stream_with_split_tool_calls():
 
     return [
         event(
-            [
+            role="assistant",
+            tool_calls=[
                 ToolCall(
                     index=0,
                     id="call_1",
@@ -212,7 +218,7 @@ def _stream_with_split_tool_calls():
                     id="call_2",
                     function=FunctionCall(name="get_time", arguments='{"loc"'),
                 ),
-            ]
+            ],
         ),
         event(
             [
@@ -232,6 +238,8 @@ def _assert_legacy_tool_call_attributes(span_exporter):
     )
 
     attributes = span_exporter.get_finished_spans()[0].attributes
+    # role arrives only on the first delta; the accumulator must keep it.
+    assert attributes.get(f"{GenAIAttributes.GEN_AI_COMPLETION}.0.role") == "assistant"
     for call_index, expected in enumerate(EXPECTED_MERGED_TOOL_CALLS):
         call_prefix = f"{GenAIAttributes.GEN_AI_COMPLETION}.0.tool_calls.{call_index}"
         assert attributes.get(f"{call_prefix}.id") == expected["id"]
