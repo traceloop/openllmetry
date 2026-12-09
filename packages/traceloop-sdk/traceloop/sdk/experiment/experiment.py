@@ -222,10 +222,11 @@ class Experiment:
                                 eval_results[evaluator_slug] = msg
 
                         except Exception as e:
-                            error_msg = f"Error: {str(e)}"
-                            eval_results[evaluator_slug] = error_msg
-                            # Log the error so user can see it
-                            print(f"\033[91m❌ Evaluator '{evaluator_slug}' failed: {str(e)}\033[0m")
+                            error_msg = f"Evaluator '{evaluator_slug}' failed: {e}"
+                            print(f"\033[91m❌ {error_msg}\033[0m")
+                            if stop_on_error:
+                                return TaskResponse(error=error_msg)
+                            eval_results[evaluator_slug] = f"Error: {e}"
 
                 return TaskResponse(
                     task_result=task_result,
@@ -240,30 +241,38 @@ class Experiment:
                 return TaskResponse(error=error_msg)
 
         semaphore = asyncio.Semaphore(50)
+        tasks: List[asyncio.Task[None]] = []
 
-        async def run_with_semaphore(row: Optional[Dict[str, Any]]) -> TaskResponse:
+        async def run_with_semaphore(row: Optional[Dict[str, Any]]) -> None:
             async with semaphore:
-                return await run_single_row(row)
-
-        tasks = [asyncio.create_task(run_with_semaphore(row)) for row in rows]
-
-        if not wait_for_results:
-            # Still need to execute tasks to trigger evaluators, but don't wait for completion
-            await asyncio.gather(*tasks, return_exceptions=True)
-            return [], []
-
-        for completed_task in asyncio.as_completed(tasks):
-            try:
-                result = await completed_task
-                if result.error:
-                    errors.append(result.error)
+                try:
+                    result = await run_single_row(row)
+                except Exception as e:
+                    errors.append(f"Task execution error: {e}")
                 else:
-                    results.append(result)
-            except Exception as e:
-                error_msg = f"Task execution error: {str(e)}"
-                errors.append(error_msg)
+                    if not result.error:
+                        results.append(result)
+                        return
+                    errors.append(result.error)
+
                 if stop_on_error:
-                    break
+                    # Cancel before releasing the slot so a queued row cannot start.
+                    current_task = asyncio.current_task()
+                    for other_task in tasks:
+                        if other_task is not current_task:
+                            other_task.cancel()
+
+        for row in rows:
+            tasks.append(asyncio.create_task(run_with_semaphore(row)))
+            if stop_on_error and errors:
+                break
+        outcomes = await asyncio.gather(*tasks, return_exceptions=stop_on_error or not wait_for_results)
+        if not wait_for_results:
+            return [], []
+        if not errors:
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
 
         return results, errors
 
