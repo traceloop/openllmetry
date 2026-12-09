@@ -128,12 +128,16 @@ jobs:
               return found;
             };
 
-            // A PR's comments or reviews (IDs and authors only), paged backwards from the newest
-            // until the page reaches items created at or before `since`. A fixed window such as
-            // last: 50 would let a busy PR push the author's reply out of view. The result can
-            // include some older items; callers filter by date.
+            // A PR's comments or reviews (IDs and authors only). A fixed window such as last: 50
+            // would let a busy PR push the author's reply out of view. Comments are paged backwards
+            // from the newest until the page reaches comments created at or before `since`.
+            // Reviews are all fetched: they're ordered by createdAt but callers filter by
+            // submittedAt, and a review started before `since` (pending, with thread replies) and
+            // submitted after it can sit on any page. The result includes older items; callers
+            // filter by date.
             const fetchActivity = async (number, field, since) => {
-              const fields = field === 'reviews' ? 'createdAt submittedAt' : 'createdAt';
+              const isReviews = field === 'reviews';
+              const fields = isReviews ? 'createdAt submittedAt' : 'createdAt';
               const activityQuery = `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
                 repository(owner: $owner, name: $repo) {
                   pullRequest(number: $number) {
@@ -151,7 +155,7 @@ jobs:
                   activityQuery, { ...context.repo, number, cursor });
                 found.push(...items.nodes);
                 const oldest = items.nodes[0];
-                cursor = items.pageInfo.hasPreviousPage && oldest && Date.parse(oldest.createdAt) > since
+                cursor = items.pageInfo.hasPreviousPage && oldest && (isReviews || Date.parse(oldest.createdAt) > since)
                   ? items.pageInfo.startCursor : null;
               } while (cursor);
               return found;
