@@ -4,10 +4,12 @@ name: Stale PRs
 # A PR is only ever eligible when it carries one of these labels, which the
 # `label` job below keeps in sync on every run:
 #   cla-unsigned       CLA Assistant reports that a commit author has not signed the CLA
-#   waiting-on-author  a maintainer requested changes and the author has neither pushed
-#                      nor replied since
+#   waiting-on-author  a maintainer requested changes and the author has neither pushed a
+#                      commit nor replied to a person since (bot commands and replies to
+#                      bot threads don't count)
 # PRs waiting on a maintainer review are never touched, including PRs whose author replied
-# to a change request without pushing. Add `keep-open` to exempt a PR.
+# to a change request without pushing. Draft PRs are never marked stale or closed. Add
+# `keep-open` to exempt a PR.
 
 on:
   schedule:
@@ -36,6 +38,8 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run || false }}
         with:
+          # Retries 5xx responses, such as a GraphQL query that timed out.
+          retries: 3
           script: |
             const dryRun = process.env.DRY_RUN === 'true';
             const CLA = 'cla-unsigned';
@@ -46,7 +50,13 @@ jobs:
             const DAYS_BEFORE_STALE = 14;
             const DAYS_BEFORE_CLOSE = 7;
             const DAY = 24 * 60 * 60 * 1000;
+            // Accounts that act like bots but are not GitHub Apps (CLAassistant is a user account),
+            // or that are mentioned by a different login than they comment with (@copilot).
+            const KNOWN_BOTS = ['claassistant', 'coderabbitai', 'copilot'];
 
+            // No comment or review bodies here: bot comments (CodeRabbit summaries in particular)
+            // can be tens of KB each, and fetching them for every PR makes the response large
+            // enough to time out. Bodies are fetched per PR, and only when needed, further down.
             const query = `query($owner: String!, $repo: String!, $cursor: String) {
               repository(owner: $owner, name: $repo) {
                 pullRequests(states: OPEN, first: 50, after: $cursor) {
@@ -54,22 +64,100 @@ jobs:
                   nodes {
                     number
                     updatedAt
+                    isDraft
                     author { login }
                     reviewDecision
                     labels(first: 50) { nodes { name } }
                     latestOpinionatedReviews(first: 50, writersOnly: true) {
                       nodes { state submittedAt commit { oid } }
                     }
-                    reviews(last: 50) { nodes { author { login } submittedAt } }
-                    firstComments: comments(first: 10) { nodes { author { login } body } }
-                    recentComments: comments(last: 50) { nodes { author { login } createdAt } }
-                    commits(last: 1) {
-                      nodes { commit { oid status { context(name: "license/cla") { state } } } }
+                    commits(last: 50) {
+                      nodes { commit { oid author { user { login } } committer { user { login } } } }
+                    }
+                    head: commits(last: 1) {
+                      nodes { commit { status { context(name: "license/cla") { state } } } }
                     }
                   }
                 }
               }
             }`;
+
+            const commentIdsQuery = `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  comments(first: 100, after: $cursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { id author { login } }
+                  }
+                }
+              }
+            }`;
+
+            const bodiesQuery = `query($ids: [ID!]!) {
+              nodes(ids: $ids) {
+                id
+                ... on IssueComment { body }
+                ... on PullRequestReview {
+                  body
+                  comments(first: 50) { nodes { body replyTo { author { __typename login } } } }
+                }
+              }
+            }`;
+
+            // nodes(ids:) takes at most 100 IDs per call.
+            const fetchBodies = async (ids) => {
+              const found = [];
+              for (let i = 0; i < ids.length; i += 100) {
+                const { nodes } = await github.graphql(bodiesQuery, { ids: ids.slice(i, i + 100) });
+                found.push(...nodes.filter(Boolean));
+              }
+              return found;
+            };
+
+            // A PR's comments or reviews (IDs and authors only), paged backwards from the newest
+            // until the page reaches items created at or before `since`. A fixed window such as
+            // last: 50 would let a busy PR push the author's reply out of view. The result can
+            // include some older items; callers filter by date.
+            const fetchActivity = async (number, field, since) => {
+              const fields = field === 'reviews' ? 'createdAt submittedAt' : 'createdAt';
+              const activityQuery = `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $number) {
+                    items: ${field}(last: 100, before: $cursor) {
+                      pageInfo { hasPreviousPage startCursor }
+                      nodes { id author { __typename login } ${fields} }
+                    }
+                  }
+                }
+              }`;
+              const found = [];
+              let cursor = null;
+              do {
+                const { repository: { pullRequest: { items } } } = await github.graphql(
+                  activityQuery, { ...context.repo, number, cursor });
+                found.push(...items.nodes);
+                const oldest = items.nodes[0];
+                cursor = items.pageInfo.hasPreviousPage && oldest && Date.parse(oldest.createdAt) > since
+                  ? items.pageInfo.startCursor : null;
+              } while (cursor);
+              return found;
+            };
+
+            // CLA Assistant posts one comment and edits it. Look through every comment for it, not
+            // just the first few, since it can come late (after a recheck, or behind other bots).
+            const fetchClaComment = async (number) => {
+              let claId = null;
+              let cursor = null;
+              do {
+                const { repository: { pullRequest: { comments } } } = await github.graphql(
+                  commentIdsQuery, { ...context.repo, number, cursor });
+                for (const c of comments.nodes) {
+                  if (c.author?.login === 'CLAassistant') claId = c.id;
+                }
+                cursor = comments.pageInfo.hasNextPage ? comments.pageInfo.endCursor : null;
+              } while (cursor);
+              return claId == null ? null : (await fetchBodies([claId]))[0];
+            };
 
             const setLabel = async (pr, labels, name, want) => {
               if (want === labels.has(name)) return;
@@ -90,18 +178,17 @@ jobs:
 
             const sync = async (pr) => {
               const labels = new Set(pr.labels.nodes.map((l) => l.name));
-              const head = pr.commits.nodes[0]?.commit;
+              const author = pr.author?.login;
 
               // CLA Assistant sets `pending` until every commit author has signed and `success` once
               // they have. Any other state (error, failure) means the check itself broke, not that the
               // CLA is unsigned. In that case, and for PRs with no status on their head commit, fall
               // back to the badge in CLA Assistant's comment, which it rewrites from not_signed to
               // signed once everyone signs.
-              const claState = head?.status?.context?.state;
-              const claComment = pr.firstComments.nodes.find((c) => c.author?.login === 'CLAassistant');
+              const claState = pr.head.nodes[0]?.commit?.status?.context?.state;
               const claUnsigned = claState === 'SUCCESS' ? false
                 : claState === 'PENDING' ? true
-                : /badge\/not_signed/.test(claComment?.body ?? '');
+                : /badge\/not_signed/.test((await fetchClaComment(pr.number))?.body ?? '');
 
               // reviewDecision and latestOpinionatedReviews(writersOnly) only count reviewers with
               // write access, so change requests from drive-by users and bots are ignored.
@@ -109,20 +196,48 @@ jobs:
                 .filter((r) => r.state === 'CHANGES_REQUESTED')
                 .reduce((a, r) => (!a || Date.parse(r.submittedAt) > Date.parse(a.submittedAt) ? r : a), null);
               const requestedAt = Date.parse(lastRequest?.submittedAt ?? 0);
-              // Compare commits, not timestamps: a commit's committedDate comes from the author's
-              // clock and is not when it was pushed. A new head commit means the author pushed.
-              const pushedSince = !lastRequest?.commit || lastRequest.commit.oid !== head?.oid;
-              // A reply (a comment, or a review such as a reply in a review thread) hands the PR
-              // back to the maintainer just like a push does.
-              const author = pr.author?.login;
-              const repliedSince = author != null && [
-                ...pr.recentComments.nodes.map((c) => [c.author?.login, c.createdAt]),
-                ...pr.reviews.nodes.map((r) => [r.author?.login, r.submittedAt]),
-              ].some(([login, at]) => login === author && at != null && Date.parse(at) > requestedAt);
-              const waiting = pr.reviewDecision === 'CHANGES_REQUESTED'
-                && lastRequest != null && !pushedSince && !repliedSince;
 
-              if (dryRun && (claUnsigned || waiting) && !labels.has(KEEP)) {
+              // The author pushed if a commit after the reviewed one was authored or committed by
+              // them. Compare commits, not timestamps: a commit's dates come from the author's clock,
+              // not from when it was pushed. Commits from maintainers, bots (pre-commit.ci) and the
+              // "Update branch" button don't count. If the reviewed commit is gone (force-push),
+              // every commit is new. Commits whose email isn't linked to the author's account don't
+              // count either, but CLA Assistant flags those as unsigned anyway.
+              const commits = pr.commits.nodes.map((n) => n.commit);
+              const reviewed = commits.findIndex((c) => c.oid === lastRequest?.commit?.oid);
+              const pushedSince = !lastRequest?.commit || (author != null && commits.slice(reviewed + 1)
+                .some((c) => c.author?.user?.login === author || c.committer?.user?.login === author));
+
+              let waiting = pr.reviewDecision === 'CHANGES_REQUESTED' && lastRequest != null && !pushedSince;
+
+              // A reply (a comment, or a review such as a reply in a review thread) hands the PR back
+              // to the maintainer just like a push does. Talking to a bot doesn't: comments that open
+              // with a bot command (`@coderabbitai review`) and replies in threads a bot started are
+              // ignored.
+              if (waiting && author != null) {
+                const comments = await fetchActivity(pr.number, 'comments', requestedAt);
+                const reviews = await fetchActivity(pr.number, 'reviews', requestedAt);
+                const bots = new Set(KNOWN_BOTS);
+                for (const { author: a } of [...comments, ...reviews]) {
+                  if (a?.__typename === 'Bot') bots.add(a.login.toLowerCase());
+                }
+                const isBot = (actor) => actor?.__typename === 'Bot' || bots.has(actor?.login?.toLowerCase());
+                const toHuman = (body) => {
+                  const mention = /^\s*@([\w-]+)/.exec(body ?? '');
+                  return (body ?? '').trim() !== '' && !(mention && bots.has(mention[1].toLowerCase()));
+                };
+                const ids = [
+                  ...comments.map((c) => [c, c.createdAt]),
+                  ...reviews.map((r) => [r, r.submittedAt]),
+                ].filter(([n, at]) => n.author?.login === author && at != null && Date.parse(at) > requestedAt)
+                  .map(([n]) => n.id);
+                const replies = await fetchBodies(ids);
+                const repliedSince = replies.some((n) => toHuman(n.body) || (n.comments?.nodes ?? [])
+                  .some((c) => toHuman(c.body) && !isBot(c.replyTo?.author)));
+                waiting = !repliedSince;
+              }
+
+              if (dryRun && (claUnsigned || waiting) && !labels.has(KEEP) && !pr.isDraft) {
                 // The stale job only sees labels that already exist, so preview its outcome here.
                 // Adding a label updates the PR, which restarts actions/stale's inactivity clock.
                 const reason = claUnsigned ? CLA : WAITING;
@@ -140,7 +255,9 @@ jobs:
 
               await setLabel(pr.number, labels, CLA, claUnsigned);
               await setLabel(pr.number, labels, WAITING, waiting);
-              if (!claUnsigned && !waiting) await setLabel(pr.number, labels, STALE, false);
+              // Drafts keep their other labels, so they're right once the PR is ready for review,
+              // but the stale job skips drafts and would never clear a `stale` label on one.
+              if (pr.isDraft || (!claUnsigned && !waiting)) await setLabel(pr.number, labels, STALE, false);
             };
 
             let failures = 0;
@@ -157,7 +274,9 @@ jobs:
               }
               cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
             } while (cursor);
-            if (failures) core.warning(`${failures} PR(s) were skipped and will be retried on the next run.`);
+            // Fail the job so the stale job, which needs it, doesn't act on labels that are out of
+            // date (closing a PR whose author has since signed the CLA, for example).
+            if (failures) core.setFailed(`${failures} PR(s) could not be updated; not closing any PRs this run.`);
 
   stale:
     needs: label
@@ -177,6 +296,7 @@ jobs:
           days-before-issue-close: -1
           any-of-pr-labels: cla-unsigned,waiting-on-author
           exempt-pr-labels: keep-open
+          exempt-draft-pr: true
           days-before-pr-stale: 14
           days-before-pr-close: 7
           stale-pr-label: stale
@@ -186,5 +306,5 @@ jobs:
             - `cla-unsigned`: every commit author must sign the Contributor License Agreement (see the license/cla check). If you already signed, make sure your commit email is linked to your GitHub account.
             - `waiting-on-author`: a maintainer requested changes. Push an update, or reply if you disagree with the feedback.
           close-pr-message: |
-            Closing due to inactivity. Feel free to reopen this PR, or open a new one, once the CLA is signed and the review feedback is addressed.
+            Closing due to inactivity. Feel free to reopen this PR, or open a new one, once you've done what its label asks for: sign the CLA (`cla-unsigned`) or address the requested changes (`waiting-on-author`).
           operations-per-run: 100
