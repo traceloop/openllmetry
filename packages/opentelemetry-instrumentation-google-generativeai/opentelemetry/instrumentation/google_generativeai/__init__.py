@@ -77,6 +77,19 @@ def is_async_streaming_response(response):
     return isinstance(response, types.AsyncGeneratorType)
 
 
+def _aggregate_streaming_candidates(candidates_by_index):
+    return types.SimpleNamespace(
+        candidates=[
+            types.SimpleNamespace(
+                index=index,
+                content=types.SimpleNamespace(parts=data["parts"], role=data["role"]),
+                finish_reason=data["finish_reason"],
+            )
+            for index, data in sorted(candidates_by_index.items())
+        ]
+    )
+
+
 def _build_from_streaming_response(
     span,
     response: GenerateContentResponse,
@@ -87,9 +100,27 @@ def _build_from_streaming_response(
     emit_events = should_emit_events() and event_logger
     text_parts = []
     last_chunk = None
+    candidates_by_index = {}
     for item in response:
         item_to_yield = item
         last_chunk = item
+        if emit_events:
+            for candidate in getattr(item, "candidates", None) or []:
+                index = getattr(candidate, "index", None)
+                if index is None:
+                    index = 0
+                entry = candidates_by_index.setdefault(
+                    index, {"parts": [], "role": "", "finish_reason": None}
+                )
+                content = getattr(candidate, "content", None)
+                if content is not None:
+                    entry["parts"].extend(getattr(content, "parts", None) or [])
+                    role = getattr(content, "role", None)
+                    if role:
+                        entry["role"] = role
+                finish_reason = getattr(candidate, "finish_reason", None)
+                if finish_reason is not None:
+                    entry["finish_reason"] = finish_reason
         if not emit_events:
             t = getattr(item, "text", None)
             if isinstance(t, str):
@@ -100,7 +131,10 @@ def _build_from_streaming_response(
     complete_response = "".join(text_parts)
 
     if emit_events:
-        emit_choice_events(response, event_logger)
+        if candidates_by_index:
+            emit_choice_events(
+                _aggregate_streaming_candidates(candidates_by_index), event_logger
+            )
     else:
         if last_chunk is not None and getattr(last_chunk, "candidates", None):
             set_response_attributes(span, last_chunk, llm_model)
@@ -128,9 +162,27 @@ async def _abuild_from_streaming_response(
     emit_events = should_emit_events() and event_logger
     text_parts = []
     last_chunk = None
+    candidates_by_index = {}
     async for item in response:
         item_to_yield = item
         last_chunk = item
+        if emit_events:
+            for candidate in getattr(item, "candidates", None) or []:
+                index = getattr(candidate, "index", None)
+                if index is None:
+                    index = 0
+                entry = candidates_by_index.setdefault(
+                    index, {"parts": [], "role": "", "finish_reason": None}
+                )
+                content = getattr(candidate, "content", None)
+                if content is not None:
+                    entry["parts"].extend(getattr(content, "parts", None) or [])
+                    role = getattr(content, "role", None)
+                    if role:
+                        entry["role"] = role
+                finish_reason = getattr(candidate, "finish_reason", None)
+                if finish_reason is not None:
+                    entry["finish_reason"] = finish_reason
         if not emit_events:
             t = getattr(item, "text", None)
             if isinstance(t, str):
@@ -141,7 +193,10 @@ async def _abuild_from_streaming_response(
     complete_response = "".join(text_parts)
 
     if emit_events:
-        emit_choice_events(response, event_logger)
+        if candidates_by_index:
+            emit_choice_events(
+                _aggregate_streaming_candidates(candidates_by_index), event_logger
+            )
     else:
         if last_chunk is not None and getattr(last_chunk, "candidates", None):
             set_response_attributes(span, last_chunk, llm_model)
