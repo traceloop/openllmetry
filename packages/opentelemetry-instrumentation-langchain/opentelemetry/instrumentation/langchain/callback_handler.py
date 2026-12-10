@@ -212,13 +212,20 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
     """LangChain callback handler that records chain, tool and LLM runs as spans."""
 
     def __init__(
-        self, tracer: Tracer, duration_histogram: Histogram, token_histogram: Histogram
+        self,
+        tracer: Tracer,
+        duration_histogram: Histogram,
+        token_histogram: Histogram,
+        streaming_time_to_first_token: Optional[Histogram] = None,
+        streaming_time_to_generate: Optional[Histogram] = None,
     ) -> None:
         """Initialize the callback handler state used to track active LangChain spans."""
         super().__init__()
         self.tracer = tracer
         self.duration_histogram = duration_histogram
         self.token_histogram = token_histogram
+        self.streaming_time_to_first_token = streaming_time_to_first_token
+        self.streaming_time_to_generate = streaming_time_to_generate
         self.spans: dict[UUID, SpanHolder] = {}
         self.run_inline = True
         self._callback_manager: CallbackManager | AsyncCallbackManager = None
@@ -770,6 +777,47 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             set_llm_request(span, serialized, prompts, kwargs, self.spans[run_id])
 
     @dont_throw
+    def on_llm_new_token(
+        self,
+        token: str,
+        *,
+        run_id: UUID,
+        parent_run_id: Optional[UUID] = None,
+        **kwargs: Any,
+    ) -> None:
+        """Record streaming latency when the first token arrives."""
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            return
+
+        span_holder = self.spans.get(run_id)
+        if span_holder is None or span_holder.first_token_time is not None:
+            return
+        if not token:
+            return
+
+        first_token_time = time.time()
+        span_holder.first_token_time = first_token_time
+        if self.streaming_time_to_first_token is not None:
+            vendor = span_holder.span.attributes.get(
+                GenAIAttributes.GEN_AI_PROVIDER_NAME, "langchain"
+            )
+            model_name = (
+                span_holder.request_model
+                or span_holder.span.attributes.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL)
+                or span_holder.span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL)
+                or "unknown"
+            )
+            self.streaming_time_to_first_token.record(
+                first_token_time - span_holder.start_time,
+                attributes={
+                    GenAIAttributes.GEN_AI_PROVIDER_NAME: vendor,
+                    GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name,
+                    GenAIAttributes.GEN_AI_OPERATION_NAME: "chat",
+                    SpanAttributes.GEN_AI_IS_STREAMING: True,
+                },
+            )
+
+    @dont_throw
     def on_llm_end(
         self,
         response: LLMResult,
@@ -872,6 +920,19 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         # Record duration before ending span
         duration = time.time() - self.spans[run_id].start_time
         vendor = span.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME, "langchain")
+        if (
+            self.spans[run_id].first_token_time is not None
+            and self.streaming_time_to_generate is not None
+        ):
+            self.streaming_time_to_generate.record(
+                time.time() - self.spans[run_id].first_token_time,
+                attributes={
+                    GenAIAttributes.GEN_AI_PROVIDER_NAME: vendor,
+                    GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name or "unknown",
+                    GenAIAttributes.GEN_AI_OPERATION_NAME: "chat",
+                    SpanAttributes.GEN_AI_IS_STREAMING: True,
+                },
+            )
         self.duration_histogram.record(
             duration,
             attributes={

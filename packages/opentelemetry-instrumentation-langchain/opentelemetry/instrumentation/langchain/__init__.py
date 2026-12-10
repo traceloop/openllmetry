@@ -24,6 +24,7 @@ from opentelemetry.instrumentation.langchain.utils import is_package_available
 from opentelemetry.instrumentation.langchain.version import __version__
 from opentelemetry.instrumentation.utils import unwrap
 from opentelemetry.metrics import get_meter
+from opentelemetry.semconv._incubating.metrics import gen_ai_metrics as GenAIMetrics
 from opentelemetry.semconv_ai import Meters, SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, SpanAttributes
 from opentelemetry.trace import get_tracer
 from opentelemetry.trace.propagation import set_span_in_context
@@ -115,8 +116,23 @@ class LangchainInstrumentor(BaseInstrumentor):
                 __name__, __version__, logger_provider=logger_provider
             )
 
+        streaming_time_to_first_token = meter.create_histogram(
+            name=GenAIMetrics.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN,
+            unit="s",
+            description="Time to first token in streaming chat completions",
+        )
+        streaming_time_to_generate = meter.create_histogram(
+            name=Meters.LLM_STREAMING_TIME_TO_GENERATE,
+            unit="s",
+            description="Time between first token and completion in streaming chat completions",
+        )
+
         traceloopCallbackHandler = TraceloopCallbackHandler(
-            tracer, duration_histogram, token_histogram
+            tracer,
+            duration_histogram,
+            token_histogram,
+            streaming_time_to_first_token,
+            streaming_time_to_generate,
         )
         wrap_function_wrapper(
             "langchain_core.callbacks",

@@ -61,6 +61,7 @@ class SpanHolder:
     association_properties_token: Any = None
     start_time: float = field(default_factory=time.time)
     request_model: Optional[str] = None
+    first_token_time: Optional[float] = None
 
 
 def _message_type_to_role(message_type: str) -> str:

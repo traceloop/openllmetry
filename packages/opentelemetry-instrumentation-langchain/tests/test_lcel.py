@@ -1,10 +1,15 @@
 import datetime
 import json
+import asyncio
+import time
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_core.output_parsers.openai_functions import JsonOutputFunctionsParser
-from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_community.utils.openai_functions import (
     convert_pydantic_to_openai_function,
 )
@@ -13,8 +18,114 @@ from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv._incubating.metrics import gen_ai_metrics as GenAIMetrics
+from opentelemetry.semconv_ai import Meters, SpanAttributes
 from pydantic import BaseModel, Field
+
+
+class FakeStreamingChatModel(BaseChatModel):
+    @property
+    def _llm_type(self):
+        return "fake-streaming"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        return ChatResult(
+            generations=[ChatGenerationChunk(message=AIMessageChunk(content="complete"))]
+        )
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        yield ChatGenerationChunk(message=AIMessageChunk(content=""))
+        time.sleep(0.03)
+        yield ChatGenerationChunk(message=AIMessageChunk(content=" "))
+        time.sleep(0.01)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="hello"))
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content=" world",
+                usage_metadata={"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+            )
+        )
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        yield ChatGenerationChunk(message=AIMessageChunk(content=""))
+        await asyncio.sleep(0.03)
+        yield ChatGenerationChunk(message=AIMessageChunk(content=" "))
+        await asyncio.sleep(0.01)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="hello"))
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content=" world",
+                usage_metadata={"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+            )
+        )
+
+
+def assert_lcel_streaming_metrics(reader, minimum_first_token_time=0):
+    data = reader.get_metrics_data()
+    metrics = {
+        metric.name: metric
+        for rm in data.resource_metrics
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+    }
+
+    first_token_metric = metrics[GenAIMetrics.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN]
+    generate_metric = metrics[Meters.LLM_STREAMING_TIME_TO_GENERATE]
+    first_token_points = first_token_metric.data.data_points
+    generate_points = generate_metric.data.data_points
+    assert len(first_token_points) == 1
+    assert len(generate_points) == 1
+    assert first_token_points[0].sum >= minimum_first_token_time
+    assert generate_points[0].sum > 0
+    for point in (first_token_points[0], generate_points[0]):
+        assert point.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "langchain"
+        assert point.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
+        assert point.attributes[SpanAttributes.GEN_AI_IS_STREAMING] is True
+
+    duration_points = metrics[Meters.LLM_OPERATION_DURATION].data.data_points
+    assert len(duration_points) == 1
+    assert duration_points[0].sum > 0
+    token_points = metrics[Meters.LLM_TOKEN_USAGE].data.data_points
+    assert len(token_points) == 2
+    assert {point.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE] for point in token_points} == {
+        "input",
+        "output",
+    }
+    assert all(point.sum > 0 for point in token_points)
+
+
+def test_lcel_streaming_metrics_ignore_empty_first_chunk(instrument_legacy, reader):
+    prompt = PromptTemplate.from_template("say {message}")
+    runnable = prompt | FakeStreamingChatModel() | StrOutputParser()
+
+    list(runnable.stream({"message": "hello"}))
+
+    # The empty first chunk is followed by a 30ms delay. A 20ms floor shows
+    # it did not start the first-token timer; whitespace remains a valid token.
+    assert_lcel_streaming_metrics(reader, minimum_first_token_time=0.02)
+
+
+@pytest.mark.asyncio
+async def test_lcel_async_streaming_metrics_ignore_empty_first_chunk(
+    instrument_legacy, reader, monkeypatch
+):
+    prompt = PromptTemplate.from_template("say {message}")
+    runnable = prompt | FakeStreamingChatModel() | StrOutputParser()
+
+    async def parse_inline(_executor, func, *args, **kwargs):
+        return func(*args, **kwargs)
+
+    # StrOutputParser delegates its pure parse_result work to the loop's
+    # default executor; inline it here to avoid a Python 3.11 executor shutdown
+    # hang after the LCEL stream and callbacks have completed.
+    monkeypatch.setattr(
+        "langchain_core.output_parsers.transform.run_in_executor", parse_inline
+    )
+
+    chunks = [chunk async for chunk in runnable.astream({"message": "hello"})]
+    assert chunks
+
+    assert_lcel_streaming_metrics(reader, minimum_first_token_time=0.02)
 
 
 @pytest.mark.vcr
