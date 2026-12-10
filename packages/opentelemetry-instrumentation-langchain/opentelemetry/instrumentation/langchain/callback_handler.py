@@ -811,6 +811,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return
 
+        completion_time = time.time()
         span = self._get_span(run_id)
 
         model_name = None
@@ -905,7 +906,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         first_token_time = span_holder.first_token_time
         if first_token_time is not None:
             response_model = (
-                model_name
+                (model_name if model_name != "unknown" else None)
                 or span.attributes.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL)
                 or span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL)
                 or span_holder.request_model
@@ -927,7 +928,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
                 )
             if self.streaming_time_to_generate is not None:
                 self.streaming_time_to_generate.record(
-                    time.time() - first_token_time,
+                    completion_time - first_token_time,
                     attributes=streaming_attributes,
                 )
         self.duration_histogram.record(

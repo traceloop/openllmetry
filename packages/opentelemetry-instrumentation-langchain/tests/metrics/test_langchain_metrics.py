@@ -95,11 +95,14 @@ def assert_streaming_metrics(reader):
 
 
 def test_sync_fake_stream_records_streaming_metrics(instrument_legacy, reader):
+    reader.get_metrics_data()
     list(FakeStreamingChatModel().stream("prompt"))
     assert_streaming_metrics(reader)
 
 
 def test_async_fake_stream_records_streaming_metrics(instrument_legacy, reader):
+    reader.get_metrics_data()
+
     async def consume():
         return [chunk async for chunk in FakeStreamingChatModel().astream("prompt")]
 
@@ -108,6 +111,7 @@ def test_async_fake_stream_records_streaming_metrics(instrument_legacy, reader):
 
 
 def test_non_streaming_call_does_not_record_streaming_metrics(instrument_legacy, reader):
+    reader.get_metrics_data()
     FakeStreamingChatModel().invoke("prompt")
     data = reader.get_metrics_data()
     metric_names = {

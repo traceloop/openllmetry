@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessageChunk
-from langchain_core.outputs import ChatGenerationChunk, ChatResult
+from langchain_core.outputs import ChatGenerationChunk, ChatResult, LLMResult
 from langchain_core.output_parsers.openai_functions import JsonOutputFunctionsParser
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
@@ -161,6 +161,80 @@ def test_whitespace_token_starts_first_token_timer(monkeypatch):
 
     handler.on_llm_new_token(" ", run_id=run_id)
     assert handler.spans[run_id].first_token_time == 12.5
+
+
+class RecordingHistogram:
+    def __init__(self):
+        self.records = []
+
+    def record(self, value, attributes):
+        self.records.append((value, attributes))
+
+
+def make_llm_end_handler(model_attributes=None):
+    run_id = uuid4()
+    span = SimpleNamespace(
+        attributes=model_attributes or {},
+        set_attribute=lambda key, value: span.attributes.__setitem__(key, value),
+    )
+    duration = RecordingHistogram()
+    first_token = RecordingHistogram()
+    generate = RecordingHistogram()
+    handler = TraceloopCallbackHandler(None, duration, RecordingHistogram(), first_token, generate)
+    handler.spans[run_id] = SpanHolder(
+        span=span,
+        token=None,
+        context=None,
+        children=[],
+        workflow_name="",
+        entity_name="",
+        entity_path="",
+        start_time=0,
+        first_token_time=10,
+        request_model="requested-model",
+    )
+    handler._end_span = lambda *_args: None
+    return handler, run_id, duration, first_token, generate
+
+
+def stub_llm_end_processing(monkeypatch):
+    monkeypatch.setattr(callback_handler_module, "set_chat_response_usage", lambda *_args: None)
+    monkeypatch.setattr(callback_handler_module, "set_chat_response", lambda *_args: None)
+    monkeypatch.setattr(callback_handler_module, "should_emit_events", lambda: False)
+
+
+def test_streaming_generation_uses_completion_time_before_response_processing(monkeypatch):
+    handler, run_id, _, _, generate = make_llm_end_handler()
+    stub_llm_end_processing(monkeypatch)
+    now = [20.0]
+    monkeypatch.setattr(callback_handler_module, "time", SimpleNamespace(time=lambda: now[0]))
+
+    def process_usage(*_args):
+        now[0] = 30.0
+
+    monkeypatch.setattr(callback_handler_module, "set_chat_response_usage", process_usage)
+    handler.on_llm_end(LLMResult(generations=[], llm_output=None), run_id=run_id)
+
+    assert len(generate.records) == 1
+    assert generate.records[0][0] == 10.0
+
+
+def test_streaming_metrics_fall_back_when_association_model_is_unknown(monkeypatch):
+    known_model = "requested-model"
+    handler, run_id, _, first_token, generate = make_llm_end_handler(
+        {GenAIAttributes.GEN_AI_RESPONSE_MODEL: known_model}
+    )
+    stub_llm_end_processing(monkeypatch)
+    monkeypatch.setattr(callback_handler_module, "time", SimpleNamespace(time=lambda: 20.0))
+    monkeypatch.setattr(
+        callback_handler_module,
+        "_extract_model_name_from_association_metadata",
+        lambda _metadata: "unknown",
+    )
+    handler.on_llm_end(LLMResult(generations=[], llm_output=None), run_id=run_id)
+
+    assert first_token.records[0][1][GenAIAttributes.GEN_AI_RESPONSE_MODEL] == known_model
+    assert generate.records[0][1][GenAIAttributes.GEN_AI_RESPONSE_MODEL] == known_model
 
 
 @pytest.mark.vcr
