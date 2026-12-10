@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from opentelemetry.instrumentation.mistralai import _parse_tool_calls
 from opentelemetry.instrumentation.mistralai.utils import TRACELOOP_TRACE_CONTENT
@@ -253,6 +255,91 @@ def _assert_choice_event_tool_calls(log_exporter):
     body = logs[0].log_record.body
     assert body["finish_reason"] == "tool_calls"
     assert body["tool_calls"] == EXPECTED_MERGED_TOOL_CALLS
+
+
+def _stream_with_object_tool_call_arguments():
+    """Two tool calls whose arguments arrive as dicts in a single delta."""
+    from mistralai.models import (
+        CompletionChunk,
+        CompletionEvent,
+        CompletionResponseStreamChoice,
+        DeltaMessage,
+        FunctionCall,
+        ToolCall,
+    )
+
+    def event(tool_calls, finish_reason=None):
+        return CompletionEvent(
+            data=CompletionChunk(
+                id="tool-stream-id",
+                model="mistral-large-latest",
+                choices=[
+                    CompletionResponseStreamChoice(
+                        index=0,
+                        delta=DeltaMessage(tool_calls=tool_calls),
+                        finish_reason=finish_reason,
+                    )
+                ],
+            )
+        )
+
+    return [
+        event(
+            [
+                ToolCall(
+                    index=0,
+                    id="call_1",
+                    function=FunctionCall(name="get_weather", arguments={"city": "Paris"}),
+                ),
+                ToolCall(
+                    index=1,
+                    id="call_2",
+                    function=FunctionCall(name="ping", arguments={}),
+                ),
+            ]
+        ),
+        event(None, finish_reason="tool_calls"),
+    ]
+
+
+def _assert_legacy_json_argument_attributes(span_exporter):
+    from opentelemetry.semconv._incubating.attributes import (
+        gen_ai_attributes as GenAIAttributes,
+    )
+
+    attributes = span_exporter.get_finished_spans()[0].attributes
+    prefix = f"{GenAIAttributes.GEN_AI_COMPLETION}.0.tool_calls"
+    # The serializer must JSON-encode dict arguments for the legacy attribute.
+    assert attributes.get(f"{prefix}.0.arguments") == json.dumps({"city": "Paris"})
+    assert attributes.get(f"{prefix}.1.arguments") == json.dumps({})
+
+
+def test_sync_streaming_wrapper_serialises_dict_tool_call_arguments(tracer_provider, span_exporter, trace_content):
+    from opentelemetry.instrumentation.mistralai import _accumulate_streaming_response
+    from opentelemetry.semconv_ai import LLMRequestTypeValues
+
+    stream = _stream_with_object_tool_call_arguments()
+    span = tracer_provider.get_tracer("test").start_span("mistralai.chat")
+    events = list(_accumulate_streaming_response(span, None, LLMRequestTypeValues.CHAT, iter(stream)))
+    assert len(events) == 2, "every event must still reach the caller"
+    _assert_legacy_json_argument_attributes(span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_streaming_wrapper_serialises_dict_tool_call_arguments(
+    tracer_provider, span_exporter, trace_content
+):
+    from opentelemetry.instrumentation.mistralai import _aaccumulate_streaming_response
+    from opentelemetry.semconv_ai import LLMRequestTypeValues
+
+    async def stream():
+        for event in _stream_with_object_tool_call_arguments():
+            yield event
+
+    span = tracer_provider.get_tracer("test").start_span("mistralai.chat")
+    events = [e async for e in _aaccumulate_streaming_response(span, None, LLMRequestTypeValues.CHAT, stream())]
+    assert len(events) == 2, "every event must still reach the caller"
+    _assert_legacy_json_argument_attributes(span_exporter)
 
 
 def test_sync_streaming_wrapper_merges_split_tool_calls_into_span_attributes(
