@@ -12,7 +12,6 @@ from opentelemetry.instrumentation.utils import unwrap
 from opentelemetry.trace import get_tracer, Tracer
 from wrapt import ObjectProxy, register_post_import_hook, wrap_function_wrapper
 from opentelemetry.trace.status import Status, StatusCode
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 
 from opentelemetry.instrumentation.mcp.version import __version__
@@ -251,20 +250,6 @@ class McpInstrumentor(BaseInstrumentor):
             with guard_trace(logger, "mcp.client.send_request"):
                 method = getattr(root, "method", None)
                 params = getattr(root, "params", None)
-                meta = getattr(params, "meta", None)
-
-                # Handle trace context propagation
-                if meta:
-                    carrier = {}
-                    TraceContextTextMapPropagator().inject(carrier)
-                    # inject() writes no traceparent when there is no span
-                    # current (an invalid span context) -- there is then no
-                    # context to propagate, so leaving meta alone is the right
-                    # outcome, not a degraded one. A sampled-out span does still
-                    # propagate, with the sampled flag clear.
-                    traceparent = carrier.get("traceparent")
-                    if traceparent is not None:
-                        meta.traceparent = traceparent
 
             # Call the original method. Nothing from here on catches what it
             # raises or returns: a failed extraction above just leaves method
@@ -275,7 +260,7 @@ class McpInstrumentor(BaseInstrumentor):
                 )
             else:
                 return await self._handle_mcp_method(
-                    tracer, method, request, args, kwargs, wrapped
+                    tracer, method, request, params, args, kwargs, wrapped
                 )
 
         return traced_method
@@ -449,11 +434,14 @@ class McpInstrumentor(BaseInstrumentor):
                             SpanAttributes.TRACELOOP_ENTITY_INPUT, str(clean_input)
                         )
 
+            _inject_trace_context(params)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=True
             )
 
-    async def _handle_mcp_method(self, tracer, method, request, args, kwargs, wrapped):
+    async def _handle_mcp_method(
+        self, tracer, method, request, params, args, kwargs, wrapped
+    ):
         """Handle non-tool MCP methods with simple serialization"""
         with guarded_span(
             logger,
@@ -470,6 +458,7 @@ class McpInstrumentor(BaseInstrumentor):
                     span.set_attribute(
                         SpanAttributes.TRACELOOP_ENTITY_INPUT, f"{serialize(request)}"
                     )
+            _inject_trace_context(params)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=False
             )
@@ -630,6 +619,40 @@ class McpInstrumentor(BaseInstrumentor):
                     return {"result": str(result)}
         except Exception:
             return {}
+
+
+def _inject_trace_context(params):
+    """Write the current trace context into the request's ``_meta``.
+
+    Called inside the client span, so the server's span becomes its child rather
+    than its sibling, and after the input attribute is recorded, so the injected
+    ``_meta`` never shows up as caller input. Guarded: a failure here leaves the
+    request unpropagated, and the call still goes out.
+
+    Uses the global propagator, as the server-side reader and
+    ``InstrumentedStreamWriter`` do, so every configured field (``traceparent``,
+    ``tracestate``, ``baggage`` by default) goes out, not only ``traceparent``.
+    """
+    with guard_trace(logger, "mcp.client.send_request inject"):
+        if params is None:
+            return
+        carrier = {}
+        propagate.get_global_textmap().inject(carrier)
+        # inject() writes nothing when there is no valid span current and no
+        # baggage -- there is then no context to propagate, so leaving the
+        # request alone is the right outcome, not a degraded one. A sampled-out
+        # span does still propagate, with the sampled flag clear.
+        if not carrier:
+            return
+        # The MCP SDK only fills _meta when a progress_callback is passed, so an
+        # ordinary call has none: create it, and otherwise merge into the
+        # existing one (progressToken). Meta allows extra fields.
+        if getattr(params, "meta", None) is None:
+            from mcp.types import RequestParams
+
+            params.meta = RequestParams.Meta()
+        for key, value in carrier.items():
+            setattr(params.meta, key, value)
 
 
 def serialize(request, depth=0, max_depth=4):
