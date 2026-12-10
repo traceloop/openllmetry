@@ -797,25 +797,6 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
 
         first_token_time = time.time()
         span_holder.first_token_time = first_token_time
-        if self.streaming_time_to_first_token is not None:
-            vendor = span_holder.span.attributes.get(
-                GenAIAttributes.GEN_AI_PROVIDER_NAME, "langchain"
-            )
-            model_name = (
-                span_holder.request_model
-                or span_holder.span.attributes.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL)
-                or span_holder.span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL)
-                or "unknown"
-            )
-            self.streaming_time_to_first_token.record(
-                first_token_time - span_holder.start_time,
-                attributes={
-                    GenAIAttributes.GEN_AI_PROVIDER_NAME: vendor,
-                    GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name,
-                    GenAIAttributes.GEN_AI_OPERATION_NAME: "chat",
-                    SpanAttributes.GEN_AI_IS_STREAMING: True,
-                },
-            )
 
     @dont_throw
     def on_llm_end(
@@ -920,19 +901,35 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         # Record duration before ending span
         duration = time.time() - self.spans[run_id].start_time
         vendor = span.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME, "langchain")
-        if (
-            self.spans[run_id].first_token_time is not None
-            and self.streaming_time_to_generate is not None
-        ):
-            self.streaming_time_to_generate.record(
-                time.time() - self.spans[run_id].first_token_time,
-                attributes={
-                    GenAIAttributes.GEN_AI_PROVIDER_NAME: vendor,
-                    GenAIAttributes.GEN_AI_RESPONSE_MODEL: model_name or "unknown",
-                    GenAIAttributes.GEN_AI_OPERATION_NAME: "chat",
-                    SpanAttributes.GEN_AI_IS_STREAMING: True,
-                },
+        span_holder = self.spans[run_id]
+        first_token_time = span_holder.first_token_time
+        if first_token_time is not None:
+            response_model = (
+                model_name
+                or span.attributes.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL)
+                or span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL)
+                or span_holder.request_model
+                or "unknown"
             )
+            streaming_attributes = {
+                GenAIAttributes.GEN_AI_PROVIDER_NAME: vendor,
+                GenAIAttributes.GEN_AI_RESPONSE_MODEL: response_model,
+                GenAIAttributes.GEN_AI_OPERATION_NAME: span.attributes.get(
+                    GenAIAttributes.GEN_AI_OPERATION_NAME,
+                    GenAiOperationNameValues.CHAT.value,
+                ),
+                SpanAttributes.GEN_AI_IS_STREAMING: True,
+            }
+            if self.streaming_time_to_first_token is not None:
+                self.streaming_time_to_first_token.record(
+                    first_token_time - span_holder.start_time,
+                    attributes=streaming_attributes,
+                )
+            if self.streaming_time_to_generate is not None:
+                self.streaming_time_to_generate.record(
+                    time.time() - first_token_time,
+                    attributes=streaming_attributes,
+                )
         self.duration_histogram.record(
             duration,
             attributes={

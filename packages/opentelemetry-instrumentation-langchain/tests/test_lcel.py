@@ -2,6 +2,8 @@ import datetime
 import json
 import asyncio
 import time
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -20,6 +22,9 @@ from opentelemetry.semconv._incubating.attributes import (
 )
 from opentelemetry.semconv._incubating.metrics import gen_ai_metrics as GenAIMetrics
 from opentelemetry.semconv_ai import Meters, SpanAttributes
+from opentelemetry.instrumentation.langchain import callback_handler as callback_handler_module
+from opentelemetry.instrumentation.langchain.callback_handler import TraceloopCallbackHandler
+from opentelemetry.instrumentation.langchain.span_utils import SpanHolder
 from pydantic import BaseModel, Field
 
 
@@ -75,6 +80,7 @@ def assert_lcel_streaming_metrics(reader, minimum_first_token_time=0):
     generate_points = generate_metric.data.data_points
     assert len(first_token_points) == 1
     assert len(generate_points) == 1
+    assert first_token_points[0].attributes == generate_points[0].attributes
     assert first_token_points[0].sum >= minimum_first_token_time
     assert generate_points[0].sum > 0
     for point in (first_token_points[0], generate_points[0]):
@@ -95,6 +101,7 @@ def assert_lcel_streaming_metrics(reader, minimum_first_token_time=0):
 
 
 def test_lcel_streaming_metrics_ignore_empty_first_chunk(instrument_legacy, reader):
+    reader.get_metrics_data()
     prompt = PromptTemplate.from_template("say {message}")
     runnable = prompt | FakeStreamingChatModel() | StrOutputParser()
 
@@ -109,6 +116,7 @@ def test_lcel_streaming_metrics_ignore_empty_first_chunk(instrument_legacy, read
 async def test_lcel_async_streaming_metrics_ignore_empty_first_chunk(
     instrument_legacy, reader, monkeypatch
 ):
+    reader.get_metrics_data()
     prompt = PromptTemplate.from_template("say {message}")
     runnable = prompt | FakeStreamingChatModel() | StrOutputParser()
 
@@ -126,6 +134,33 @@ async def test_lcel_async_streaming_metrics_ignore_empty_first_chunk(
     assert chunks
 
     assert_lcel_streaming_metrics(reader, minimum_first_token_time=0.02)
+
+
+def test_whitespace_token_starts_first_token_timer(monkeypatch):
+    run_id = uuid4()
+    span = SimpleNamespace(attributes={})
+    handler = TraceloopCallbackHandler(None, None, None)
+    handler.spans[run_id] = SpanHolder(
+        span=span,
+        token=None,
+        context=None,
+        children=[],
+        workflow_name="",
+        entity_name="",
+        entity_path="",
+        start_time=10.0,
+    )
+    monkeypatch.setattr(
+        callback_handler_module,
+        "time",
+        SimpleNamespace(time=lambda: 12.5),
+    )
+
+    handler.on_llm_new_token("", run_id=run_id)
+    assert handler.spans[run_id].first_token_time is None
+
+    handler.on_llm_new_token(" ", run_id=run_id)
+    assert handler.spans[run_id].first_token_time == 12.5
 
 
 @pytest.mark.vcr
