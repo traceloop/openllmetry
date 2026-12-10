@@ -115,17 +115,44 @@ jobs:
                 ... on IssueComment { body }
                 ... on PullRequestReview {
                   body
-                  comments(first: 50) { nodes { body replyTo { author { __typename login } } } }
+                  comments(first: 50) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { body replyTo { author { __typename login } } }
+                  }
                 }
               }
             }`;
 
-            // nodes(ids:) takes at most 100 IDs per call.
+            const reviewCommentsQuery = `query($id: ID!, $cursor: String) {
+              node(id: $id) {
+                ... on PullRequestReview {
+                  comments(first: 100, after: $cursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { body replyTo { author { __typename login } } }
+                  }
+                }
+              }
+            }`;
+
+            // nodes(ids:) takes at most 100 IDs per call. A review's thread comments past the first
+            // page are paged in per review: an author who answers many threads in one review could
+            // otherwise have their reply to the maintainer missed.
             const fetchBodies = async (ids) => {
               const found = [];
               for (let i = 0; i < ids.length; i += 100) {
                 const { nodes } = await github.graphql(bodiesQuery, { ids: ids.slice(i, i + 100) });
                 found.push(...nodes.filter(Boolean));
+              }
+              for (const node of found) {
+                let page = node.comments?.pageInfo;
+                while (page?.hasNextPage) {
+                  const { node: review } = await github.graphql(
+                    reviewCommentsQuery, { id: node.id, cursor: page.endCursor });
+                  // The review was deleted since the first query.
+                  if (!review?.comments) break;
+                  node.comments.nodes.push(...review.comments.nodes);
+                  page = review.comments.pageInfo;
+                }
               }
               return found;
             };
