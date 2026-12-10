@@ -56,3 +56,13 @@ def test_class_decorator_task(exporter):
         task_span.attributes[SpanAttributes.TRACELOOP_ENTITY_NAME]
         == "class_decorator_task"
     )
+
+
+def test_task_version_zero_is_recorded(exporter):
+    @task(name="zero_version_task", version=0)
+    def zero_version_task():
+        return 42
+
+    assert zero_version_task() == 42
+    spans = exporter.get_finished_spans()
+    assert spans[0].attributes[SpanAttributes.TRACELOOP_ENTITY_VERSION] == 0
