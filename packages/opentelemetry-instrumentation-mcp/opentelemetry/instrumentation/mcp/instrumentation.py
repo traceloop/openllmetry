@@ -8,11 +8,15 @@ import weakref
 
 from opentelemetry import context, propagate
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
-from opentelemetry.instrumentation.utils import unwrap
+from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY, unwrap
 from opentelemetry.trace import get_tracer, Tracer
 from wrapt import ObjectProxy, register_post_import_hook, wrap_function_wrapper
 from opentelemetry.trace.status import Status, StatusCode
-from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
+from opentelemetry.semconv_ai import (
+    SpanAttributes,
+    SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
+    TraceloopSpanKindValues,
+)
 
 from opentelemetry.instrumentation.mcp.version import __version__
 from opentelemetry.instrumentation.mcp.utils import (
@@ -241,6 +245,13 @@ class McpInstrumentor(BaseInstrumentor):
         # would hand the MCP SDK a None in place of its CallToolResult and break
         # the traced call. Only the instrumentation's own work is guarded.
         async def traced_method(wrapped, instance, args, kwargs):
+            # Other instrumentations return to the wrapped call when either
+            # suppression key is set; do the same so no span is opened and no
+            # trace context is injected into the outgoing request.
+            if context.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context.get_value(
+                SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+            ):
+                return await wrapped(*args, **kwargs)
             method = None
             params = None
             # The MCP SDK passes a ClientRequest positionally; fastmcp 3 passes
