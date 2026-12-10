@@ -72,3 +72,10 @@ def test_operation_duration_uses_semconv_second_buckets():
 def test_token_usage_uses_semconv_token_buckets():
     bounds = _collect_bounds(Meters.LLM_TOKEN_USAGE, "{token}", 100)
     assert bounds == TOKEN_USAGE_BOUNDARIES
+
+
+def test_init_metrics_exporter_does_not_duplicate_path():
+    from traceloop.sdk.metrics.metrics import init_metrics_exporter
+
+    exporter = init_metrics_exporter("http://collector:4318/v1/metrics", {})
+    assert exporter._endpoint == "http://collector:4318/v1/metrics"
