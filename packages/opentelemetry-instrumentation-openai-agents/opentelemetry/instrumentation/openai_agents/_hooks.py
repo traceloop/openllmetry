@@ -4,6 +4,7 @@ from typing import Dict, Any
 import json
 import time
 from collections import OrderedDict
+from enum import Enum
 from opentelemetry.trace import (
     Tracer,
     Status,
@@ -111,7 +112,8 @@ _CLIENT_TOOL_CALL_ITEM_TYPES = frozenset({
 
 # Responses API output items that are tool calls OpenAI runs itself within the
 # same response (tool_search_call only when its execution is not "client").
-# They are recorded as tool_call parts but leave the finish reason alone: the
+# They are recorded as server_tool_call parts, not tool_call parts, and leave
+# the finish reason alone: nothing is left for the client to run, and the
 # model can still give its final answer in that response.
 _SERVER_TOOL_CALL_ITEM_TYPES = frozenset({
     "web_search_call",
@@ -122,22 +124,50 @@ _SERVER_TOOL_CALL_ITEM_TYPES = frozenset({
     "tool_search_call",
 })
 
+# Input fields of the server tool calls above, recorded on their
+# server_tool_call part when present.  Results (outputs, search results,
+# generated images) are not inputs and are left out.
+_SERVER_TOOL_CALL_INPUT_FIELDS = ("action", "queries", "code", "arguments", "server_label")
+
+# server_tool_call.type for server tool types that semantic conventions do not
+# document (none of OpenAI's are); the wire type goes in type_original.
+_OTHER_SERVER_TOOL_CALL_TYPE = "_OTHER"
+
+
+def _to_plain(value):
+    """Unwrap SDK objects (pydantic or plain) inside value into dicts and lists."""
+    if isinstance(value, dict):
+        return {key: _to_plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_plain(item) for item in value]
+    if isinstance(value, type):
+        return value
+    if hasattr(value, "model_dump"):
+        return _to_plain(value.model_dump(exclude_none=True))
+    if isinstance(value, Enum):
+        return value.value
+    if hasattr(value, "__dict__") and not callable(value):
+        return _to_plain(vars(value))
+    return value
+
 
 def _object_to_dict(value):
     """Best-effort conversion of an SDK object (pydantic or plain) to a JSON-safe dict.
 
-    Values JSON cannot hold (datetimes, bytes, enums, ...) become strings, so
-    the result can always be serialised into gen_ai.output.messages.
+    Values JSON cannot hold (datetimes, bytes, ...) become strings, and a
+    value that cannot be serialised at all (e.g. a circular reference) becomes
+    ``{"_raw": str(value)}``, so the result can always be serialised into
+    gen_ai.output.messages.
     """
     if value is None:
         return None
-    if hasattr(value, "model_dump"):
-        value = value.model_dump(exclude_none=True)
-    elif not isinstance(value, dict):
-        if not hasattr(value, "__dict__"):
+    try:
+        plain = _to_plain(value)
+        if not isinstance(plain, dict):
             return {"_raw": str(value)}
-        value = vars(value)
-    return json.loads(json.dumps(value, default=str))
+        return json.loads(json.dumps(plain, default=str))
+    except (TypeError, ValueError, RecursionError):
+        return {"_raw": str(value)}
 
 
 def _is_client_tool_call(output, item_type) -> bool:
@@ -149,43 +179,48 @@ def _is_client_tool_call(output, item_type) -> bool:
     return item_type is None and bool(getattr(output, "call_id", None))
 
 
-# Tool-call items whose input is a single field other than arguments/action.
-_TOOL_CALL_INPUT_FIELDS = {
-    "code_interpreter_call": "code",
-    "file_search_call": "queries",
-}
-
-
 def _output_tool_call_arguments(output, item_type):
-    """The input of a Responses API tool-call output item, as a dict, or None."""
+    """The input of a client tool-call output item, as a dict, or None."""
     if item_type == "custom_tool_call":
         # Free-form text, not JSON arguments: never parse it.
         raw = getattr(output, "input", None)
         return None if raw is None else {"_raw": raw}
-    field = _TOOL_CALL_INPUT_FIELDS.get(item_type)
-    if field:
-        value = getattr(output, field, None)
-        return None if value is None else _object_to_dict({field: value})
     if item_type == "apply_patch_call":
         return _object_to_dict(getattr(output, "operation", None))
     if getattr(output, "arguments", None) is not None:
         return _parse_arguments(output.arguments)
     if getattr(output, "input", None) is not None:
         return _parse_arguments(output.input)
-    return _object_to_dict(getattr(output, "action", None))
+    action = getattr(output, "action", None)
+    if action is not None:
+        return _object_to_dict(action)
+    # computer_call items for batched computer use carry their steps in
+    # actions instead of a single action.
+    actions = getattr(output, "actions", None)
+    if actions:
+        return _object_to_dict({"actions": actions})
+    return None
+
+
+def _output_tool_call_name(output, item_type) -> str:
+    """Tool name of a Responses API tool-call output item, from its type if it has no name."""
+    name = getattr(output, "name", None)
+    if name:
+        return name
+    if item_type and item_type.endswith("_call") and item_type != "function_call":
+        return item_type[: -len("_call")]
+    return "unknown_tool"
+
+
+def _output_tool_call_id(output):
+    return getattr(output, "call_id", None) or getattr(output, "id", None)
 
 
 def _output_tool_call_part(output, item_type) -> dict:
     """Build an OTel tool_call part from a Responses API tool-call output item."""
-    name = getattr(output, "name", None)
-    if not name:
-        if item_type and item_type.endswith("_call") and item_type != "function_call":
-            name = item_type[: -len("_call")]
-        else:
-            name = "unknown_tool"
-    part: dict = {"type": "tool_call", "name": name}
+    part: dict = {"type": "tool_call", "name": _output_tool_call_name(output, item_type)}
 
-    tool_call_id = getattr(output, "call_id", None) or getattr(output, "id", None)
+    tool_call_id = _output_tool_call_id(output)
     if tool_call_id:
         part["id"] = tool_call_id
 
@@ -195,16 +230,45 @@ def _output_tool_call_part(output, item_type) -> dict:
     return part
 
 
+def _output_server_tool_call_part(output, item_type) -> dict:
+    """Build an OTel server_tool_call part from a tool call OpenAI ran itself."""
+    part: dict = {
+        "type": "server_tool_call",
+        "name": _output_tool_call_name(output, item_type),
+    }
+
+    tool_call_id = _output_tool_call_id(output)
+    if tool_call_id:
+        part["id"] = tool_call_id
+
+    call: dict = {"type": _OTHER_SERVER_TOOL_CALL_TYPE, "type_original": item_type}
+    for field in _SERVER_TOOL_CALL_INPUT_FIELDS:
+        value = getattr(output, field, None)
+        if value is None:
+            continue
+        call[field] = _parse_arguments(value) if field == "arguments" else value
+    part["server_tool_call"] = _object_to_dict(call)
+    return part
+
+
+def _join_reasoning_texts(items) -> str:
+    """Join the text of reasoning summary/content items, skipping items with no text."""
+    texts = (_reasoning_text(item) for item in items)
+    return " ".join(text for text in texts if isinstance(text, str) and text)
+
+
 def _reasoning_item_text(output) -> str:
     """Text of a top-level reasoning output item: its summary, else its reasoning_text content."""
     summary = getattr(output, "summary", None)
-    if isinstance(summary, list) and summary:
-        return " ".join(_reasoning_text(s) for s in summary)
-    if isinstance(summary, str) and summary:
+    if isinstance(summary, list):
+        text = _join_reasoning_texts(summary)
+        if text:
+            return text
+    elif isinstance(summary, str) and summary:
         return summary
     content = getattr(output, "content", None)
     if isinstance(content, list):
-        return " ".join(_reasoning_text(c) for c in content)
+        return _join_reasoning_texts(content)
     return ""
 
 
@@ -604,7 +668,7 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                 has_message_item = True
 
                 if trace_content:
-                    parts.append(_output_tool_call_part(output, item_type))
+                    parts.append(_output_server_tool_call_part(output, item_type))
 
             elif item_type == "reasoning":
                 if trace_content:
@@ -902,50 +966,62 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
     @dont_throw
     def on_span_end(self, span):
         """Called when a span ends - finish OpenTelemetry span."""
-        from agents import FunctionSpanData, GenerationSpanData
-
         if not span or not hasattr(span, "span_data"):
             return
 
         if span in self._otel_spans:
             otel_span = self._otel_spans[span]
-            span_data = getattr(span, "span_data", None)
-            trace_content = should_send_prompts()
-            if span_data and (
-                type(span_data).__name__ == "ResponseSpanData"
-                or isinstance(span_data, GenerationSpanData)
-            ):
-                self._end_generation_span(otel_span, span_data, trace_content)
+            # Recording attributes can fail on unexpected data; the span must
+            # still end and its context tokens be detached, so that runs in
+            # finally.  The error still reaches @dont_throw, which logs it.
+            try:
+                self._set_end_attributes(otel_span, span)
+            finally:
+                self._finish_span(otel_span, span)
 
-            elif span_data and isinstance(span_data, FunctionSpanData):
-                self._end_function_span(otel_span, span_data, trace_content)
+    def _set_end_attributes(self, otel_span, span):
+        """Record the attributes known once an Agents SDK span ends."""
+        from agents import FunctionSpanData, GenerationSpanData
 
-            elif trace_content and span_data and _has_realtime_spans:
-                if SpeechSpanData and isinstance(span_data, SpeechSpanData):
-                    self._set_realtime_io_attributes(otel_span, span_data, has_output=True)
-                elif TranscriptionSpanData and isinstance(span_data, TranscriptionSpanData):
-                    self._set_realtime_io_attributes(otel_span, span_data, has_output=True)
-                elif SpeechGroupSpanData and isinstance(span_data, SpeechGroupSpanData):
-                    self._set_realtime_io_attributes(otel_span, span_data, has_output=False)
+        span_data = getattr(span, "span_data", None)
+        trace_content = should_send_prompts()
+        if span_data and (
+            type(span_data).__name__ == "ResponseSpanData"
+            or isinstance(span_data, GenerationSpanData)
+        ):
+            self._end_generation_span(otel_span, span_data, trace_content)
 
-            if hasattr(span, "error") and span.error:
-                otel_span.set_status(Status(StatusCode.ERROR, str(span.error)))
-            else:
-                otel_span.set_status(Status(StatusCode.OK))
+        elif span_data and isinstance(span_data, FunctionSpanData):
+            self._end_function_span(otel_span, span_data, trace_content)
 
-            otel_span.end()
-            del self._otel_spans[span]
-            # Detach via _safe_detach so a failure detaching the span-context token
-            # (e.g. cross-task/thread end) can't abort before the agent-name token
-            # is detached and leave the name leaking onto later spans.
-            if span in self._span_contexts:
-                _safe_detach(self._span_contexts[span])
-                del self._span_contexts[span]
-            # Detach the agent name attached in _start_agent_span so it does not
-            # leak onto sibling/parent agent spans later in the trace.
-            if span in self._agent_name_tokens:
-                _safe_detach(self._agent_name_tokens[span])
-                del self._agent_name_tokens[span]
+        elif trace_content and span_data and _has_realtime_spans:
+            if SpeechSpanData and isinstance(span_data, SpeechSpanData):
+                self._set_realtime_io_attributes(otel_span, span_data, has_output=True)
+            elif TranscriptionSpanData and isinstance(span_data, TranscriptionSpanData):
+                self._set_realtime_io_attributes(otel_span, span_data, has_output=True)
+            elif SpeechGroupSpanData and isinstance(span_data, SpeechGroupSpanData):
+                self._set_realtime_io_attributes(otel_span, span_data, has_output=False)
+
+    def _finish_span(self, otel_span, span):
+        """Set the span status, end it, and detach the context tokens attached for it."""
+        if hasattr(span, "error") and span.error:
+            otel_span.set_status(Status(StatusCode.ERROR, str(span.error)))
+        else:
+            otel_span.set_status(Status(StatusCode.OK))
+
+        otel_span.end()
+        del self._otel_spans[span]
+        # Detach via _safe_detach so a failure detaching the span-context token
+        # (e.g. cross-task/thread end) can't abort before the agent-name token
+        # is detached and leave the name leaking onto later spans.
+        if span in self._span_contexts:
+            _safe_detach(self._span_contexts[span])
+            del self._span_contexts[span]
+        # Detach the agent name attached in _start_agent_span so it does not
+        # leak onto sibling/parent agent spans later in the trace.
+        if span in self._agent_name_tokens:
+            _safe_detach(self._agent_name_tokens[span])
+            del self._agent_name_tokens[span]
 
     # ------------------------------------------------------------------
     # on_span_start handlers (extracted from the former if-elif chain)
