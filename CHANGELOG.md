@@ -1,3 +1,33 @@
+## v0.64.0 (2026-12-10)
+
+### Feat
+
+- **together**: instrument streaming responses (#4772)
+- **together**: support together SDK 2.x/3.x, async clients and OTel GenAI semconv (#4751)
+
+### Fix
+
+- **openai-agents**: emit one assistant output message per response (#3351)
+- **openai**: keep input messages on base64 image prompts without an uploader (#4774)
+- **openai**: record metrics for background responses on retrieve and cancel (#4734)
+- **sdk**: raise on failed dataset row and column delete and keep local state (#4775)
+- **openai**: keep generator messages and tools intact in chat requests (#4806)
+- **sdk**: drop or convert non-scalar association properties on metrics (#4805)
+- **sdk**: stop agent names leaking from sync generator @agents (#4777)
+- **google-generativeai**: record request params, system instruction, tools and response schema from config (#4758)
+- **sdk**: remove pydantic v2 deprecation warnings in prompts (#4755)
+- **mcp**: inject traceparent into request _meta when it is absent (#4757)
+- **sdk**: treat TRACELOOP_TRACING_ENABLED=false like enabled=False in init (#4756)
+- **mcp**: mark object-shaped mcp error results as errors in stream writer (#4746)
+- **semconv**: restore cache token compatibility aliases on SpanAttributes (#4667)
+- **sdk**: stop decorator input/output serialization errors crashing functions (#4776)
+- **google-generativeai**: record input messages for tuple, Content and dict contents (#4773)
+- **openai**: return unparseable raw responses untraced instead of raising (#4754)
+- **anthropic**: end span with error status when a sync anthropic stream fails (#4752)
+- **mcp**: keep fastmcp client-only imports working when instrumented (#4753)
+- **traceloop-sdk**: restore gen_ai.client.operation.duration histogram view (#4706)
+- **openai**: record duration and token metrics for responses create and parse (#4713)
+
 ## v0.63.1 (2026-11-16)
 
 ### Fix
