@@ -42,6 +42,8 @@ jobs:
   label:
     runs-on: ubuntu-latest
     permissions:
+      contents: read # commit authors/committers in the GraphQL query
+      statuses: read # the license/cla commit status
       issues: write
       pull-requests: write
     outputs:
