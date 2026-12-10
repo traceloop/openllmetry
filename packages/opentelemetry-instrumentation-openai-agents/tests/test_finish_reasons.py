@@ -1169,6 +1169,35 @@ class TestMalformedOutputItemsDoNotBreakTheSpan:
         assert msgs[0]["parts"][-1] == {"type": "text", "content": "Answer"}
         assert _get_finish_reasons(span) == ("stop",)
 
+    @pytest.mark.parametrize(
+        "summary",
+        [
+            [{"text": None}],
+            [SimpleNamespace(text=None)],
+            [{"text": None}, {"text": "kept"}],
+        ],
+        ids=["dict_none_text", "object_none_text", "mixed"],
+    )
+    def test_reasoning_block_in_message_with_none_text(self, span, summary):
+        message = SimpleNamespace(
+            type="message",
+            role="assistant",
+            content=[
+                SimpleNamespace(type="reasoning", summary=summary),
+                SimpleNamespace(type="output_text", text="Answer"),
+            ],
+        )
+        response = _make_response(output=[message], status="completed")
+
+        _extract(span, response)
+
+        msgs = _get_output_messages(span)
+        assert msgs[0]["parts"] == [
+            {"type": "reasoning", "content": "kept" if len(summary) == 2 else ""},
+            {"type": "text", "content": "Answer"},
+        ]
+        assert _get_finish_reasons(span) == ("stop",)
+
     def test_reasoning_falls_back_to_content_when_summary_has_no_text(self, span):
         response = _make_response(
             output=[

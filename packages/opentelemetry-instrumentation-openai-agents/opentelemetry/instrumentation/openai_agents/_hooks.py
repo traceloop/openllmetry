@@ -714,7 +714,7 @@ def _extract_response_attributes(otel_span, response, trace_content: bool):
                             summary = getattr(content_item, "summary", None)
                             text = ""
                             if isinstance(summary, list):
-                                text = " ".join(_reasoning_text(s) for s in summary)
+                                text = _join_reasoning_texts(summary)
                             elif summary:
                                 text = str(summary)
                             parts.append({"type": "reasoning", "content": text})
