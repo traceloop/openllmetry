@@ -208,6 +208,12 @@ def _extract_tool_call_data(
     return response
 
 
+def _context_str(key: str) -> str:
+    """Return a Traceloop decorator value from the current context, or an empty string."""
+    value = context_api.get_value(key)
+    return "" if value is None else str(value)
+
+
 class TraceloopCallbackHandler(BaseCallbackHandler):
     """LangChain callback handler that records chain, tool and LLM runs as spans."""
 
@@ -612,7 +618,10 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         )
 
         if kind == TraceloopSpanKindValues.WORKFLOW:
-            workflow_name = name
+            # Inside a Traceloop @workflow or @task, keep the decorator's workflow
+            # name and continue its entity path instead of starting a new one.
+            workflow_name = _context_str("workflow_name") or name
+            entity_path = _context_str("entity_path")
         else:
             workflow_name = self.get_workflow_name(parent_run_id)
             entity_path = self.get_entity_path(parent_run_id)
