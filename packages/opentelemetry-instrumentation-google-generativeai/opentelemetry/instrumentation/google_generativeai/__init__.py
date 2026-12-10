@@ -37,6 +37,7 @@ from opentelemetry.semconv_ai import (
     Meters,
 )
 from opentelemetry.metrics import Meter, get_meter
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import SpanKind, get_tracer, StatusCode
 from wrapt import wrap_function_wrapper
 
@@ -84,42 +85,49 @@ def _build_from_streaming_response(
     event_logger,
     token_histogram,
 ):
-    emit_events = should_emit_events() and event_logger
-    text_parts = []
-    last_chunk = None
-    for item in response:
-        item_to_yield = item
-        last_chunk = item
-        if not emit_events:
-            t = getattr(item, "text", None)
-            if isinstance(t, str):
-                text_parts.append(t)
+    try:
+        emit_events = should_emit_events() and event_logger
+        text_parts = []
+        last_chunk = None
+        for item in response:
+            item_to_yield = item
+            last_chunk = item
+            if not emit_events:
+                t = getattr(item, "text", None)
+                if isinstance(t, str):
+                    text_parts.append(t)
 
-        yield item_to_yield
+            yield item_to_yield
 
-    complete_response = "".join(text_parts)
+        complete_response = "".join(text_parts)
 
-    if emit_events:
-        emit_choice_events(response, event_logger)
-    else:
-        if last_chunk is not None and getattr(last_chunk, "candidates", None):
-            set_response_attributes(span, last_chunk, llm_model)
+        if emit_events:
+            emit_choice_events(response, event_logger)
         else:
-            set_response_attributes(
-                span, complete_response, llm_model, stream_last_chunk=last_chunk
-            )
+            if last_chunk is not None and getattr(last_chunk, "candidates", None):
+                set_response_attributes(span, last_chunk, llm_model)
+            else:
+                set_response_attributes(
+                    span, complete_response, llm_model, stream_last_chunk=last_chunk
+                )
 
-    # Finish reasons from the final chunk — Gemini SDK aggregates candidates per chunk,
-    # so the last chunk reflects all candidates without deduplication artifacts.
-    stream_reasons = _collect_finish_reasons_from_response(last_chunk) if last_chunk else None
-    set_model_response_attributes(
-        span,
-        last_chunk or response,
-        llm_model,
-        token_histogram,
-        stream_finish_reasons=stream_reasons or None,
-    )
-    span.end()
+        # Finish reasons from the final chunk — Gemini SDK aggregates candidates per chunk,
+        # so the last chunk reflects all candidates without deduplication artifacts.
+        stream_reasons = _collect_finish_reasons_from_response(last_chunk) if last_chunk else None
+        set_model_response_attributes(
+            span,
+            last_chunk or response,
+            llm_model,
+            token_histogram,
+            stream_finish_reasons=stream_reasons or None,
+        )
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(StatusCode.ERROR)
+        raise
+    finally:
+        span.end()
 
 
 async def _abuild_from_streaming_response(
@@ -128,37 +136,44 @@ async def _abuild_from_streaming_response(
     emit_events = should_emit_events() and event_logger
     text_parts = []
     last_chunk = None
-    async for item in response:
-        item_to_yield = item
-        last_chunk = item
-        if not emit_events:
-            t = getattr(item, "text", None)
-            if isinstance(t, str):
-                text_parts.append(t)
+    try:
+        async for item in response:
+            item_to_yield = item
+            last_chunk = item
+            if not emit_events:
+                t = getattr(item, "text", None)
+                if isinstance(t, str):
+                    text_parts.append(t)
 
-        yield item_to_yield
+            yield item_to_yield
 
-    complete_response = "".join(text_parts)
+        complete_response = "".join(text_parts)
 
-    if emit_events:
-        emit_choice_events(response, event_logger)
-    else:
-        if last_chunk is not None and getattr(last_chunk, "candidates", None):
-            set_response_attributes(span, last_chunk, llm_model)
+        if emit_events:
+            emit_choice_events(response, event_logger)
         else:
-            set_response_attributes(
-                span, complete_response, llm_model, stream_last_chunk=last_chunk
-            )
+            if last_chunk is not None and getattr(last_chunk, "candidates", None):
+                set_response_attributes(span, last_chunk, llm_model)
+            else:
+                set_response_attributes(
+                    span, complete_response, llm_model, stream_last_chunk=last_chunk
+                )
 
-    stream_reasons = _collect_finish_reasons_from_response(last_chunk) if last_chunk else None
-    set_model_response_attributes(
-        span,
-        last_chunk if last_chunk else response,
-        llm_model,
-        token_histogram,
-        stream_finish_reasons=stream_reasons or None,
-    )
-    span.end()
+        stream_reasons = _collect_finish_reasons_from_response(last_chunk) if last_chunk else None
+        set_model_response_attributes(
+            span,
+            last_chunk if last_chunk else response,
+            llm_model,
+            token_histogram,
+            stream_finish_reasons=stream_reasons or None,
+        )
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(StatusCode.ERROR)
+        raise
+    finally:
+        span.end()
 
 
 @dont_throw
