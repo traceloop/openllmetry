@@ -1,6 +1,7 @@
 """OpenTelemetry Agno instrumentation"""
 
 import logging
+import time
 from typing import Collection
 from importlib.metadata import version as package_version, PackageNotFoundError
 
@@ -457,6 +458,29 @@ class _TeamRunWrapper:
 
         span_name = f"{getattr(instance, 'name', 'unknown')}.team"
 
+        if kwargs.get("stream", False):
+            # Team.run(stream=True) returns an iterator that does the work as it
+            # is read, so the span must stay open until the stream is done.
+            span = self._tracer.start_span(span_name, kind=SpanKind.CLIENT)
+            try:
+                _set_team_input_attributes(span, instance, args)
+                start_time = time.time()
+                response = wrapped(*args, **kwargs)
+                return AgnoStream(
+                    span,
+                    response,
+                    instance,
+                    start_time,
+                    self._duration_histogram,
+                    self._token_histogram,
+                    span_kind=TraceloopSpanKindValues.WORKFLOW.value,
+                )
+            except Exception as e:
+                span.set_status(Status(StatusCode.ERROR, str(e)))
+                span.record_exception(e)
+                span.end()
+                raise
+
         with self._tracer.start_as_current_span(
             span_name,
             kind=SpanKind.CLIENT,
@@ -476,8 +500,6 @@ class _TeamRunWrapper:
                     span.set_attribute(
                         SpanAttributes.TRACELOOP_ENTITY_INPUT, input_message
                     )
-
-                import time
 
                 start_time = time.time()
 
@@ -520,9 +542,45 @@ class _TeamARunWrapper:
         self._duration_histogram = duration_histogram
         self._token_histogram = token_histogram
 
+    def __call__(self, wrapped, instance, args, kwargs):
+        """Wrap the Team.arun() call with tracing instrumentation.
+
+        Not ``async``: like Agent.arun(), Team.arun() returns a coroutine, or an
+        async iterator when ``stream=True``, and the caller must get back the
+        same kind of object.
+        """
+        if not kwargs.get("stream", False):
+            return self._arun(wrapped, instance, args, kwargs)
+
+        if context_api.get_value(
+            context_api._SUPPRESS_INSTRUMENTATION_KEY
+        ) or context_api.get_value("suppress_agno_instrumentation"):
+            return wrapped(*args, **kwargs)
+
+        span_name = f"{getattr(instance, 'name', 'unknown')}.team"
+        span = self._tracer.start_span(span_name, kind=SpanKind.CLIENT)
+        try:
+            _set_team_input_attributes(span, instance, args)
+            start_time = time.time()
+            response = wrapped(*args, **kwargs)
+            return AgnoAsyncStream(
+                span,
+                response,
+                instance,
+                start_time,
+                self._duration_histogram,
+                self._token_histogram,
+                span_kind=TraceloopSpanKindValues.WORKFLOW.value,
+            )
+        except Exception as e:
+            span.set_status(Status(StatusCode.ERROR, str(e)))
+            span.record_exception(e)
+            span.end()
+            raise
+
     @dont_throw
-    async def __call__(self, wrapped, instance, args, kwargs):
-        """Wrap the Team.arun() call with tracing instrumentation."""
+    async def _arun(self, wrapped, instance, args, kwargs):
+        """Trace a non-streaming Team.arun() call."""
         if context_api.get_value(
             context_api._SUPPRESS_INSTRUMENTATION_KEY
         ) or context_api.get_value("suppress_agno_instrumentation"):
@@ -582,3 +640,17 @@ class _TeamARunWrapper:
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
                 raise
+
+
+def _set_team_input_attributes(span, instance, args):
+    span.set_attribute(GenAIAttributes.GEN_AI_SYSTEM, "agno")
+    span.set_attribute(
+        SpanAttributes.TRACELOOP_SPAN_KIND,
+        TraceloopSpanKindValues.WORKFLOW.value,
+    )
+
+    if hasattr(instance, "name"):
+        span.set_attribute("agno.team.name", instance.name)
+
+    if args and should_send_prompts():
+        span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_INPUT, str(args[0]))
