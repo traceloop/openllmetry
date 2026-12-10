@@ -222,10 +222,12 @@ class Experiment:
                                 eval_results[evaluator_slug] = msg
 
                         except Exception as e:
-                            error_msg = f"Error: {str(e)}"
-                            eval_results[evaluator_slug] = error_msg
                             # Log the error so user can see it
                             print(f"\033[91m❌ Evaluator '{evaluator_slug}' failed: {str(e)}\033[0m")
+                            if stop_on_error:
+                                raise
+                            error_msg = f"Error: {str(e)}"
+                            eval_results[evaluator_slug] = error_msg
 
                 return TaskResponse(
                     task_result=task_result,
@@ -263,6 +265,10 @@ class Experiment:
                 error_msg = f"Task execution error: {str(e)}"
                 errors.append(error_msg)
                 if stop_on_error:
+                    # Stop the rows that are still running so they don't run evaluators after the error
+                    for pending_task in tasks:
+                        pending_task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
                     break
 
         return results, errors
