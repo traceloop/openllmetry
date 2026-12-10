@@ -79,6 +79,7 @@ class Experiment:
                 dataset_version=dataset_version,
                 evaluators=evaluators,
                 experiment_slug=experiment_slug,
+                experiment_metadata=experiment_metadata,
                 related_ref=related_ref,
                 aux=aux,
             )
