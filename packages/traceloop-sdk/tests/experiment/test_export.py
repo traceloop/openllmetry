@@ -39,6 +39,19 @@ class TestExportMethods:
             "/experiments/my-exp/runs/run-123/export/json"
         )
 
+    def test_to_json_with_array_response(self):
+        """Test to_json_string when the JSON export endpoint returns an array"""
+        mock_http_client = Mock(spec=HTTPClient)
+        mock_http_client.base_url = "https://api.example.com"
+        mock_http_client.get = Mock(return_value=[{"score": 0.9}, {"score": 0.8}])
+        mock_async_http_client = Mock()
+
+        experiment = Experiment(mock_http_client, mock_async_http_client, "test-exp")
+
+        result = experiment.to_json_string(experiment_slug="my-exp", run_id="run-123")
+
+        assert result == '[{"score": 0.9}, {"score": 0.8}]'
+
     def test_to_json_with_string_response(self):
         """Test to_json_string when API returns a string instead of dict"""
         mock_http_client = Mock(spec=HTTPClient)

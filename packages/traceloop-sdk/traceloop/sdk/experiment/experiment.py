@@ -594,4 +594,4 @@ class Experiment:
             raise Exception(
                 f"Failed to export JSON for experiment '{slug}' run '{rid}'"
             )
-        return json.dumps(result) if isinstance(result, dict) else str(result)
+        return json.dumps(result) if isinstance(result, (dict, list)) else str(result)
