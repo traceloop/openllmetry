@@ -697,6 +697,15 @@ class TestNonFunctionToolCalls:
             ),
             (
                 SimpleNamespace(
+                    type="shell_call", id="sh_2", call_id="call_sh_local",
+                    action=SimpleNamespace(commands=["pwd"]),
+                    environment=SimpleNamespace(type="local"),
+                ),
+                {"type": "tool_call", "name": "shell", "id": "call_sh_local",
+                 "arguments": {"commands": ["pwd"]}},
+            ),
+            (
+                SimpleNamespace(
                     type="apply_patch_call", id="ap_1", call_id="call_ap",
                     operation=SimpleNamespace(
                         type="update_file", path="a.py", diff="@@ -1 +1 @@",
@@ -725,8 +734,8 @@ class TestNonFunctionToolCalls:
         ],
         ids=[
             "computer_call", "custom_tool_call", "custom_tool_call_json_input",
-            "local_shell_call", "shell_call", "apply_patch_call",
-            "mcp_approval_request", "tool_search_call_client",
+            "local_shell_call", "shell_call", "shell_call_local_environment",
+            "apply_patch_call", "mcp_approval_request", "tool_search_call_client",
         ],
     )
     def test_client_tool_call_item_becomes_tool_call_part(self, span, item, expected_part):
@@ -807,10 +816,25 @@ class TestNonFunctionToolCalls:
                      "arguments": {"query": "weather"},
                  }},
             ),
+            (
+                SimpleNamespace(
+                    type="shell_call", id="sh_1", call_id="call_sh",
+                    action=SimpleNamespace(commands=["pwd"]),
+                    environment=SimpleNamespace(
+                        type="container_reference", container_id="cntr_1",
+                    ),
+                ),
+                {"type": "server_tool_call", "name": "shell", "id": "call_sh",
+                 "server_tool_call": {
+                     "type": "_OTHER", "type_original": "shell_call",
+                     "action": {"commands": ["pwd"]},
+                 }},
+            ),
         ],
         ids=[
             "web_search_call", "file_search_call", "code_interpreter_call",
             "mcp_call", "image_generation_call", "tool_search_call",
+            "shell_call_hosted_container",
         ],
     )
     def test_server_tool_call_item_is_part_but_turn_finishes_with_stop(
@@ -1050,6 +1074,66 @@ class TestServerToolCallWithSdkTypes:
         assert part["server_tool_call"]["type"] == "_OTHER"
         assert part["server_tool_call"]["type_original"] == "web_search_call"
         assert part["server_tool_call"]["action"]["query"] == "weather in Paris"
+        assert _get_finish_reasons(span) == ("stop",)
+
+
+class TestShellCallWithSdkTypes:
+    """A shell_call runs on the client unless its environment is a container
+    OpenAI hosts, in which case OpenAI already ran it."""
+
+    @staticmethod
+    def _shell_call(environment):
+        from openai.types.responses import ResponseFunctionShellToolCall
+
+        data = {
+            "id": "sh_1",
+            "call_id": "call_sh",
+            "type": "shell_call",
+            "status": "completed",
+            "action": {"commands": ["ls"]},
+        }
+        if environment is not None:
+            data["environment"] = environment
+        return ResponseFunctionShellToolCall.model_validate(data)
+
+    def test_hosted_container_is_server_tool_call(self, span):
+        call = self._shell_call({"type": "container_reference", "container_id": "cntr_1"})
+        response = _make_response(
+            output=[call, _text_message("done")], status="completed",
+        )
+
+        _extract(span, response)
+
+        part = _get_output_messages(span)[0]["parts"][0]
+        assert part["type"] == "server_tool_call"
+        assert part["name"] == "shell"
+        assert part["server_tool_call"]["type_original"] == "shell_call"
+        assert part["server_tool_call"]["action"]["commands"] == ["ls"]
+        assert _get_finish_reasons(span) == ("stop",)
+
+    @pytest.mark.parametrize(
+        "environment", [None, {"type": "local"}], ids=["no_environment", "local"],
+    )
+    def test_local_is_client_tool_call(self, span, environment):
+        response = _make_response(
+            output=[self._shell_call(environment)], status="completed",
+        )
+
+        _extract(span, response)
+
+        part = _get_output_messages(span)[0]["parts"][0]
+        assert part["type"] == "tool_call"
+        assert part["arguments"]["commands"] == ["ls"]
+        assert _get_finish_reasons(span) == ("tool_call",)
+
+    def test_hosted_container_without_content(self, span):
+        call = self._shell_call({"type": "container_reference", "container_id": "cntr_1"})
+        response = _make_response(
+            output=[call, _text_message("done")], status="completed",
+        )
+
+        _extract(span, response, trace_content=False)
+
         assert _get_finish_reasons(span) == ("stop",)
 
 

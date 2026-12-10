@@ -99,19 +99,20 @@ _TOOL_CALL_OVERRIDABLE_FINISH_REASONS = frozenset({None, "", "stop"})
 # mcp_approval_request, approve).  The turn stops so the client can act on
 # them, so it finishes with "tool_call".  Their *_output counterparts are
 # results, not calls.  A tool_search_call is one too when its execution is
-# "client" (see _is_client_tool_call).
+# "client", and a shell_call when it does not run in a container OpenAI hosts
+# (see _is_client_tool_call).
 _CLIENT_TOOL_CALL_ITEM_TYPES = frozenset({
     "function_call",
     "custom_tool_call",
     "computer_call",
     "local_shell_call",
-    "shell_call",
     "apply_patch_call",
     "mcp_approval_request",
 })
 
 # Responses API output items that are tool calls OpenAI runs itself within the
-# same response (tool_search_call only when its execution is not "client").
+# same response (tool_search_call only when its execution is not "client",
+# shell_call only when it runs in a container OpenAI hosts).
 # They are recorded as server_tool_call parts, not tool_call parts, and leave
 # the finish reason alone: nothing is left for the client to run, and the
 # model can still give its final answer in that response.
@@ -122,6 +123,7 @@ _SERVER_TOOL_CALL_ITEM_TYPES = frozenset({
     "image_generation_call",
     "mcp_call",
     "tool_search_call",
+    "shell_call",
 })
 
 # Input fields of the server tool calls above, recorded on their
@@ -170,12 +172,24 @@ def _object_to_dict(value):
         return {"_raw": str(value)}
 
 
+def _runs_in_hosted_container(output) -> bool:
+    """Whether a shell_call runs in a container OpenAI hosts, not on the client."""
+    environment = getattr(output, "environment", None)
+    if isinstance(environment, dict):
+        env_type = environment.get("type")
+    else:
+        env_type = getattr(environment, "type", None)
+    return env_type == "container_reference"
+
+
 def _is_client_tool_call(output, item_type) -> bool:
     """Whether a Responses API output item is a tool call the client must act on."""
     if item_type in _CLIENT_TOOL_CALL_ITEM_TYPES:
         return True
     if item_type == "tool_search_call":
         return getattr(output, "execution", None) == "client"
+    if item_type == "shell_call":
+        return not _runs_in_hosted_container(output)
     return item_type is None and bool(getattr(output, "call_id", None))
 
 
