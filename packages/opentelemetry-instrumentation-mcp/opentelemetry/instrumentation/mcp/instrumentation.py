@@ -1,8 +1,10 @@
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncGenerator, Callable, Collection, Tuple, Union, cast
+from typing import Any, AsyncGenerator, Optional, Callable, Collection, Tuple, Union, cast
 import json
 import logging
+import weakref
 
 from opentelemetry import context, propagate
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
@@ -10,23 +12,73 @@ from opentelemetry.instrumentation.utils import unwrap
 from opentelemetry.trace import get_tracer, Tracer
 from wrapt import ObjectProxy, register_post_import_hook, wrap_function_wrapper
 from opentelemetry.trace.status import Status, StatusCode
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
-from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 
 from opentelemetry.instrumentation.mcp.version import __version__
 from opentelemetry.instrumentation.mcp.utils import (
     Config,
     dont_throw,
-    error_status,
+    field,
+    guard_trace,
+    guarded_span,
+    is_create_task_result,
     record_error,
+    record_tool_error,
     should_send_prompts,
+    unwrap_root,
 )
 from opentelemetry.instrumentation.mcp.fastmcp_instrumentation import (
     FastMCPInstrumentor,
 )
 
 _instruments = ("mcp >= 1.6.0",)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _SessionEntry:
+    """One task's open `mcp.client.session` span on a FastMCP client.
+
+    FastMCP's Client is reentrant: nested `async with client` reuses one
+    session, so only the outermost entry owns the span and `depth` counts
+    the entries still open.
+    """
+
+    context_manager: Any
+    span: Any
+    depth: int = 1
+
+
+def _task_key() -> Optional[asyncio.Task]:
+    """The running task, which owns the OTel context token the span attached.
+
+    A context token can only be reset in the contextvars Context that created
+    it, so a session span must be ended by the task that started it. None when
+    there is no asyncio task (e.g. a different async backend): one shared slot.
+    """
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+def _finished_task_entry(sessions):
+    """The entry of a task that has already finished, or (None, None).
+
+    `async with` enters and exits in one task, but a manual __aenter__ and
+    __aexit__ need not: pytest-asyncio runs a fixture's setup and teardown in
+    separate tasks. The enter's task is then done by the time of the exit.
+    """
+    for key, entry in sessions.items():
+        if key is not None and key.done():
+            return key, entry
+    return None, None
+
+
+# Per client, but kept off the client itself: Client.new() is a copy.copy,
+# which would share an attribute's dict between the original and the copy.
+_client_sessions = weakref.WeakKeyDictionary()
 
 
 class McpInstrumentor(BaseInstrumentor):
@@ -184,34 +236,31 @@ class McpInstrumentor(BaseInstrumentor):
         return traced_method
 
     def patch_mcp_client(self, tracer: Tracer):
-        @dont_throw
+        # Not @dont_throw: this wraps BaseSession.send_request, whose return
+        # value is the RPC result. Swallowing an instrumentation failure here
+        # would hand the MCP SDK a None in place of its CallToolResult and break
+        # the traced call. Only the instrumentation's own work is guarded.
         async def traced_method(wrapped, instance, args, kwargs):
-            meta = None
             method = None
             params = None
-            if len(args) > 0 and hasattr(args[0].root, "method"):
-                method = args[0].root.method
-            if len(args) > 0 and hasattr(args[0].root, "params"):
-                params = args[0].root.params
-            if params:
-                if hasattr(args[0].root.params, "meta"):
-                    meta = args[0].root.params.meta
+            # The MCP SDK passes a ClientRequest positionally; fastmcp 3 passes
+            # the bare request model (no `.root`) as the `request` keyword.
+            request = args[0] if len(args) > 0 else kwargs.get("request")
+            root = getattr(request, "root", request)
+            with guard_trace(logger, "mcp.client.send_request"):
+                method = getattr(root, "method", None)
+                params = getattr(root, "params", None)
 
-            # Handle trace context propagation
-            if meta and len(args) > 0:
-                carrier = {}
-                TraceContextTextMapPropagator().inject(carrier)
-                meta.traceparent = carrier["traceparent"]
-                args[0].root.params.meta = meta
-
-            # Create different span types based on method
+            # Call the original method. Nothing from here on catches what it
+            # raises or returns: a failed extraction above just leaves method
+            # None, and the request still goes out.
             if method == "tools/call":
                 return await self._handle_tool_call(
                     tracer, method, params, args, kwargs, wrapped
                 )
             else:
                 return await self._handle_mcp_method(
-                    tracer, method, args, kwargs, wrapped
+                    tracer, method, request, params, args, kwargs, wrapped
                 )
 
         return traced_method
@@ -219,69 +268,113 @@ class McpInstrumentor(BaseInstrumentor):
     def _fastmcp_client_enter_wrapper(self, tracer):
         """Wrapper for FastMCP Client.__aenter__ to start a session trace"""
 
-        @dont_throw
         async def traced_method(wrapped, instance, args, kwargs):
-            # Start a root span for the MCP client session and make it current
-            span_context_manager = tracer.start_as_current_span(
-                "mcp.client.session",
-                record_exception=False,
-                set_status_on_exception=False,
-            )
-            span = span_context_manager.__enter__()
-            span.set_attribute(SpanAttributes.TRACELOOP_SPAN_KIND, "session")
-            span.set_attribute(
-                SpanAttributes.TRACELOOP_ENTITY_NAME, "mcp.client.session"
-            )
+            key = _task_key()
+            sessions = _client_sessions.get(instance)
+            entry = sessions.get(key) if sessions is not None else None
+            if entry is not None:
+                # Nested entry: FastMCP reuses its session, so reuse the span.
+                entry.depth += 1
+                try:
+                    return await wrapped(*args, **kwargs)
+                except BaseException:
+                    # A failed __aenter__ gets no __aexit__ from `async with`,
+                    # so it must not count as an open entry.
+                    entry.depth -= 1
+                    raise
 
-            # Store the span context manager on the instance to properly exit it
-            # later, and the span itself so the exit wrapper can report a
-            # teardown failure on it.
-            setattr(instance, "_tracing_session_context_manager", span_context_manager)
-            setattr(instance, "_tracing_session_span", span)
+            # Open a root span for the MCP client session and make it current.
+            # Guarded, because all of it is this instrumentation's own work: if
+            # the span cannot be opened, `span is None` below means "untraced",
+            # never "do not connect".
+            span_context_manager = None
+            span = None
+            with guard_trace(logger, "mcp.client.session start"):
+                span_context_manager = tracer.start_as_current_span(
+                    "mcp.client.session",
+                    record_exception=False,
+                    set_status_on_exception=False,
+                )
+                span = span_context_manager.__enter__()
+                span.set_attribute(SpanAttributes.TRACELOOP_SPAN_KIND, "session")
+                span.set_attribute(
+                    SpanAttributes.TRACELOOP_ENTITY_NAME, "mcp.client.session"
+                )
+
+            # `span` is the gate throughout: it is set only once __enter__ has
+            # succeeded, so it also stands for "there is something to end".
+            if span is not None:
+                # Kept per task, not per instance: the exit has to detach this
+                # span's context token from the task that attached it. The span
+                # is kept so the exit can report a teardown failure on it.
+                if sessions is None:
+                    sessions = _client_sessions.setdefault(instance, {})
+                sessions[key] = _SessionEntry(span_context_manager, span)
 
             entered = False
             try:
-                # Call the original method
+                # Call the original method. Nothing here catches what it raises:
+                # swallowing it would run the `async with` body with `c = None`.
                 result = await wrapped(*args, **kwargs)
                 entered = True
                 return result
             except Exception as e:
-                record_error(span, e)
+                if span is not None:
+                    with guard_trace(logger, "mcp.client.session record"):
+                        record_error(span, e)
                 raise
             finally:
                 # A failed __aenter__ means `async with` never calls __aexit__,
                 # so end the span here, detaching it from the current context.
                 # A finally rather than the except, so a cancellation (a
-                # BaseException, not an error) ends it too, UNSET.
-                if not entered:
-                    span_context_manager.__exit__(None, None, None)
+                # BaseException, not an error) ends it too, UNSET. The entry is
+                # dropped first, so a span end failure can't leave it behind.
+                if not entered and span is not None:
+                    sessions.pop(key, None)
+                    with guard_trace(logger, "mcp.client.session end"):
+                        span_context_manager.__exit__(None, None, None)
 
         return traced_method
 
     def _fastmcp_client_exit_wrapper(self, tracer):
         """Wrapper for FastMCP Client.__aexit__ to end the session trace"""
 
-        @dont_throw
         async def traced_method(wrapped, instance, args, kwargs):
+            sessions = _client_sessions.get(instance) or {}
+            key = _task_key()
+            entry = sessions.get(key)
+            if entry is None:
+                # Entered in a task that has since finished, or not at all (the
+                # span failed to open): then there is no span of ours to end.
+                key, entry = _finished_task_entry(sessions)
             try:
-                # Call the original method first
+                # Call the original method first. Its failure reaches the caller:
+                # swallowing it would report a clean teardown for a dead transport.
                 return await wrapped(*args, **kwargs)
             except Exception as e:
                 # Record the teardown failure before __exit__ ends the span --
                 # the span's own exception recording is off, so nothing else
-                # would report it.
-                span = getattr(instance, "_tracing_session_span", None)
-                if span is not None:
-                    record_error(span, e)
+                # would report it. Guarded, so recording cannot take the place
+                # of the failure being re-raised.
+                if entry is not None:
+                    with guard_trace(logger, "mcp.client.session record"):
+                        record_error(entry.span, e)
                 raise
             finally:
                 # End the span in a finally so a cancelled __aexit__ (a
-                # BaseException, not an error) still ends it, UNSET.
-                context_manager = getattr(
-                    instance, "_tracing_session_context_manager", None
-                )
-                if context_manager:
-                    context_manager.__exit__(None, None, None)
+                # BaseException, not an error) still ends it, UNSET. Only the
+                # outermost exit ends it; nested exits just unwind the depth.
+                # The entry is dropped before the guarded end, so a span end
+                # failure can't leave it behind for the next `async with`.
+                if entry is not None:
+                    entry.depth -= 1
+                    if entry.depth <= 0:
+                        sessions.pop(key, None)
+                        # Always close the context manager, even from another
+                        # task: ending the span alone would leave its generator
+                        # to be closed by GC, ending the span a second time.
+                        with guard_trace(logger, "mcp.client.session end"):
+                            entry.context_manager.__exit__(None, None, None)
 
         return traced_method
 
@@ -304,47 +397,68 @@ class McpInstrumentor(BaseInstrumentor):
         # _execute_and_handle_result records the failure itself, with the
         # message gated on content capture; OTel's own exception recording
         # would re-add that text ungated on the way out.
-        with tracer.start_as_current_span(
-            span_name, record_exception=False, set_status_on_exception=False
+        with guarded_span(
+            logger,
+            "mcp.client.tool",
+            tracer,
+            span_name,
+            record_exception=False,
+            set_status_on_exception=False,
         ) as span:
-            # Set tool-specific attributes
-            span.set_attribute(
-                SpanAttributes.TRACELOOP_SPAN_KIND, TraceloopSpanKindValues.TOOL.value
-            )
-            span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_NAME, entity_name)
+            # Everything up to the call is this instrumentation's own work, so a
+            # failure in it is logged and the call still goes out.
+            clean_input = None
+            with guard_trace(logger, "mcp.client.tool attributes"):
+                # Set tool-specific attributes
+                span.set_attribute(
+                    SpanAttributes.TRACELOOP_SPAN_KIND,
+                    TraceloopSpanKindValues.TOOL.value,
+                )
+                span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_NAME, entity_name)
 
-            # Add input. Tool arguments are request content, so they are
-            # recorded only when content capture is enabled.
-            clean_input = (
-                self._extract_clean_input(method, params)
-                if should_send_prompts()
-                else None
-            )
-            if clean_input:
-                try:
-                    span.set_attribute(
-                        SpanAttributes.TRACELOOP_ENTITY_INPUT, json.dumps(clean_input)
-                    )
-                except (TypeError, ValueError):
-                    span.set_attribute(
-                        SpanAttributes.TRACELOOP_ENTITY_INPUT, str(clean_input)
-                    )
+                # Add input. Tool arguments are request content, so they are
+                # recorded only when content capture is enabled.
+                clean_input = (
+                    self._extract_clean_input(method, params)
+                    if should_send_prompts()
+                    else None
+                )
+                if clean_input:
+                    try:
+                        span.set_attribute(
+                            SpanAttributes.TRACELOOP_ENTITY_INPUT,
+                            json.dumps(clean_input),
+                        )
+                    except (TypeError, ValueError):
+                        span.set_attribute(
+                            SpanAttributes.TRACELOOP_ENTITY_INPUT, str(clean_input)
+                        )
 
+            _inject_trace_context(params)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=True
             )
 
-    async def _handle_mcp_method(self, tracer, method, args, kwargs, wrapped):
+    async def _handle_mcp_method(
+        self, tracer, method, request, params, args, kwargs, wrapped
+    ):
         """Handle non-tool MCP methods with simple serialization"""
-        with tracer.start_as_current_span(
-            f"{method}.mcp", record_exception=False, set_status_on_exception=False
+        with guarded_span(
+            logger,
+            "mcp.client.method",
+            tracer,
+            f"{method}.mcp",
+            record_exception=False,
+            set_status_on_exception=False,
         ) as span:
-            # The serialized request is content: it carries caller-supplied
-            # params, so it is recorded only when content capture is enabled.
-            if should_send_prompts():
-                span.set_attribute(
-                    SpanAttributes.TRACELOOP_ENTITY_INPUT, f"{serialize(args[0])}"
-                )
+            with guard_trace(logger, "mcp.client.method attributes"):
+                # The serialized request is content: it carries caller-supplied
+                # params, so it is recorded only when content capture is enabled.
+                if should_send_prompts():
+                    span.set_attribute(
+                        SpanAttributes.TRACELOOP_ENTITY_INPUT, f"{serialize(request)}"
+                    )
+            _inject_trace_context(params)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=False
             )
@@ -352,15 +466,43 @@ class McpInstrumentor(BaseInstrumentor):
     async def _execute_and_handle_result(
         self, span, method, args, kwargs, wrapped, clean_output=False
     ):
-        """Execute the wrapped function and handle the result"""
+        """Execute the wrapped function and handle the result.
+
+        The call is the only thing here that is not instrumentation: its result
+        is what ``send_request`` returns, so nothing below may discard it and
+        nothing may replace the exception it raises.
+        """
         try:
             result = await wrapped(*args, **kwargs)
+        except Exception as e:
+            # Guarded: recording the failure must not mask the failure itself.
+            with guard_trace(logger, "mcp.client.send_request record"):
+                record_error(span, e)
+            raise
+        # The result is in hand from here on. Decorating the span is this
+        # instrumentation's own work, so its failures are logged, never raised.
+        # Read the span data through a RootModel wrapper; the caller still gets
+        # the wrapper it asked for.
+        traced = unwrap_root(result)
+        # Status first, in its own guard: a failure recording the response body
+        # must not cost the span the one attribute that says how the call went.
+        with guard_trace(logger, "mcp.client.send_request status"):
+            if getattr(traced, "isError", False):
+                record_tool_error(span, getattr(traced, "content", None))
+            elif is_create_task_result(traced):
+                # A task-augmented call returns as soon as the task is
+                # accepted; the tool's outcome arrives later via tasks/result.
+                # Leave the status unset rather than claim a success.
+                pass
+            else:
+                span.set_status(Status(StatusCode.OK))
+        with guard_trace(logger, "mcp.client.send_request decorate"):
             # Add output. The response body is content, so it is recorded only
             # when content capture is enabled.
             if not should_send_prompts():
                 pass
             elif clean_output:
-                clean_output_data = self._extract_clean_output(method, result)
+                clean_output_data = self._extract_clean_output(method, traced)
                 if clean_output_data:
                     try:
                         span.set_attribute(
@@ -374,19 +516,9 @@ class McpInstrumentor(BaseInstrumentor):
                         )
             else:
                 span.set_attribute(
-                    SpanAttributes.TRACELOOP_ENTITY_OUTPUT, serialize(result)
+                    SpanAttributes.TRACELOOP_ENTITY_OUTPUT, serialize(traced)
                 )
-            # Handle errors
-            if hasattr(result, "isError") and result.isError:
-                span.set_attribute(ERROR_TYPE, "tool_error")
-                if len(result.content) > 0:
-                    span.set_status(error_status(f"{result.content[0].text}"))
-            else:
-                span.set_status(Status(StatusCode.OK))
-            return result
-        except Exception as e:
-            record_error(span, e)
-            raise
+        return result
 
     def _extract_clean_input(self, method: str, params: Any) -> dict:
         """Extract clean input parameters for different MCP method types"""
@@ -453,6 +585,14 @@ class McpInstrumentor(BaseInstrumentor):
                 if hasattr(result, "isError") and result.isError:
                     output["is_error"] = True
 
+                # A task-augmented call: record the accepted task, which the
+                # later tasks/result span can be matched to.
+                if is_create_task_result(result):
+                    output["task"] = {
+                        "id": result.task.taskId,
+                        "status": result.task.status,
+                    }
+
                 return output
             elif method == "tools/list":
                 # For list_tools, extract tool names and descriptions
@@ -479,6 +619,40 @@ class McpInstrumentor(BaseInstrumentor):
                     return {"result": str(result)}
         except Exception:
             return {}
+
+
+def _inject_trace_context(params):
+    """Write the current trace context into the request's ``_meta``.
+
+    Called inside the client span, so the server's span becomes its child rather
+    than its sibling, and after the input attribute is recorded, so the injected
+    ``_meta`` never shows up as caller input. Guarded: a failure here leaves the
+    request unpropagated, and the call still goes out.
+
+    Uses the global propagator, as the server-side reader and
+    ``InstrumentedStreamWriter`` do, so every configured field (``traceparent``,
+    ``tracestate``, ``baggage`` by default) goes out, not only ``traceparent``.
+    """
+    with guard_trace(logger, "mcp.client.send_request inject"):
+        if params is None:
+            return
+        carrier = {}
+        propagate.get_global_textmap().inject(carrier)
+        # inject() writes nothing when there is no valid span current and no
+        # baggage -- there is then no context to propagate, so leaving the
+        # request alone is the right outcome, not a degraded one. A sampled-out
+        # span does still propagate, with the sampled flag clear.
+        if not carrier:
+            return
+        # The MCP SDK only fills _meta when a progress_callback is passed, so an
+        # ordinary call has none: create it, and otherwise merge into the
+        # existing one (progressToken). Meta allows extra fields.
+        if getattr(params, "meta", None) is None:
+            from mcp.types import RequestParams
+
+            params.meta = RequestParams.Meta()
+        for key, value in carrier.items():
+            setattr(params.meta, key, value)
 
 
 def serialize(request, depth=0, max_depth=4):
@@ -581,30 +755,42 @@ class InstrumentedStreamWriter(ObjectProxy):  # type: ignore
     async def __aexit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> Any:
         return await self.__wrapped__.__aexit__(exc_type, exc_value, traceback)
 
-    @dont_throw
     async def send(self, item: Any) -> Any:
         from mcp.types import JSONRPCMessage, JSONRPCRequest
 
-        # Handle different item types based on what's available
-        request = None
-        if hasattr(item, "message") and hasattr(item.message, "root"):
-            request = item.message.root
-        elif type(item) is JSONRPCMessage:
-            request = cast(JSONRPCMessage, item).root
-        elif hasattr(item, "root"):
-            request = item.root
-        else:
-            return await self.__wrapped__.send(item)
+        # All span work happens up front, inside the guard: a failure costs the
+        # span, never the message. `span is None` means this send is untraced.
+        span_context_manager = None
+        span = None
+        with guard_trace(logger, "ResponseStreamWriter"):
+            # Handle different item types based on what's available
+            request = None
+            if hasattr(item, "message") and hasattr(item.message, "root"):
+                request = item.message.root
+            elif type(item) is JSONRPCMessage:
+                request = cast(JSONRPCMessage, item).root
+            elif hasattr(item, "root"):
+                request = item.root
 
-        # The wrapped send runs inside this span, so a transport failure would
-        # be recorded by OTel with its message and stacktrace ungated. The
-        # except below reports it instead, with the message gated.
-        with self._tracer.start_as_current_span(
-            "ResponseStreamWriter",
-            record_exception=False,
-            set_status_on_exception=False,
-        ) as span:
-            try:
+            if request is not None:
+                # The wrapped send runs inside this span, so a transport failure
+                # would be recorded by OTel with its message and stacktrace
+                # ungated. The except below reports it instead, message gated.
+                span_context_manager = self._tracer.start_as_current_span(
+                    "ResponseStreamWriter",
+                    record_exception=False,
+                    set_status_on_exception=False,
+                )
+                span = span_context_manager.__enter__()
+
+                if isinstance(request, JSONRPCRequest):
+                    # Injection first: the server downstream depends on it, so it
+                    # must not be lost to a failure in the attributes below.
+                    if not request.params:
+                        request.params = {}
+                    meta = request.params.setdefault("_meta", {})
+                    propagate.get_global_textmap().inject(meta)
+
                 if hasattr(request, "result"):
                     # The response body is content, and so is the error text
                     # below -- it is the same payload.
@@ -613,27 +799,27 @@ class InstrumentedStreamWriter(ObjectProxy):  # type: ignore
                             SpanAttributes.MCP_RESPONSE_VALUE,
                             f"{serialize(request.result)}",
                         )
-                    if "isError" in request.result:
-                        if request.result["isError"] is True:
-                            span.set_status(
-                                error_status(f"{request.result['content'][0]['text']}")
-                            )
+                    # A raw JSON dict from the server, or a model object,
+                    # possibly wrapped in a RootModel.
+                    result = unwrap_root(request.result)
+                    if field(result, "isError") is True:
+                        record_tool_error(span, field(result, "content"))
                 if hasattr(request, "id"):
                     span.set_attribute(SpanAttributes.MCP_REQUEST_ID, f"{request.id}")
 
-                if not isinstance(request, JSONRPCRequest):
-                    return await self.__wrapped__.send(item)
-                meta = None
-                if not request.params:
-                    request.params = {}
-                meta = request.params.setdefault("_meta", {})
-
-                propagate.get_global_textmap().inject(meta)
-                return await self.__wrapped__.send(item)
-
-            except Exception as e:
-                record_error(span, e)
-                raise
+        try:
+            # The transport call: one site, never guarded. Swallowing a failure
+            # here would tell the caller a message went out when it did not.
+            return await self.__wrapped__.send(item)
+        except Exception as e:
+            if span is not None:
+                with guard_trace(logger, "ResponseStreamWriter record"):
+                    record_error(span, e)
+            raise
+        finally:
+            if span is not None:
+                with guard_trace(logger, "ResponseStreamWriter end"):
+                    span_context_manager.__exit__(None, None, None)
 
 
 @dataclass(slots=True, frozen=True)
@@ -654,8 +840,9 @@ class ContextSavingStreamWriter(ObjectProxy):  # type: ignore
     async def __aexit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> Any:
         return await self.__wrapped__.__aexit__(exc_type, exc_value, traceback)
 
-    @dont_throw
     async def send(self, item: Any) -> Any:
+        # Not guarded: nothing here is tracing work that can fail, and a
+        # transport failure from the wrapped send has to reach the caller.
         # Removed RequestStreamWriter span creation - we don't need low-level protocol spans
         ctx = context.get_current()
         return await self.__wrapped__.send(ItemWithContext(item, ctx))
