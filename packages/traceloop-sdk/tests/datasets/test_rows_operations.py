@@ -1,6 +1,7 @@
 import pytest
 import tempfile
 import os
+from datetime import datetime
 from unittest.mock import patch
 
 from traceloop.sdk.client.http import HTTPClient
@@ -16,6 +17,27 @@ def local_dataset():
     row = Row(http, dataset, "row-1", {"question": "What is 2 + 2?"})
     dataset.rows = [row]
     return dataset, row
+
+
+def test_rows_preserve_api_timestamps(local_dataset):
+    from traceloop.sdk.datasets.model import CreateDatasetResponse
+
+    created_at = datetime(2021, 2, 3, 4, 5, 6)
+    updated_at = datetime(2022, 3, 4, 5, 6, 7)
+    response = CreateDatasetResponse(
+        id="1",
+        slug="evaluation",
+        name="Evaluation",
+        columns={},
+        rows=[{"id": "r1", "values": {"a": 1}, "created_at": created_at, "updated_at": updated_at}],
+        created_at=datetime(2020, 1, 1),
+        updated_at=datetime(2020, 1, 2),
+    )
+
+    dataset = Dataset.from_create_dataset_response(response, local_dataset[0]._http)
+
+    assert dataset.rows[0].created_at == created_at
+    assert dataset.rows[0].updated_at == updated_at
 
 
 def test_row_delete_failure_keeps_local_state(local_dataset):

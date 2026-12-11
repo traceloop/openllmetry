@@ -105,6 +105,8 @@ class Dataset(BaseDatasetEntity):
                 dataset=self,
                 id=row_obj.id,
                 values=row_obj.values,
+                created_at=row_obj.created_at,
+                updated_at=row_obj.updated_at,
             )
             if self.rows:
                 self.rows.append(row)

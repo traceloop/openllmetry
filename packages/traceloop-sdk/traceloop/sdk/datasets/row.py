@@ -1,4 +1,5 @@
-from typing import Dict, Any, TYPE_CHECKING
+from datetime import datetime
+from typing import Dict, Any, Optional, TYPE_CHECKING
 
 from .base import BaseDatasetEntity
 from traceloop.sdk.client.http import HTTPClient
@@ -19,8 +20,10 @@ class Row(BaseDatasetEntity):
         dataset: "Dataset",
         id: str,
         values: Dict[str, Any],
+        created_at: Optional[datetime] = None,
+        updated_at: Optional[datetime] = None,
     ):
-        super().__init__(http)
+        super().__init__(http, created_at, updated_at)
         self._dataset = dataset
         self.id = id
         self.values = values
