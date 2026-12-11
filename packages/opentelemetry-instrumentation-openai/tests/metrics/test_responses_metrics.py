@@ -526,6 +526,67 @@ def limited_response_tracking(monkeypatch):
     return tracked
 
 
+@pytest.mark.parametrize("evict_before_write", [False, True])
+def test_stale_poll_cannot_escape_suppressed_response_retention(
+    instrument_legacy, limited_response_tracking, evict_before_write
+):
+    stale_id, respond = _background("queued", "in_progress", "completed")
+    newer_id, newer_handler = _background("queued", "completed")
+
+    def interleave_polls(request):
+        response = respond(request)
+        if request.method == "GET":
+            with _language_model_instrumentation_suppressed():
+                assert competing.responses.retrieve(stale_id).status == "completed"
+                if evict_before_write:
+                    assert newer.responses.retrieve(newer_id).status == "completed"
+        return response
+
+    with _client(interleave_polls) as stale, _client(respond) as competing, _client(newer_handler) as newer:
+        for client in (stale, newer):
+            client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+
+        assert stale.responses.retrieve(stale_id).status == "in_progress"
+        if not evict_before_write:
+            with _language_model_instrumentation_suppressed():
+                assert newer.responses.retrieve(newer_id).status == "completed"
+
+        assert set(limited_response_tracking) == {newer_id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evict_before_write", [False, True])
+async def test_async_stale_poll_cannot_escape_suppressed_response_retention(
+    instrument_legacy, limited_response_tracking, evict_before_write
+):
+    stale_id, respond = _background("queued", "in_progress", "completed")
+    newer_id, newer_handler = _background("queued", "completed")
+
+    async def interleave_polls(request):
+        response = respond(request)
+        if request.method == "GET":
+            with _language_model_instrumentation_suppressed():
+                assert (await competing.responses.retrieve(stale_id)).status == "completed"
+                if evict_before_write:
+                    assert (await newer.responses.retrieve(newer_id)).status == "completed"
+        return response
+
+    async with (
+        _async_client(interleave_polls) as stale,
+        _async_client(respond) as competing,
+        _async_client(newer_handler) as newer,
+    ):
+        for client in (stale, newer):
+            await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+
+        assert (await stale.responses.retrieve(stale_id)).status == "in_progress"
+        if not evict_before_write:
+            with _language_model_instrumentation_suppressed():
+                assert (await newer.responses.retrieve(newer_id)).status == "completed"
+
+        assert set(limited_response_tracking) == {newer_id}
+
+
 @pytest.mark.parametrize("method, terminal_status", [("retrieve", "completed"), ("cancel", "cancelled")])
 @pytest.mark.parametrize("raw", [False, True])
 def test_suppressed_response_retention_leaves_active_responses_tracked(

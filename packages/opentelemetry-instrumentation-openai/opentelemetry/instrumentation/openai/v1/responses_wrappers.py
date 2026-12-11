@@ -257,24 +257,36 @@ def _mark_response_completed(response_id: str) -> None:
         _completed_response_ids.popitem(last=False)
 
 
-def _record_traced_data(response_id: str, traced_data: TracedData, finished: bool) -> bool:
+def _tracked_poll_id(args, kwargs) -> Optional[str]:
+    response_id = args[0] if args else kwargs.get("response_id")
+    if isinstance(response_id, str) and response_id in responses:
+        return response_id
+    return None
+
+
+def _record_traced_data(
+    response_id: str, traced_data: TracedData, finished: bool, previously_tracked: bool = False
+) -> bool:
     """Store an unfinished response, or mark it finished and drop its entry, in one locked step.
 
     Returns True only for the first caller finishing response_id, which then emits its span.
     Doing the write under the same lock stops a slower poll restoring stale data after completion.
     """
     with _completed_response_ids_lock:
+        already_completed = response_id in _completed_response_ids
+        if not finished and not already_completed:
+            # An in-flight poll must not restore trace data evicted by the retention limit.
+            if not previously_tracked or response_id in responses:
+                responses[response_id] = traced_data
+            return False
+
         _suppressed_response_ids.pop(response_id, None)
-        if response_id in _completed_response_ids:
+        if already_completed:
             _completed_response_ids.move_to_end(response_id)
-            responses.pop(response_id, None)
-            return False
-        if not finished:
-            responses[response_id] = traced_data
-            return False
-        _mark_response_completed(response_id)
+        else:
+            _mark_response_completed(response_id)
         responses.pop(response_id, None)
-        return True
+        return not already_completed
 
 
 def _claim_cancelled_response(response_id: str) -> Optional[TracedData]:
@@ -631,6 +643,7 @@ def responses_get_or_create_wrapper(
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
+    tracked_poll_id = _tracked_poll_id(args, kwargs) if is_poll else None
 
     try:
         response = wrapped(*args, **kwargs)
@@ -744,6 +757,7 @@ def responses_get_or_create_wrapper(
         return response
 
     existing_data = responses.get(parsed_response.id)
+    previously_tracked = existing_data is not None or parsed_response.id == tracked_poll_id
     if existing_data is None and _was_response_already_completed(parsed_response.id):
         return response
     if existing_data is None:
@@ -804,7 +818,9 @@ def responses_get_or_create_wrapper(
     except Exception:
         return response
 
-    if _record_traced_data(parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
+    if _record_traced_data(
+        parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES, previously_tracked
+    ):
         # Restore the original trace context to maintain trace continuity
         ctx = traced_data.trace_context if traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
@@ -846,6 +862,7 @@ async def async_responses_get_or_create_wrapper(
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
+    tracked_poll_id = _tracked_poll_id(args, kwargs) if is_poll else None
 
     try:
         response = await wrapped(*args, **kwargs)
@@ -956,6 +973,7 @@ async def async_responses_get_or_create_wrapper(
         return response
 
     existing_data = responses.get(parsed_response.id)
+    previously_tracked = existing_data is not None or parsed_response.id == tracked_poll_id
     if existing_data is None and _was_response_already_completed(parsed_response.id):
         return response
     if existing_data is None:
@@ -1017,7 +1035,9 @@ async def async_responses_get_or_create_wrapper(
     except Exception:
         return response
 
-    if _record_traced_data(parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
+    if _record_traced_data(
+        parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES, previously_tracked
+    ):
         # Restore the original trace context to maintain trace continuity
         ctx = traced_data.trace_context if traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
