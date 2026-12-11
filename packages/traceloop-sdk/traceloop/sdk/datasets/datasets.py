@@ -296,12 +296,9 @@ class Datasets:
                     clean_row[col_slug] = value
             clean_rows.append(clean_row)
 
-        return OverrideDatasetRequest(
-            name=request.name,
-            description=request.description,
-            columns=request.columns,
-            rows=clean_rows,
-        )
+        # Copying keeps `model_fields_set` intact, so `_override_dataset`'s
+        # `exclude_unset=True` sends only the fields the caller asked to change.
+        return request.model_copy(update={"rows": clean_rows})
 
     def _create_dataset(self, input: CreateDatasetRequest) -> CreateDatasetResponse:
         """Create new dataset"""
