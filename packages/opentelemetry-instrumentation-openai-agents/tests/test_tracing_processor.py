@@ -1160,6 +1160,28 @@ class TestOnSpanStartEndToEnd:
         names = [s.name for s in spans]
         assert "my_tool.tool" in names
 
+    def test_function_span_call_id(self, tracer_and_exporter, processor):
+        from agents import FunctionSpanData
+
+        _, exporter = tracer_and_exporter
+        calls = [
+            ("call_first", MockAgentSpan(FunctionSpanData(name="lookup", input="", output=""))),
+            ("call_second", MockAgentSpan(FunctionSpanData(name="lookup", input="", output=""))),
+        ]
+        callback = getattr(processor, "on_function_tool_call_id", None)
+        for call_id, span in calls:
+            processor.on_span_start(span)
+            if callback is not None:
+                callback(span, call_id)
+        for _, span in reversed(calls):
+            processor.on_span_end(span)
+
+        exported = exporter.get_finished_spans()
+        assert [span.name for span in exported] == ["lookup.tool", "lookup.tool"]
+        assert [
+            span.attributes.get(GenAIAttributes.GEN_AI_TOOL_CALL_ID) for span in exported
+        ] == ["call_second", "call_first"]
+
     def test_generation_span_created(self, tracer_and_exporter, processor):
         from agents import GenerationSpanData
         _, exporter = tracer_and_exporter
