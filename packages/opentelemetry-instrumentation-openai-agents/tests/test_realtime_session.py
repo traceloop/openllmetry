@@ -1,9 +1,21 @@
 """Tests for realtime session instrumentation via wrapper patching."""
 
+import asyncio
 import json
+from unittest.mock import Mock
+
 import pytest
+from agents import function_tool
+from agents.realtime import (
+    RealtimeAgent,
+    RealtimeModel,
+    RealtimeModelToolCallEvent,
+    RealtimeRunner,
+)
+from agents.realtime.session import RealtimeSession
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import get_tracer
 
 from opentelemetry.instrumentation.openai_agents._realtime_wrappers import (
     RealtimeTracingState,
@@ -401,6 +413,46 @@ class TestRealtimeSessionWrapping:
         # This just tests that the functions don't raise exceptions
         wrap_realtime_session(tracer)
         unwrap_realtime_session()
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(
+        not hasattr(RealtimeSession, "_put_event_nowait"),
+        reason="requires the SDK's synchronous Realtime tool completion path",
+    )
+    async def test_parallel_calls_finish_separate_realtime_tool_spans(self, exporter):
+        slow_call_started = asyncio.Event()
+        release_slow_call = asyncio.Event()
+
+        @function_tool
+        async def lookup_city(city: str) -> str:
+            """Look up a city."""
+            if city == "Oslo":
+                slow_call_started.set()
+                await release_slow_call.wait()
+            return city
+
+        wrap_realtime_session(get_tracer(__name__))
+        agent = RealtimeAgent(name="Travel assistant", tools=[lookup_city])
+        runner = RealtimeRunner(agent, model=Mock(spec=RealtimeModel))
+        async with asyncio.timeout(5):
+            async with await runner.run() as session:
+                await session.on_event(RealtimeModelToolCallEvent("lookup_city", "slow", '{"city":"Oslo"}'))
+                await slow_call_started.wait()
+                await session.on_event(RealtimeModelToolCallEvent("lookup_city", "fast", '{"city":"Riga"}'))
+
+                completed = []
+                async for event in session:
+                    if event.type == "tool_end":
+                        completed.append(event.output)
+                        if len(completed) == 2:
+                            break
+                        release_slow_call.set()
+
+                assert completed == ["Riga", "Oslo"]
+                spans = [s for s in exporter.get_finished_spans() if s.name == "lookup_city.tool"]
+                assert [
+                    (s.attributes["gen_ai.tool.call.id"], s.attributes["gen_ai.tool.call.result"]) for s in spans
+                ] == [("fast", "Riga"), ("slow", "Oslo")]
 
 
 class TestSpanTiming:
