@@ -395,6 +395,7 @@ def set_chat_response_usage(
     total_tokens = 0
     cache_read_tokens = None
     cache_creation_tokens = None
+    reasoning_tokens = None
 
     # Early return if no generations to avoid potential issues
     if not response.generations:
@@ -430,6 +431,11 @@ def set_chat_response_usage(
                         raw_cache_creation = input_token_details.get("cache_creation")
                         if isinstance(raw_cache_creation, (int, float)):
                             cache_creation_tokens = (cache_creation_tokens or 0) + raw_cache_creation
+
+                    output_token_details = generation.message.usage_metadata.get("output_token_details") or {}
+                    raw_reasoning = output_token_details.get("reasoning")
+                    if isinstance(raw_reasoning, int):
+                        reasoning_tokens = (reasoning_tokens or 0) + raw_reasoning
     except Exception as e:
         # If there's any issue processing usage metadata, continue without it
         logger.warning("Error processing usage metadata: %s", e)
@@ -441,6 +447,7 @@ def set_chat_response_usage(
         or total_tokens > 0
         or cache_read_tokens is not None
         or cache_creation_tokens is not None
+        or reasoning_tokens is not None
     ):
         _set_span_attribute(
             span,
@@ -466,6 +473,11 @@ def set_chat_response_usage(
             span,
             GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
             cache_creation_tokens,
+        )
+        _set_span_attribute(
+            span,
+            SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS,
+            reasoning_tokens,
         )
         if record_token_usage:
             vendor = span.attributes.get(GenAIAttributes.GEN_AI_PROVIDER_NAME, "langchain")
