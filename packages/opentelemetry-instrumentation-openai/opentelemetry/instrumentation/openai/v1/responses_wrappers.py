@@ -6,6 +6,7 @@ import time
 from typing import Any, Optional, Union
 from collections import OrderedDict
 
+from httpx import ResponseNotRead
 from openai import AsyncStream, Stream
 from openai._legacy_response import LegacyAPIResponse
 from openai._response import APIResponse, AsyncAPIResponse
@@ -16,7 +17,7 @@ from opentelemetry.semconv._incubating.attributes import (
     openai_attributes as OpenAIAttributes,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, SpanAttributes
 from opentelemetry.trace import SpanKind, Span, StatusCode, Tracer
 from typing_extensions import NotRequired
 from wrapt import ObjectProxy
@@ -220,6 +221,41 @@ _MAX_TRACKED_COMPLETED_RESPONSES = 2048
 _completed_response_ids: "OrderedDict[str, None]" = OrderedDict()
 _completed_response_ids_lock = threading.Lock()
 
+# A suppressed terminal call keeps its trace data available for a later instrumented poll.
+_MAX_SUPPRESSED_RESPONSES = 2048
+_suppressed_response_ids: OrderedDict[str, None] = OrderedDict()
+
+
+@dont_throw
+def _remember_suppressed_response(response, args, kwargs):
+    if RESPONSES_AVAILABLE and isinstance(response, Response):
+        if response.status not in _TERMINAL_STATUSES:
+            return
+        response_id = response.id
+    elif isinstance(response, (LegacyAPIResponse, APIResponse, AsyncAPIResponse)):
+        response_id = args[0] if args else kwargs.get("response_id")
+        if not isinstance(response_id, str) or response_id not in responses:
+            return
+        # HTTPX decodes only buffered bytes here. Leave unbuffered bodies and SDK parsing to the caller.
+        try:
+            payload = response.http_response.json()
+        except (ResponseNotRead, ValueError):
+            return
+        status = payload.get("status") if isinstance(payload, dict) else None
+        if not isinstance(status, str) or status not in _TERMINAL_STATUSES:
+            return
+    else:
+        return
+
+    with _completed_response_ids_lock:
+        if response_id not in responses:
+            return
+        _suppressed_response_ids[response_id] = None
+        _suppressed_response_ids.move_to_end(response_id)
+        while len(_suppressed_response_ids) > _MAX_SUPPRESSED_RESPONSES:
+            expired_id, _ = _suppressed_response_ids.popitem(last=False)
+            responses.pop(expired_id, None)
+
 
 def _mark_response_completed(response_id: str) -> None:
     """Record response_id as finished, evicting the oldest IDs past the cap.
@@ -231,28 +267,42 @@ def _mark_response_completed(response_id: str) -> None:
         _completed_response_ids.popitem(last=False)
 
 
-def _record_traced_data(response_id: str, traced_data: TracedData, finished: bool) -> bool:
+def _tracked_poll_id(args, kwargs) -> Optional[str]:
+    response_id = args[0] if args else kwargs.get("response_id")
+    if isinstance(response_id, str) and response_id in responses:
+        return response_id
+    return None
+
+
+def _record_traced_data(
+    response_id: str, traced_data: TracedData, finished: bool, previously_tracked: bool = False
+) -> bool:
     """Store an unfinished response, or mark it finished and drop its entry, in one locked step.
 
     Returns True only for the first caller finishing response_id, which then emits its span.
     Doing the write under the same lock stops a slower poll restoring stale data after completion.
     """
     with _completed_response_ids_lock:
-        if response_id in _completed_response_ids:
+        already_completed = response_id in _completed_response_ids
+        if not finished and not already_completed:
+            # An in-flight poll must not restore trace data evicted by the retention limit.
+            if not previously_tracked or response_id in responses:
+                responses[response_id] = traced_data
+            return False
+
+        _suppressed_response_ids.pop(response_id, None)
+        if already_completed:
             _completed_response_ids.move_to_end(response_id)
-            responses.pop(response_id, None)
-            return False
-        if not finished:
-            responses[response_id] = traced_data
-            return False
-        _mark_response_completed(response_id)
+        else:
+            _mark_response_completed(response_id)
         responses.pop(response_id, None)
-        return True
+        return not already_completed
 
 
 def _claim_cancelled_response(response_id: str) -> Optional[TracedData]:
     """Pop the entry for a cancelled response and mark it finished, so a later retrieve() can't restore it."""
     with _completed_response_ids_lock:
+        _suppressed_response_ids.pop(response_id, None)
         if response_id in _completed_response_ids:
             _completed_response_ids.move_to_end(response_id)
         else:
@@ -594,10 +644,16 @@ def responses_get_or_create_wrapper(
 ):
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return wrapped(*args, **kwargs)
+    if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        response = wrapped(*args, **kwargs)
+        if is_poll:
+            _remember_suppressed_response(response, args, kwargs)
+        return response
     start_time = time.time_ns()
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
+    tracked_poll_id = _tracked_poll_id(args, kwargs) if is_poll else None
 
     try:
         response = wrapped(*args, **kwargs)
@@ -622,9 +678,8 @@ def responses_get_or_create_wrapper(
             )
     except Exception as e:
         response_id = non_sentinel_kwargs.get("response_id")
-        existing_data = {}
-        if response_id and response_id in responses:
-            existing_data = responses[response_id].model_dump()
+        tracked_data = responses.get(response_id)
+        existing_data = tracked_data.model_dump() if tracked_data is not None else {}
         try:
             traced_data = TracedData(
                 start_time=existing_data.get("start_time", start_time),
@@ -712,6 +767,7 @@ def responses_get_or_create_wrapper(
         return response
 
     existing_data = responses.get(parsed_response.id)
+    previously_tracked = existing_data is not None or parsed_response.id == tracked_poll_id
     if existing_data is None and _was_response_already_completed(parsed_response.id):
         return response
     if existing_data is None:
@@ -772,7 +828,9 @@ def responses_get_or_create_wrapper(
     except Exception:
         return response
 
-    if _record_traced_data(parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
+    if _record_traced_data(
+        parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES, previously_tracked
+    ):
         # Restore the original trace context to maintain trace continuity
         ctx = traced_data.trace_context if traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
@@ -805,10 +863,16 @@ async def async_responses_get_or_create_wrapper(
 ):
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return await wrapped(*args, **kwargs)
+    if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        response = await wrapped(*args, **kwargs)
+        if is_poll:
+            _remember_suppressed_response(response, args, kwargs)
+        return response
     start_time = time.time_ns()
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
+    tracked_poll_id = _tracked_poll_id(args, kwargs) if is_poll else None
 
     try:
         response = await wrapped(*args, **kwargs)
@@ -833,9 +897,8 @@ async def async_responses_get_or_create_wrapper(
             )
     except Exception as e:
         response_id = non_sentinel_kwargs.get("response_id")
-        existing_data = {}
-        if response_id and response_id in responses:
-            existing_data = responses[response_id].model_dump()
+        tracked_data = responses.get(response_id)
+        existing_data = tracked_data.model_dump() if tracked_data is not None else {}
         try:
             traced_data = TracedData(
                 start_time=existing_data.get("start_time", start_time),
@@ -920,6 +983,7 @@ async def async_responses_get_or_create_wrapper(
         return response
 
     existing_data = responses.get(parsed_response.id)
+    previously_tracked = existing_data is not None or parsed_response.id == tracked_poll_id
     if existing_data is None and _was_response_already_completed(parsed_response.id):
         return response
     if existing_data is None:
@@ -981,7 +1045,9 @@ async def async_responses_get_or_create_wrapper(
     except Exception:
         return response
 
-    if _record_traced_data(parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
+    if _record_traced_data(
+        parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES, previously_tracked
+    ):
         # Restore the original trace context to maintain trace continuity
         ctx = traced_data.trace_context if traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
@@ -1015,6 +1081,10 @@ def responses_cancel_wrapper(
     # is_poll is unused: a cancel always ends the operation.
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return wrapped(*args, **kwargs)
+    if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        response = wrapped(*args, **kwargs)
+        _remember_suppressed_response(response, args, kwargs)
+        return response
 
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
 
@@ -1063,6 +1133,10 @@ async def async_responses_cancel_wrapper(
     # is_poll is unused: a cancel always ends the operation.
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return await wrapped(*args, **kwargs)
+    if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        response = await wrapped(*args, **kwargs)
+        _remember_suppressed_response(response, args, kwargs)
+        return response
 
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
 

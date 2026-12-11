@@ -1,16 +1,20 @@
 import json
 import time
 import uuid
+from collections import OrderedDict
+from contextlib import contextmanager
 
 import httpx
 import openai
 import pytest
+from opentelemetry import context as context_api
 from opentelemetry.instrumentation.openai.shared.config import Config
+from opentelemetry.instrumentation.openai.v1 import responses_wrappers
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai import Meters
+from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, Meters
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel
 
@@ -334,11 +338,15 @@ async def test_async_background_stream_polled_here_records_duration(
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns(), stream=True)
 
 
-def _assert_raw_untraced(response, points, span_exporter):
-    assert response.status_code == 200
+def _assert_untraced(points, span_exporter):
     assert span_exporter.get_finished_spans() == ()
     assert Meters.LLM_OPERATION_DURATION not in points
     assert Meters.LLM_TOKEN_USAGE not in points
+
+
+def _assert_raw_untraced(response, points, span_exporter):
+    assert response.status_code == 200
+    _assert_untraced(points, span_exporter)
 
 
 def _assert_parse_failure_reported(reported):
@@ -416,3 +424,235 @@ async def test_async_cancel_of_finished_response_records_returned_usage(
     await client.responses.cancel(response_id)
 
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+@contextmanager
+def _language_model_instrumentation_suppressed():
+    # LangChain and LiteLLM set this around the LLM calls they trace themselves.
+    token = context_api.attach(context_api.set_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, True))
+    try:
+        yield
+    finally:
+        context_api.detach(token)
+
+
+_SUPPRESSED_CREATES = [
+    pytest.param("create", {"model": "gpt-4.1-nano", "input": "hello"}, id="create"),
+    pytest.param("parse", {"model": "gpt-4.1-nano", "input": "Alice is 30", "text_format": Person}, id="parse"),
+    pytest.param(
+        "create", {"model": "gpt-4.1-nano", "input": "hello", "background": True, "stream": True}, id="stream"
+    ),
+]
+
+
+def _create_handler(kwargs):
+    return _background_stream()[1] if kwargs.get("stream") else _respond
+
+
+@pytest.mark.parametrize("method, kwargs", _SUPPRESSED_CREATES)
+def test_suppressed_create_records_nothing(instrument_legacy, span_exporter, metric_points, method, kwargs):
+    with _language_model_instrumentation_suppressed():
+        response = getattr(_client(_create_handler(kwargs)).responses, method)(**kwargs)
+        if kwargs.get("stream"):
+            list(response)
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, kwargs", _SUPPRESSED_CREATES)
+async def test_async_suppressed_create_records_nothing(instrument_legacy, span_exporter, metric_points, method, kwargs):
+    with _language_model_instrumentation_suppressed():
+        response = await getattr(_async_client(_create_handler(kwargs)).responses, method)(**kwargs)
+        if kwargs.get("stream"):
+            [_ async for _ in response]
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+def test_suppressed_retrieve_records_nothing(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background("queued", "completed", "completed")
+    client = _client(respond)
+    client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    with _language_model_instrumentation_suppressed():
+        client.responses.retrieve(response_id)
+
+    _assert_untraced(metric_points(), span_exporter)
+    # The suppressed poll left the response tracked, so the next poll still records the operation.
+    client.responses.retrieve(response_id)
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+@pytest.mark.asyncio
+async def test_async_suppressed_retrieve_records_nothing(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background("queued", "completed", "completed")
+    client = _async_client(respond)
+    await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    with _language_model_instrumentation_suppressed():
+        await client.responses.retrieve(response_id)
+
+    _assert_untraced(metric_points(), span_exporter)
+    await client.responses.retrieve(response_id)
+    _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+def test_suppressed_cancel_records_nothing(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background("queued", "cancelled")
+    client = _client(respond)
+    client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    with _language_model_instrumentation_suppressed():
+        client.responses.cancel(response_id)
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_suppressed_cancel_records_nothing(instrument_legacy, span_exporter, metric_points):
+    response_id, respond = _background("queued", "cancelled")
+    client = _async_client(respond)
+    await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    with _language_model_instrumentation_suppressed():
+        await client.responses.cancel(response_id)
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.fixture
+def limited_response_tracking(monkeypatch):
+    tracked = type(responses_wrappers.responses)()
+    monkeypatch.setattr(responses_wrappers, "responses", tracked)
+    monkeypatch.setattr(responses_wrappers, "_MAX_SUPPRESSED_RESPONSES", 1, raising=False)
+    monkeypatch.setattr(responses_wrappers, "_suppressed_response_ids", OrderedDict(), raising=False)
+    return tracked
+
+
+@pytest.mark.parametrize("evict_before_write", [False, True])
+def test_stale_poll_cannot_escape_suppressed_response_retention(
+    instrument_legacy, limited_response_tracking, evict_before_write
+):
+    stale_id, respond = _background("queued", "in_progress", "completed")
+    newer_id, newer_handler = _background("queued", "completed")
+
+    def interleave_polls(request):
+        response = respond(request)
+        if request.method == "GET":
+            with _language_model_instrumentation_suppressed():
+                assert competing.responses.retrieve(stale_id).status == "completed"
+                if evict_before_write:
+                    assert newer.responses.retrieve(newer_id).status == "completed"
+        return response
+
+    with _client(interleave_polls) as stale, _client(respond) as competing, _client(newer_handler) as newer:
+        for client in (stale, newer):
+            client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+
+        assert stale.responses.retrieve(stale_id).status == "in_progress"
+        if not evict_before_write:
+            with _language_model_instrumentation_suppressed():
+                assert newer.responses.retrieve(newer_id).status == "completed"
+
+        assert set(limited_response_tracking) == {newer_id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evict_before_write", [False, True])
+async def test_async_stale_poll_cannot_escape_suppressed_response_retention(
+    instrument_legacy, limited_response_tracking, evict_before_write
+):
+    stale_id, respond = _background("queued", "in_progress", "completed")
+    newer_id, newer_handler = _background("queued", "completed")
+
+    async def interleave_polls(request):
+        response = respond(request)
+        if request.method == "GET":
+            with _language_model_instrumentation_suppressed():
+                assert (await competing.responses.retrieve(stale_id)).status == "completed"
+                if evict_before_write:
+                    assert (await newer.responses.retrieve(newer_id)).status == "completed"
+        return response
+
+    async with (
+        _async_client(interleave_polls) as stale,
+        _async_client(respond) as competing,
+        _async_client(newer_handler) as newer,
+    ):
+        for client in (stale, newer):
+            await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+
+        assert (await stale.responses.retrieve(stale_id)).status == "in_progress"
+        if not evict_before_write:
+            with _language_model_instrumentation_suppressed():
+                assert (await newer.responses.retrieve(newer_id)).status == "completed"
+
+        assert set(limited_response_tracking) == {newer_id}
+
+
+@pytest.mark.parametrize("method, terminal_status", [("retrieve", "completed"), ("cancel", "cancelled")])
+@pytest.mark.parametrize("raw", [False, True])
+def test_suppressed_response_retention_leaves_active_responses_tracked(
+    instrument_legacy, limited_response_tracking, method, terminal_status, raw
+):
+    active_id, active_handler = _background("queued", "in_progress", "completed")
+    older_id, older_handler = _background("queued", terminal_status)
+    newer_id, newer_handler = _background("queued", terminal_status, "completed")
+    with _client(active_handler) as active, _client(older_handler) as older, _client(newer_handler) as newer:
+        for client in (active, older, newer):
+            client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+        assert set(limited_response_tracking) == {active_id, older_id, newer_id}
+
+        older_responses = older.responses.with_raw_response if raw else older.responses
+        newer_responses = newer.responses.with_raw_response if raw else newer.responses
+        with _language_model_instrumentation_suppressed():
+            response = getattr(older_responses, method)(older_id)
+            assert (response.parse() if raw else response).status == terminal_status
+            assert older_id in limited_response_tracking
+            active_responses = active.responses.with_raw_response if raw else active.responses
+            response = active_responses.retrieve(active_id)
+            assert (response.parse() if raw else response).status == "in_progress"
+            assert older_id in limited_response_tracking
+            response = getattr(newer_responses, method)(response_id=newer_id)
+            assert (response.parse() if raw else response).status == terminal_status
+
+        assert set(limited_response_tracking) == {active_id, newer_id}
+        assert active.responses.retrieve(active_id).status == "completed"
+        assert newer.responses.retrieve(newer_id).status == "completed"
+        assert not limited_response_tracking
+        assert not responses_wrappers._suppressed_response_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, terminal_status", [("retrieve", "completed"), ("cancel", "cancelled")])
+@pytest.mark.parametrize("raw", [False, True])
+async def test_async_suppressed_response_retention_leaves_active_responses_tracked(
+    instrument_legacy, limited_response_tracking, method, terminal_status, raw
+):
+    active_id, active_handler = _background("queued", "in_progress", "completed")
+    older_id, older_handler = _background("queued", terminal_status)
+    newer_id, newer_handler = _background("queued", terminal_status, "completed")
+    async with (
+        _async_client(active_handler) as active,
+        _async_client(older_handler) as older,
+        _async_client(newer_handler) as newer,
+    ):
+        for client in (active, older, newer):
+            await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+        assert set(limited_response_tracking) == {active_id, older_id, newer_id}
+
+        older_responses = older.responses.with_raw_response if raw else older.responses
+        newer_responses = newer.responses.with_raw_response if raw else newer.responses
+        with _language_model_instrumentation_suppressed():
+            response = await getattr(older_responses, method)(older_id)
+            assert (response.parse() if raw else response).status == terminal_status
+            assert older_id in limited_response_tracking
+            active_responses = active.responses.with_raw_response if raw else active.responses
+            response = await active_responses.retrieve(active_id)
+            assert (response.parse() if raw else response).status == "in_progress"
+            assert older_id in limited_response_tracking
+            response = await getattr(newer_responses, method)(response_id=newer_id)
+            assert (response.parse() if raw else response).status == terminal_status
+
+        assert set(limited_response_tracking) == {active_id, newer_id}
+        assert (await active.responses.retrieve(active_id)).status == "completed"
+        assert (await newer.responses.retrieve(newer_id)).status == "completed"
+        assert not limited_response_tracking
+        assert not responses_wrappers._suppressed_response_ids
