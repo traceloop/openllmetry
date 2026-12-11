@@ -10,6 +10,7 @@ from pydantic.warnings import PydanticDeprecatedSince20
 from traceloop.sdk.prompts import get_prompt
 from traceloop.sdk.prompts.client import PromptRegistryClient
 from traceloop.sdk.prompts.model import PromptVersion
+from traceloop.sdk.prompts.registry import PromptRegistry
 
 prompts_json = """
 {
@@ -327,3 +328,13 @@ def test_render_messages_with_image_content_emits_no_pydantic_deprecation():
             ],
         }
     ]
+
+
+def test_prompt_registry_load_replaces_removed_prompts():
+    registry = PromptRegistry()
+    registry.load(json.loads(prompts_json))
+    assert registry.get_prompt_by_key("joke_generator") is not None
+
+    registry.load({"prompts": []})
+
+    assert registry.get_prompt_by_key("joke_generator") is None

@@ -11,5 +11,7 @@ class PromptRegistry:
         return self._prompts.get(key, None)
 
     def load(self, prompts_json: dict):
-        for prompt_obj in prompts_json["prompts"]:
-            self._prompts[prompt_obj["key"]] = Prompt(**prompt_obj)
+        self._prompts = {
+            prompt_obj["key"]: Prompt(**prompt_obj)
+            for prompt_obj in prompts_json["prompts"]
+        }
