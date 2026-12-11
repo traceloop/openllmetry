@@ -1,3 +1,4 @@
+import asyncio
 import re
 
 import pytest
@@ -18,6 +19,86 @@ def experiment():
     mock_async_http_client = Mock()
     experiment_slug = "test-experiment"
     return Experiment(mock_http_client, mock_async_http_client, experiment_slug)
+
+
+@pytest.fixture
+def local_experiment(experiment, monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    experiment._init_experiment = Mock()
+    experiment._create_task = Mock()
+    experiment._datasets.get_version_jsonl = Mock(return_value='{"columns":{}}\n{"input":"question"}')
+    return experiment
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stop_on_error", [False, True])
+@pytest.mark.parametrize("wait_for_results", [False, True])
+async def test_local_evaluator_failure(local_experiment, stop_on_error, wait_for_results):
+    score = {"score": 1}
+    evaluate = AsyncMock(side_effect=[ValueError("evaluation failed"), Mock(result=Mock(evaluator_result=score))])
+    if wait_for_results:
+        local_experiment._evaluator.run_experiment_evaluator = evaluate
+    else:
+        local_experiment._evaluator.trigger_experiment_evaluator = evaluate
+
+    results, errors = await local_experiment.run(
+        task=AsyncMock(return_value={"output": "answer"}),
+        evaluators=["first", "second"],
+        dataset_slug="dataset",
+        dataset_version="v1",
+        stop_on_error=stop_on_error,
+        wait_for_results=wait_for_results,
+    )
+
+    called = [call.kwargs["evaluator_slug"] for call in evaluate.await_args_list]
+    assert called == (["first"] if stop_on_error else ["first", "second"])
+    if not wait_for_results:
+        assert (results, errors) == ([], [])
+    elif stop_on_error:
+        assert results == []
+        assert errors == ["Evaluator 'first' failed: evaluation failed"]
+    else:
+        assert errors == []
+        assert results[0].evaluations == {"first": "Error: evaluation failed", "second": score}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("wait_for_results", [False, True])
+async def test_failed_evaluator_stops_running_and_queued_rows(local_experiment, monkeypatch, wait_for_results):
+    # Two slots let one row fail while another is waiting and the third is queued.
+    semaphore = asyncio.Semaphore(2)
+    monkeypatch.setattr(asyncio, "Semaphore", lambda limit: semaphore)
+    local_experiment._datasets.get_version_jsonl.return_value = '{"columns":{}}\n{"id":1}\n{"id":2}\n{"id":3}'
+    started, stopped = asyncio.Event(), asyncio.Event()
+    rows = []
+
+    async def task(row):
+        rows.append(row["id"])
+        if row["id"] == 2:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        return row
+
+    async def fail(**kwargs):
+        await started.wait()
+        raise ValueError("evaluation failed")
+
+    evaluate = AsyncMock(side_effect=fail)
+    local_experiment._evaluator.run_experiment_evaluator = evaluate
+    local_experiment._evaluator.trigger_experiment_evaluator = evaluate
+    results, errors = await asyncio.wait_for(local_experiment.run(
+        task=task, evaluators=["first", "second"], dataset_slug="dataset", dataset_version="v1",
+        stop_on_error=True, wait_for_results=wait_for_results,
+    ), timeout=5)
+
+    assert rows == [1, 2]
+    assert stopped.is_set()
+    evaluate.assert_awaited_once()
+    assert results == []
+    assert errors == (["Evaluator 'first' failed: evaluation failed"] if wait_for_results else [])
 
 
 def test_parse_jsonl_to_rows_valid_data(experiment):
