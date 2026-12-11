@@ -1,6 +1,7 @@
 import json
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager
 
 import httpx
@@ -520,44 +521,73 @@ async def test_async_suppressed_cancel_records_nothing(instrument_legacy, span_e
 def limited_response_tracking(monkeypatch):
     tracked = type(responses_wrappers.responses)()
     monkeypatch.setattr(responses_wrappers, "responses", tracked)
-    monkeypatch.setattr(responses_wrappers, "_MAX_TRACKED_RESPONSES", 1, raising=False)
+    monkeypatch.setattr(responses_wrappers, "_MAX_SUPPRESSED_RESPONSES", 1, raising=False)
+    monkeypatch.setattr(responses_wrappers, "_suppressed_response_ids", OrderedDict(), raising=False)
     return tracked
 
 
 @pytest.mark.parametrize("method, terminal_status", [("retrieve", "completed"), ("cancel", "cancelled")])
-def test_suppressed_terminal_response_tracking_is_bounded(
-    instrument_legacy, limited_response_tracking, method, terminal_status
+@pytest.mark.parametrize("raw", [False, True])
+def test_suppressed_response_retention_leaves_active_responses_tracked(
+    instrument_legacy, limited_response_tracking, method, terminal_status, raw
 ):
+    active_id, active_handler = _background("queued", "in_progress", "completed")
     older_id, older_handler = _background("queued", terminal_status)
-    newer_id, newer_handler = _background("queued", "completed")
-    with _client(older_handler) as older_client, _client(newer_handler) as newer_client:
-        older_client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
-        with _language_model_instrumentation_suppressed():
-            assert getattr(older_client.responses, method)(older_id).status == terminal_status
-        assert older_id in limited_response_tracking
+    newer_id, newer_handler = _background("queued", terminal_status, "completed")
+    with _client(active_handler) as active, _client(older_handler) as older, _client(newer_handler) as newer:
+        for client in (active, older, newer):
+            client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+        assert set(limited_response_tracking) == {active_id, older_id, newer_id}
 
-        newer_client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
-        assert list(limited_response_tracking) == [newer_id]
-        assert newer_client.responses.retrieve(newer_id).status == "completed"
+        older_responses = older.responses.with_raw_response if raw else older.responses
+        newer_responses = newer.responses.with_raw_response if raw else newer.responses
+        with _language_model_instrumentation_suppressed():
+            response = getattr(older_responses, method)(older_id)
+            assert (response.parse() if raw else response).status == terminal_status
+            assert older_id in limited_response_tracking
+            assert active.responses.retrieve(active_id).status == "in_progress"
+            assert older_id in limited_response_tracking
+            response = getattr(newer_responses, method)(response_id=newer_id)
+            assert (response.parse() if raw else response).status == terminal_status
+
+        assert set(limited_response_tracking) == {active_id, newer_id}
+        assert active.responses.retrieve(active_id).status == "completed"
+        assert newer.responses.retrieve(newer_id).status == "completed"
         assert not limited_response_tracking
+        assert not responses_wrappers._suppressed_response_ids
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method, terminal_status", [("retrieve", "completed"), ("cancel", "cancelled")])
-async def test_async_suppressed_terminal_response_tracking_is_bounded(
-    instrument_legacy, limited_response_tracking, method, terminal_status
+@pytest.mark.parametrize("raw", [False, True])
+async def test_async_suppressed_response_retention_leaves_active_responses_tracked(
+    instrument_legacy, limited_response_tracking, method, terminal_status, raw
 ):
+    active_id, active_handler = _background("queued", "in_progress", "completed")
     older_id, older_handler = _background("queued", terminal_status)
-    newer_id, newer_handler = _background("queued", "completed")
-    async with _async_client(older_handler) as older_client, _async_client(newer_handler) as newer_client:
-        await older_client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
-        with _language_model_instrumentation_suppressed():
-            response = await getattr(older_client.responses, method)(older_id)
-            assert response.status == terminal_status
-        assert older_id in limited_response_tracking
+    newer_id, newer_handler = _background("queued", terminal_status, "completed")
+    async with (
+        _async_client(active_handler) as active,
+        _async_client(older_handler) as older,
+        _async_client(newer_handler) as newer,
+    ):
+        for client in (active, older, newer):
+            await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+        assert set(limited_response_tracking) == {active_id, older_id, newer_id}
 
-        await newer_client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
-        assert list(limited_response_tracking) == [newer_id]
-        response = await newer_client.responses.retrieve(newer_id)
-        assert response.status == "completed"
+        older_responses = older.responses.with_raw_response if raw else older.responses
+        newer_responses = newer.responses.with_raw_response if raw else newer.responses
+        with _language_model_instrumentation_suppressed():
+            response = await getattr(older_responses, method)(older_id)
+            assert (response.parse() if raw else response).status == terminal_status
+            assert older_id in limited_response_tracking
+            assert (await active.responses.retrieve(active_id)).status == "in_progress"
+            assert older_id in limited_response_tracking
+            response = await getattr(newer_responses, method)(response_id=newer_id)
+            assert (response.parse() if raw else response).status == terminal_status
+
+        assert set(limited_response_tracking) == {active_id, newer_id}
+        assert (await active.responses.retrieve(active_id)).status == "completed"
+        assert (await newer.responses.retrieve(newer_id)).status == "completed"
         assert not limited_response_tracking
+        assert not responses_wrappers._suppressed_response_ids

@@ -210,9 +210,7 @@ class TracedData(pydantic.BaseModel):
         arbitrary_types_allowed = True
 
 
-# Bound the state for responses whose terminal result is never observed by instrumentation.
-_MAX_TRACKED_RESPONSES = 2048
-responses: OrderedDict[str, TracedData] = OrderedDict()
+responses: dict[str, TracedData] = {}
 
 # Statuses after which a response never changes again, so its entry can be freed and its span emitted.
 _TERMINAL_STATUSES = frozenset({"completed", "incomplete", "failed", "cancelled"})
@@ -221,6 +219,32 @@ _TERMINAL_STATUSES = frozenset({"completed", "incomplete", "failed", "cancelled"
 _MAX_TRACKED_COMPLETED_RESPONSES = 2048
 _completed_response_ids: "OrderedDict[str, None]" = OrderedDict()
 _completed_response_ids_lock = threading.Lock()
+
+# A suppressed terminal call keeps its trace data available for a later instrumented poll.
+_MAX_SUPPRESSED_RESPONSES = 2048
+_suppressed_response_ids: OrderedDict[str, None] = OrderedDict()
+
+
+@dont_throw
+def _remember_suppressed_response(response, args, kwargs):
+    if RESPONSES_AVAILABLE and isinstance(response, Response):
+        if response.status not in _TERMINAL_STATUSES:
+            return
+        response_id = response.id
+    elif isinstance(response, (LegacyAPIResponse, APIResponse, AsyncAPIResponse)):
+        # The status is opaque here. Bound retention without parsing or consuming the raw response.
+        response_id = args[0] if args else kwargs.get("response_id")
+    else:
+        return
+
+    with _completed_response_ids_lock:
+        if response_id not in responses:
+            return
+        _suppressed_response_ids[response_id] = None
+        _suppressed_response_ids.move_to_end(response_id)
+        while len(_suppressed_response_ids) > _MAX_SUPPRESSED_RESPONSES:
+            expired_id, _ = _suppressed_response_ids.popitem(last=False)
+            responses.pop(expired_id, None)
 
 
 def _mark_response_completed(response_id: str) -> None:
@@ -240,15 +264,13 @@ def _record_traced_data(response_id: str, traced_data: TracedData, finished: boo
     Doing the write under the same lock stops a slower poll restoring stale data after completion.
     """
     with _completed_response_ids_lock:
+        _suppressed_response_ids.pop(response_id, None)
         if response_id in _completed_response_ids:
             _completed_response_ids.move_to_end(response_id)
             responses.pop(response_id, None)
             return False
         if not finished:
             responses[response_id] = traced_data
-            responses.move_to_end(response_id)
-            while len(responses) > _MAX_TRACKED_RESPONSES:
-                responses.popitem(last=False)
             return False
         _mark_response_completed(response_id)
         responses.pop(response_id, None)
@@ -258,6 +280,7 @@ def _record_traced_data(response_id: str, traced_data: TracedData, finished: boo
 def _claim_cancelled_response(response_id: str) -> Optional[TracedData]:
     """Pop the entry for a cancelled response and mark it finished, so a later retrieve() can't restore it."""
     with _completed_response_ids_lock:
+        _suppressed_response_ids.pop(response_id, None)
         if response_id in _completed_response_ids:
             _completed_response_ids.move_to_end(response_id)
         else:
@@ -597,10 +620,13 @@ def _record_metrics(
 def responses_get_or_create_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
-        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
-    ):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return wrapped(*args, **kwargs)
+    if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        response = wrapped(*args, **kwargs)
+        if is_poll:
+            _remember_suppressed_response(response, args, kwargs)
+        return response
     start_time = time.time_ns()
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
@@ -809,10 +835,13 @@ def responses_get_or_create_wrapper(
 async def async_responses_get_or_create_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
-        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
-    ):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return await wrapped(*args, **kwargs)
+    if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        response = await wrapped(*args, **kwargs)
+        if is_poll:
+            _remember_suppressed_response(response, args, kwargs)
+        return response
     start_time = time.time_ns()
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
@@ -1020,10 +1049,12 @@ def responses_cancel_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
     # is_poll is unused: a cancel always ends the operation.
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
-        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
-    ):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return wrapped(*args, **kwargs)
+    if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        response = wrapped(*args, **kwargs)
+        _remember_suppressed_response(response, args, kwargs)
+        return response
 
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
 
@@ -1070,10 +1101,12 @@ async def async_responses_cancel_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
     # is_poll is unused: a cancel always ends the operation.
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
-        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
-    ):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
         return await wrapped(*args, **kwargs)
+    if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        response = await wrapped(*args, **kwargs)
+        _remember_suppressed_response(response, args, kwargs)
+        return response
 
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
 
