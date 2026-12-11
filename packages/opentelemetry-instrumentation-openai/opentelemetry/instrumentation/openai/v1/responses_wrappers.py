@@ -210,7 +210,9 @@ class TracedData(pydantic.BaseModel):
         arbitrary_types_allowed = True
 
 
-responses: dict[str, TracedData] = {}
+# Bound the state for responses whose terminal result is never observed by instrumentation.
+_MAX_TRACKED_RESPONSES = 2048
+responses: OrderedDict[str, TracedData] = OrderedDict()
 
 # Statuses after which a response never changes again, so its entry can be freed and its span emitted.
 _TERMINAL_STATUSES = frozenset({"completed", "incomplete", "failed", "cancelled"})
@@ -244,6 +246,9 @@ def _record_traced_data(response_id: str, traced_data: TracedData, finished: boo
             return False
         if not finished:
             responses[response_id] = traced_data
+            responses.move_to_end(response_id)
+            while len(responses) > _MAX_TRACKED_RESPONSES:
+                responses.popitem(last=False)
             return False
         _mark_response_completed(response_id)
         responses.pop(response_id, None)
@@ -624,9 +629,8 @@ def responses_get_or_create_wrapper(
             )
     except Exception as e:
         response_id = non_sentinel_kwargs.get("response_id")
-        existing_data = {}
-        if response_id and response_id in responses:
-            existing_data = responses[response_id].model_dump()
+        tracked_data = responses.get(response_id)
+        existing_data = tracked_data.model_dump() if tracked_data is not None else {}
         try:
             traced_data = TracedData(
                 start_time=existing_data.get("start_time", start_time),
@@ -837,9 +841,8 @@ async def async_responses_get_or_create_wrapper(
             )
     except Exception as e:
         response_id = non_sentinel_kwargs.get("response_id")
-        existing_data = {}
-        if response_id and response_id in responses:
-            existing_data = responses[response_id].model_dump()
+        tracked_data = responses.get(response_id)
+        existing_data = tracked_data.model_dump() if tracked_data is not None else {}
         try:
             traced_data = TracedData(
                 start_time=existing_data.get("start_time", start_time),

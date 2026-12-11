@@ -8,6 +8,7 @@ import openai
 import pytest
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.openai.shared.config import Config
+from opentelemetry.instrumentation.openai.v1 import responses_wrappers
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -513,3 +514,50 @@ async def test_async_suppressed_cancel_records_nothing(instrument_legacy, span_e
         await client.responses.cancel(response_id)
 
     _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.fixture
+def limited_response_tracking(monkeypatch):
+    tracked = type(responses_wrappers.responses)()
+    monkeypatch.setattr(responses_wrappers, "responses", tracked)
+    monkeypatch.setattr(responses_wrappers, "_MAX_TRACKED_RESPONSES", 1, raising=False)
+    return tracked
+
+
+@pytest.mark.parametrize("method, terminal_status", [("retrieve", "completed"), ("cancel", "cancelled")])
+def test_suppressed_terminal_response_tracking_is_bounded(
+    instrument_legacy, limited_response_tracking, method, terminal_status
+):
+    older_id, older_handler = _background("queued", terminal_status)
+    newer_id, newer_handler = _background("queued", "completed")
+    with _client(older_handler) as older_client, _client(newer_handler) as newer_client:
+        older_client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+        with _language_model_instrumentation_suppressed():
+            assert getattr(older_client.responses, method)(older_id).status == terminal_status
+        assert older_id in limited_response_tracking
+
+        newer_client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+        assert list(limited_response_tracking) == [newer_id]
+        assert newer_client.responses.retrieve(newer_id).status == "completed"
+        assert not limited_response_tracking
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, terminal_status", [("retrieve", "completed"), ("cancel", "cancelled")])
+async def test_async_suppressed_terminal_response_tracking_is_bounded(
+    instrument_legacy, limited_response_tracking, method, terminal_status
+):
+    older_id, older_handler = _background("queued", terminal_status)
+    newer_id, newer_handler = _background("queued", "completed")
+    async with _async_client(older_handler) as older_client, _async_client(newer_handler) as newer_client:
+        await older_client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+        with _language_model_instrumentation_suppressed():
+            response = await getattr(older_client.responses, method)(older_id)
+            assert response.status == terminal_status
+        assert older_id in limited_response_tracking
+
+        await newer_client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+        assert list(limited_response_tracking) == [newer_id]
+        response = await newer_client.responses.retrieve(newer_id)
+        assert response.status == "completed"
+        assert not limited_response_tracking
