@@ -606,7 +606,9 @@ def test_suppressed_response_retention_leaves_active_responses_tracked(
             response = getattr(older_responses, method)(older_id)
             assert (response.parse() if raw else response).status == terminal_status
             assert older_id in limited_response_tracking
-            assert active.responses.retrieve(active_id).status == "in_progress"
+            active_responses = active.responses.with_raw_response if raw else active.responses
+            response = active_responses.retrieve(active_id)
+            assert (response.parse() if raw else response).status == "in_progress"
             assert older_id in limited_response_tracking
             response = getattr(newer_responses, method)(response_id=newer_id)
             assert (response.parse() if raw else response).status == terminal_status
@@ -642,7 +644,9 @@ async def test_async_suppressed_response_retention_leaves_active_responses_track
             response = await getattr(older_responses, method)(older_id)
             assert (response.parse() if raw else response).status == terminal_status
             assert older_id in limited_response_tracking
-            assert (await active.responses.retrieve(active_id)).status == "in_progress"
+            active_responses = active.responses.with_raw_response if raw else active.responses
+            response = await active_responses.retrieve(active_id)
+            assert (response.parse() if raw else response).status == "in_progress"
             assert older_id in limited_response_tracking
             response = await getattr(newer_responses, method)(response_id=newer_id)
             assert (response.parse() if raw else response).status == terminal_status

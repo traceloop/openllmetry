@@ -6,6 +6,7 @@ import time
 from typing import Any, Optional, Union
 from collections import OrderedDict
 
+from httpx import ResponseNotRead
 from openai import AsyncStream, Stream
 from openai._legacy_response import LegacyAPIResponse
 from openai._response import APIResponse, AsyncAPIResponse
@@ -232,8 +233,17 @@ def _remember_suppressed_response(response, args, kwargs):
             return
         response_id = response.id
     elif isinstance(response, (LegacyAPIResponse, APIResponse, AsyncAPIResponse)):
-        # The status is opaque here. Bound retention without parsing or consuming the raw response.
         response_id = args[0] if args else kwargs.get("response_id")
+        if not isinstance(response_id, str) or response_id not in responses:
+            return
+        # HTTPX decodes only buffered bytes here. Leave unbuffered bodies and SDK parsing to the caller.
+        try:
+            payload = response.http_response.json()
+        except (ResponseNotRead, ValueError):
+            return
+        status = payload.get("status") if isinstance(payload, dict) else None
+        if not isinstance(status, str) or status not in _TERMINAL_STATUSES:
+            return
     else:
         return
 
