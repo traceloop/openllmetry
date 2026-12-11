@@ -12,20 +12,20 @@ from opentelemetry.instrumentation.utils import unwrap
 from opentelemetry.trace import get_tracer, Tracer
 from wrapt import ObjectProxy, register_post_import_hook, wrap_function_wrapper
 from opentelemetry.trace.status import Status, StatusCode
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
-from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 
 from opentelemetry.instrumentation.mcp.version import __version__
 from opentelemetry.instrumentation.mcp.utils import (
     Config,
     dont_throw,
-    error_detail,
-    error_status,
+    field,
     guard_trace,
     guarded_span,
+    is_create_task_result,
     record_error,
+    record_tool_error,
     should_send_prompts,
+    unwrap_root,
 )
 from opentelemetry.instrumentation.mcp.fastmcp_instrumentation import (
     FastMCPInstrumentor,
@@ -241,31 +241,15 @@ class McpInstrumentor(BaseInstrumentor):
         # would hand the MCP SDK a None in place of its CallToolResult and break
         # the traced call. Only the instrumentation's own work is guarded.
         async def traced_method(wrapped, instance, args, kwargs):
-            meta = None
             method = None
             params = None
+            # The MCP SDK passes a ClientRequest positionally; fastmcp 3 passes
+            # the bare request model (no `.root`) as the `request` keyword.
+            request = args[0] if len(args) > 0 else kwargs.get("request")
+            root = getattr(request, "root", request)
             with guard_trace(logger, "mcp.client.send_request"):
-                if len(args) > 0 and hasattr(args[0].root, "method"):
-                    method = args[0].root.method
-                if len(args) > 0 and hasattr(args[0].root, "params"):
-                    params = args[0].root.params
-                if params:
-                    if hasattr(args[0].root.params, "meta"):
-                        meta = args[0].root.params.meta
-
-                # Handle trace context propagation
-                if meta and len(args) > 0:
-                    carrier = {}
-                    TraceContextTextMapPropagator().inject(carrier)
-                    # inject() writes no traceparent when there is no span
-                    # current (an invalid span context) -- there is then no
-                    # context to propagate, so leaving meta alone is the right
-                    # outcome, not a degraded one. A sampled-out span does still
-                    # propagate, with the sampled flag clear.
-                    traceparent = carrier.get("traceparent")
-                    if traceparent is not None:
-                        meta.traceparent = traceparent
-                        args[0].root.params.meta = meta
+                method = getattr(root, "method", None)
+                params = getattr(root, "params", None)
 
             # Call the original method. Nothing from here on catches what it
             # raises or returns: a failed extraction above just leaves method
@@ -276,7 +260,7 @@ class McpInstrumentor(BaseInstrumentor):
                 )
             else:
                 return await self._handle_mcp_method(
-                    tracer, method, args, kwargs, wrapped
+                    tracer, method, request, params, args, kwargs, wrapped
                 )
 
         return traced_method
@@ -450,11 +434,14 @@ class McpInstrumentor(BaseInstrumentor):
                             SpanAttributes.TRACELOOP_ENTITY_INPUT, str(clean_input)
                         )
 
+            _inject_trace_context(params)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=True
             )
 
-    async def _handle_mcp_method(self, tracer, method, args, kwargs, wrapped):
+    async def _handle_mcp_method(
+        self, tracer, method, request, params, args, kwargs, wrapped
+    ):
         """Handle non-tool MCP methods with simple serialization"""
         with guarded_span(
             logger,
@@ -469,8 +456,9 @@ class McpInstrumentor(BaseInstrumentor):
                 # params, so it is recorded only when content capture is enabled.
                 if should_send_prompts():
                     span.set_attribute(
-                        SpanAttributes.TRACELOOP_ENTITY_INPUT, f"{serialize(args[0])}"
+                        SpanAttributes.TRACELOOP_ENTITY_INPUT, f"{serialize(request)}"
                     )
+            _inject_trace_context(params)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=False
             )
@@ -493,17 +481,19 @@ class McpInstrumentor(BaseInstrumentor):
             raise
         # The result is in hand from here on. Decorating the span is this
         # instrumentation's own work, so its failures are logged, never raised.
+        # Read the span data through a RootModel wrapper; the caller still gets
+        # the wrapper it asked for.
+        traced = unwrap_root(result)
         # Status first, in its own guard: a failure recording the response body
         # must not cost the span the one attribute that says how the call went.
         with guard_trace(logger, "mcp.client.send_request status"):
-            if hasattr(result, "isError") and result.isError:
-                span.set_attribute(ERROR_TYPE, "tool_error")
-                detail = error_detail(getattr(result, "content", None))
-                span.set_status(
-                    error_status(detail)
-                    if detail is not None
-                    else Status(StatusCode.ERROR)
-                )
+            if getattr(traced, "isError", False):
+                record_tool_error(span, getattr(traced, "content", None))
+            elif is_create_task_result(traced):
+                # A task-augmented call returns as soon as the task is
+                # accepted; the tool's outcome arrives later via tasks/result.
+                # Leave the status unset rather than claim a success.
+                pass
             else:
                 span.set_status(Status(StatusCode.OK))
         with guard_trace(logger, "mcp.client.send_request decorate"):
@@ -512,7 +502,7 @@ class McpInstrumentor(BaseInstrumentor):
             if not should_send_prompts():
                 pass
             elif clean_output:
-                clean_output_data = self._extract_clean_output(method, result)
+                clean_output_data = self._extract_clean_output(method, traced)
                 if clean_output_data:
                     try:
                         span.set_attribute(
@@ -526,7 +516,7 @@ class McpInstrumentor(BaseInstrumentor):
                         )
             else:
                 span.set_attribute(
-                    SpanAttributes.TRACELOOP_ENTITY_OUTPUT, serialize(result)
+                    SpanAttributes.TRACELOOP_ENTITY_OUTPUT, serialize(traced)
                 )
         return result
 
@@ -595,6 +585,14 @@ class McpInstrumentor(BaseInstrumentor):
                 if hasattr(result, "isError") and result.isError:
                     output["is_error"] = True
 
+                # A task-augmented call: record the accepted task, which the
+                # later tasks/result span can be matched to.
+                if is_create_task_result(result):
+                    output["task"] = {
+                        "id": result.task.taskId,
+                        "status": result.task.status,
+                    }
+
                 return output
             elif method == "tools/list":
                 # For list_tools, extract tool names and descriptions
@@ -621,6 +619,40 @@ class McpInstrumentor(BaseInstrumentor):
                     return {"result": str(result)}
         except Exception:
             return {}
+
+
+def _inject_trace_context(params):
+    """Write the current trace context into the request's ``_meta``.
+
+    Called inside the client span, so the server's span becomes its child rather
+    than its sibling, and after the input attribute is recorded, so the injected
+    ``_meta`` never shows up as caller input. Guarded: a failure here leaves the
+    request unpropagated, and the call still goes out.
+
+    Uses the global propagator, as the server-side reader and
+    ``InstrumentedStreamWriter`` do, so every configured field (``traceparent``,
+    ``tracestate``, ``baggage`` by default) goes out, not only ``traceparent``.
+    """
+    with guard_trace(logger, "mcp.client.send_request inject"):
+        if params is None:
+            return
+        carrier = {}
+        propagate.get_global_textmap().inject(carrier)
+        # inject() writes nothing when there is no valid span current and no
+        # baggage -- there is then no context to propagate, so leaving the
+        # request alone is the right outcome, not a degraded one. A sampled-out
+        # span does still propagate, with the sampled flag clear.
+        if not carrier:
+            return
+        # The MCP SDK only fills _meta when a progress_callback is passed, so an
+        # ordinary call has none: create it, and otherwise merge into the
+        # existing one (progressToken). Meta allows extra fields.
+        if getattr(params, "meta", None) is None:
+            from mcp.types import RequestParams
+
+            params.meta = RequestParams.Meta()
+        for key, value in carrier.items():
+            setattr(params.meta, key, value)
 
 
 def serialize(request, depth=0, max_depth=4):
@@ -767,14 +799,11 @@ class InstrumentedStreamWriter(ObjectProxy):  # type: ignore
                             SpanAttributes.MCP_RESPONSE_VALUE,
                             f"{serialize(request.result)}",
                         )
-                    if "isError" in request.result:
-                        if request.result["isError"] is True:
-                            detail = error_detail(request.result.get("content"))
-                            span.set_status(
-                                error_status(detail)
-                                if detail is not None
-                                else Status(StatusCode.ERROR)
-                            )
+                    # A raw JSON dict from the server, or a model object,
+                    # possibly wrapped in a RootModel.
+                    result = unwrap_root(request.result)
+                    if field(result, "isError") is True:
+                        record_tool_error(span, field(result, "content"))
                 if hasattr(request, "id"):
                     span.set_attribute(SpanAttributes.MCP_REQUEST_ID, f"{request.id}")
 
