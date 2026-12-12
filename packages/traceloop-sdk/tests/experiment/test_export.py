@@ -88,6 +88,19 @@ class TestExportMethods:
             "/experiments/my-exp/runs/run-789/export/json"
         )
 
+    def test_to_csv_before_run_raises_value_error(self):
+        """A freshly constructed Experiment should report the documented ValueError."""
+        mock_http_client = Mock(spec=HTTPClient)
+        mock_http_client.base_url = "https://api.example.com"
+        mock_async_http_client = Mock()
+
+        experiment = Experiment(mock_http_client, mock_async_http_client, "test-exp")
+
+        with pytest.raises(ValueError) as exc_info:
+            experiment.to_csv_string(run_id="run-123")
+
+        assert "experiment_slug is required" in str(exc_info.value)
+
     def test_to_csv_raises_when_no_experiment_slug(self):
         """Test to_csv_string raises ValueError when no experiment_slug available"""
         mock_http_client = Mock(spec=HTTPClient)

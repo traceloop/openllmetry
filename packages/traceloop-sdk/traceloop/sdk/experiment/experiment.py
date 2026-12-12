@@ -42,6 +42,7 @@ class Experiment:
         self._http_client = http_client
         self._experiment_slug = experiment_slug
         self._last_run_id = None
+        self._last_experiment_slug: Optional[str] = None
 
     async def run(
         self,
