@@ -11,6 +11,8 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 
+from .request_config_cases import REQUEST_CONFIG_CASES
+
 
 def _recorded_input_messages(span_mock):
     for call in span_mock.set_attribute.call_args_list:
@@ -38,7 +40,7 @@ class TestDontThrowAsync:
         async def my_async():
             return 42
 
-        result = asyncio.get_event_loop().run_until_complete(my_async())
+        result = asyncio.run(my_async())
         assert result == 42
 
     def test_async_wrapper_swallows_exception(self):
@@ -46,7 +48,7 @@ class TestDontThrowAsync:
         async def boom():
             raise ValueError("oops")
 
-        result = asyncio.get_event_loop().run_until_complete(boom())
+        result = asyncio.run(boom())
         assert result is None
 
     def test_sync_function_stays_sync(self):
@@ -251,51 +253,24 @@ _SINGLE_DICT = {"role": "user", "parts": [{"text": "Hi"}]}
     ],
     ids=["tuple", "content-object", "dict"],
 )
-class TestNonListContents:
-    def _record_sync(self, contents):
-        span = MagicMock()
-        span.is_recording.return_value = True
-        su.set_input_attributes_sync(span, (), {"contents": contents}, "gemini-pro")
-        return _recorded_input_messages(span)
+@pytest.mark.parametrize("positional", [False, True], ids=["keyword", "positional"])
+def test_message_events_emitted_like_list(monkeypatch, contents, as_list, positional):
+    from opentelemetry.instrumentation.google_generativeai import event_emitter
 
-    async def _record_async(self, contents):
-        span = MagicMock()
-        span.is_recording.return_value = True
-        await su.set_input_attributes(span, (), {"contents": contents}, "gemini-pro")
-        return _recorded_input_messages(span)
+    emitted = []
+    monkeypatch.setattr(
+        event_emitter, "emit_event", lambda event, _logger: emitted.append(event)
+    )
 
-    def test_sync_recorded_like_list(self, monkeypatch, contents, as_list):
-        monkeypatch.setattr(su, "should_send_prompts", lambda: True)
-
-        messages = self._record_sync(contents)
-
-        assert messages is not None
-        assert messages == self._record_sync(as_list)
-
-    @pytest.mark.asyncio
-    async def test_async_recorded_like_list(self, monkeypatch, contents, as_list):
-        monkeypatch.setattr(su, "should_send_prompts", lambda: True)
-
-        messages = await self._record_async(contents)
-
-        assert messages is not None
-        assert messages == await self._record_async(as_list)
-
-    def test_message_events_emitted_like_list(self, monkeypatch, contents, as_list):
-        from opentelemetry.instrumentation.google_generativeai import event_emitter
-
-        emitted = []
-        monkeypatch.setattr(
-            event_emitter, "emit_event", lambda event, _logger: emitted.append(event)
-        )
-
-        event_emitter.emit_message_events((), {"contents": contents}, MagicMock())
-        events = emitted[:]
+    def record(value):
         emitted.clear()
-        event_emitter.emit_message_events((), {"contents": as_list}, MagicMock())
+        args, kwargs = ((value,), {}) if positional else ((), {"contents": value})
+        event_emitter.emit_message_events(args, kwargs, MagicMock())
+        return emitted[:]
 
-        assert events
-        assert events == emitted
+    events = record(contents)
+    assert events
+    assert events == record(as_list)
 
 
 # ===========================================================================
@@ -335,7 +310,7 @@ class TestHandleRequestAsync:
         span.is_recording.return_value = True
 
         await _handle_request_async(
-            span, (), {"contents": "x", "temperature": 0.5}, "gemini-pro", None
+            span, (), {"contents": "x", "config": {"temperature": 0.5}}, "gemini-pro", None
         )
 
         temp_calls = [
@@ -345,3 +320,22 @@ class TestHandleRequestAsync:
         ]
         assert len(temp_calls) == 1
         assert temp_calls[0][1] == 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config, check", REQUEST_CONFIG_CASES)
+async def test_handle_request_async_reads_request_params_from_config(
+    monkeypatch, config, check
+):
+    from opentelemetry.instrumentation.google_generativeai import (
+        _handle_request_async,
+    )
+
+    monkeypatch.setattr(su, "should_send_prompts", lambda: True)
+
+    span = MagicMock()
+    span.is_recording.return_value = True
+    await _handle_request_async(
+        span, (), {"contents": "hi", "config": config}, "gemini-pro", None
+    )
+    check({c[0][0]: c[0][1] for c in span.set_attribute.call_args_list})

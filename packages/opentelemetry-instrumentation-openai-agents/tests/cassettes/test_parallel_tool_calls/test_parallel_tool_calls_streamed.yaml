@@ -1,0 +1,366 @@
+interactions:
+- request:
+    body: '{"data":[{"object":"trace.span","id":"span_c9bcd269a39c482e87ef498f","trace_id":"trace_dc0570b85f524858807680c0611c4a15","parent_id":"span_d6142be30e84424985ba3a6a","started_at":"2026-12-10T06:25:39.558468+00:00","ended_at":"2026-12-10T06:25:43.483425+00:00","span_data":{"type":"response","response_id":"resp_0cac026d16c29d1c006b1a45e51d4887d28fb055337eeebf02"},"error":null},{"object":"trace.span","id":"span_d6142be30e84424985ba3a6a","trace_id":"trace_dc0570b85f524858807680c0611c4a15","parent_id":"span_c154a433dc58498b98f7a5f7","started_at":"2026-12-10T06:25:39.557746+00:00","ended_at":"2026-12-10T06:25:43.484082+00:00","span_data":{"type":"custom","name":"turn","data":{"sdk_span_type":"turn","turn":2,"agent_name":"ParallelToolsAgent","usage":{"input_tokens":169,"output_tokens":28,"cached_input_tokens":0}}},"error":null},{"object":"trace.span","id":"span_c154a433dc58498b98f7a5f7","trace_id":"trace_dc0570b85f524858807680c0611c4a15","parent_id":"span_a1a934e1e9cd4015ab606a50","started_at":"2026-12-10T06:25:35.258085+00:00","ended_at":"2026-12-10T06:25:43.484236+00:00","span_data":{"type":"agent","name":"ParallelToolsAgent","handoffs":[],"tools":["get_weather","get_time"],"output_type":"str"},"error":null},{"object":"trace.span","id":"span_a1a934e1e9cd4015ab606a50","trace_id":"trace_dc0570b85f524858807680c0611c4a15","parent_id":null,"started_at":"2026-12-10T06:25:35.257725+00:00","ended_at":"2026-12-10T06:25:43.485295+00:00","span_data":{"type":"custom","name":"task","data":{"sdk_span_type":"task","name":"Agent
+      workflow","usage":{"input_tokens":283,"output_tokens":73,"cached_input_tokens":0,"requests":2,"total_tokens":356}}},"error":null},{"object":"trace","id":"trace_1c4a2412a2154d5591dc3dd854aca53f","workflow_name":"Agent
+      workflow","group_id":null,"metadata":null},{"object":"trace.span","id":"span_00494d893c994129b40f90a2","trace_id":"trace_1c4a2412a2154d5591dc3dd854aca53f","parent_id":"span_59b0dc36a9b04125a5012f59","started_at":"2026-12-10T06:25:43.491312+00:00","ended_at":"2026-12-10T06:25:45.275978+00:00","span_data":{"type":"response","response_id":"resp_0d20d41b737bc0ba006b1a45e82b5887d298c6baab4af62a5e"},"error":null},{"object":"trace.span","id":"span_73863182d7564ccf85f3e401","trace_id":"trace_1c4a2412a2154d5591dc3dd854aca53f","parent_id":"span_59b0dc36a9b04125a5012f59","started_at":"2026-12-10T06:25:45.276585+00:00","ended_at":"2026-12-10T06:25:45.277260+00:00","span_data":{"type":"function","name":"get_weather","input":"{\"city\":\"London\"}","output":"Cloudy,
+      15C","mcp_data":null},"error":null},{"object":"trace.span","id":"span_740474728bab4fcebea212a1","trace_id":"trace_1c4a2412a2154d5591dc3dd854aca53f","parent_id":"span_59b0dc36a9b04125a5012f59","started_at":"2026-12-10T06:25:45.276683+00:00","ended_at":"2026-12-10T06:25:45.277305+00:00","span_data":{"type":"function","name":"get_time","input":"{\"city\":\"London\"}","output":"14:05","mcp_data":null},"error":null},{"object":"trace.span","id":"span_59b0dc36a9b04125a5012f59","trace_id":"trace_1c4a2412a2154d5591dc3dd854aca53f","parent_id":"span_47dfd811024f457cb7a1b06a","started_at":"2026-12-10T06:25:43.490872+00:00","ended_at":"2026-12-10T06:25:45.277522+00:00","span_data":{"type":"custom","name":"turn","data":{"sdk_span_type":"turn","turn":1,"agent_name":"ParallelToolsAgent","usage":{"input_tokens":114,"output_tokens":45,"cached_input_tokens":0}}},"error":null},{"object":"trace.span","id":"span_ed19f8818c214f2ea908281a","trace_id":"trace_1c4a2412a2154d5591dc3dd854aca53f","parent_id":"span_0377995dd05949dcafef206a","started_at":"2026-12-10T06:25:45.277943+00:00","ended_at":"2026-12-10T06:25:46.515361+00:00","span_data":{"type":"response","response_id":"resp_0d20d41b737bc0ba006b1a45e9621887d2b9cf1dcd912c279e"},"error":null},{"object":"trace.span","id":"span_0377995dd05949dcafef206a","trace_id":"trace_1c4a2412a2154d5591dc3dd854aca53f","parent_id":"span_47dfd811024f457cb7a1b06a","started_at":"2026-12-10T06:25:45.277660+00:00","ended_at":"2026-12-10T06:25:46.515848+00:00","span_data":{"type":"custom","name":"turn","data":{"sdk_span_type":"turn","turn":2,"agent_name":"ParallelToolsAgent","usage":{"input_tokens":169,"output_tokens":28,"cached_input_tokens":0}}},"error":null},{"object":"trace.span","id":"span_47dfd811024f457cb7a1b06a","trace_id":"trace_1c4a2412a2154d5591dc3dd854aca53f","parent_id":"span_fe8082831fdc4433b7429838","started_at":"2026-12-10T06:25:43.490762+00:00","ended_at":"2026-12-10T06:25:46.515973+00:00","span_data":{"type":"agent","name":"ParallelToolsAgent","handoffs":[],"tools":["get_weather","get_time"],"output_type":"str"},"error":null},{"object":"trace.span","id":"span_fe8082831fdc4433b7429838","trace_id":"trace_1c4a2412a2154d5591dc3dd854aca53f","parent_id":null,"started_at":"2026-12-10T06:25:43.490494+00:00","ended_at":"2026-12-10T06:25:46.516238+00:00","span_data":{"type":"custom","name":"task","data":{"sdk_span_type":"task","name":"Agent
+      workflow","usage":{"input_tokens":283,"output_tokens":73,"cached_input_tokens":0,"requests":2,"total_tokens":356}}},"error":null},{"object":"trace","id":"trace_b8663f43df094525b35be5fc8e86f12b","workflow_name":"Agent
+      workflow","group_id":null,"metadata":null}]}'
+    headers:
+      accept:
+      - '*/*'
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '5168'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      openai-beta:
+      - traces=v1
+      user-agent:
+      - python-httpx/0.28.1
+    method: POST
+    uri: https://api.openai.com/v1/traces/ingest
+  response:
+    body:
+      string: ''
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      date:
+      - Thu, 10 Dec 2026 06:25:47 GMT
+      openai-processing-ms:
+      - '514'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      x-content-type-options:
+      - nosniff
+      x-openai-proxy-wasm:
+      - v0.1
+    status:
+      code: 204
+      message: No Content
+- request:
+    body: '{"include":[],"input":[{"content":"What is the weather and the local time
+      in London? Call both tools at once.","role":"user"}],"instructions":"Answer
+      using the tools. Call every tool you need in a single turn.","model":"gpt-4.1","parallel_tool_calls":true,"prompt_cache_key":"agents-sdk:run:3a161acda30848d0a25510131d902152","stream":true,"temperature":0.0,"tools":[{"name":"get_weather","parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_weather_args","type":"object","additionalProperties":false},"strict":true,"type":"function","description":"Gets
+      the current weather for a city."},{"name":"get_time","parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_time_args","type":"object","additionalProperties":false},"strict":true,"type":"function","description":"Gets
+      the current local time in a city."}]}'
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '903'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      user-agent:
+      - Agents/Python 0.14.2
+      x-stainless-arch:
+      - arm64
+      x-stainless-async:
+      - async:asyncio
+      x-stainless-lang:
+      - python
+      x-stainless-os:
+      - MacOS
+      x-stainless-package-version:
+      - 2.32.0
+      x-stainless-raw-response:
+      - stream
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '1'
+      x-stainless-runtime:
+      - CPython
+      x-stainless-runtime-version:
+      - 3.11.15
+    method: POST
+    uri: https://api.openai.com/v1/responses
+  response:
+    body:
+      string: 'event: response.created
+
+        data: {"type":"response.created","response":{"id":"resp_05a7108bb380ca0a006b1a45eb4d5087d2b1b358604054fb6f","object":"response","created_at":1796883947,"status":"in_progress","access_programs":null,"background":false,"completed_at":null,"error":null,"frequency_penalty":0.0,"image":{"context_compression":"disabled"},"incomplete_details":null,"input_transformations":[],"instructions":"Answer
+        using the tools. Call every tool you need in a single turn.","max_output_tokens":null,"max_tool_calls":null,"model":"gpt-4.1-2025-04-14","moderation":null,"output":[],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":"agents-sdk:run:3a161acda30848d0a25510131d902152","prompt_cache_retention":"in_memory","reasoning":{"context":null,"effort":null,"summary":null},"safety_identifier":null,"service_tier":"auto","store":true,"temperature":0.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[{"type":"function","description":"Gets
+        the current weather for a city.","name":"get_weather","output_schema":null,"parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_weather_args","type":"object","additionalProperties":false},"strict":true},{"type":"function","description":"Gets
+        the current local time in a city.","name":"get_time","output_schema":null,"parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_time_args","type":"object","additionalProperties":false},"strict":true}],"top_logprobs":0,"top_p":1.0,"truncation":"disabled","usage":null,"user":null,"metadata":{}},"sequence_number":0}
+
+
+        event: response.in_progress
+
+        data: {"type":"response.in_progress","response":{"id":"resp_05a7108bb380ca0a006b1a45eb4d5087d2b1b358604054fb6f","object":"response","created_at":1796883947,"status":"in_progress","access_programs":null,"background":false,"completed_at":null,"error":null,"frequency_penalty":0.0,"image":{"context_compression":"disabled"},"incomplete_details":null,"input_transformations":[],"instructions":"Answer
+        using the tools. Call every tool you need in a single turn.","max_output_tokens":null,"max_tool_calls":null,"model":"gpt-4.1-2025-04-14","moderation":null,"output":[],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":"agents-sdk:run:3a161acda30848d0a25510131d902152","prompt_cache_retention":"in_memory","reasoning":{"context":null,"effort":null,"summary":null},"safety_identifier":null,"service_tier":"auto","store":true,"temperature":0.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[{"type":"function","description":"Gets
+        the current weather for a city.","name":"get_weather","output_schema":null,"parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_weather_args","type":"object","additionalProperties":false},"strict":true},{"type":"function","description":"Gets
+        the current local time in a city.","name":"get_time","output_schema":null,"parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_time_args","type":"object","additionalProperties":false},"strict":true}],"top_logprobs":0,"top_p":1.0,"truncation":"disabled","usage":null,"user":null,"metadata":{}},"sequence_number":1}
+
+
+        event: response.output_item.added
+
+        data: {"type":"response.output_item.added","item":{"id":"fc_05a7108bb380ca0a006b1a45ec9e8c87d28d98d31c5dfbf508","type":"function_call","status":"in_progress","arguments":"","call_id":"call_nNwDQoTyFwjmsHqy1A90mdxm","name":"get_weather"},"output_index":0,"sequence_number":2}
+
+
+        event: response.function_call_arguments.delta
+
+        data: {"type":"response.function_call_arguments.delta","delta":"{\"city\":\"London\"}","item_id":"fc_05a7108bb380ca0a006b1a45ec9e8c87d28d98d31c5dfbf508","obfuscation":"xREGccsQrghWWOF","output_index":0,"sequence_number":3}
+
+
+        event: response.function_call_arguments.done
+
+        data: {"type":"response.function_call_arguments.done","arguments":"{\"city\":\"London\"}","item_id":"fc_05a7108bb380ca0a006b1a45ec9e8c87d28d98d31c5dfbf508","output_index":0,"sequence_number":4}
+
+
+        event: response.output_item.done
+
+        data: {"type":"response.output_item.done","item":{"id":"fc_05a7108bb380ca0a006b1a45ec9e8c87d28d98d31c5dfbf508","type":"function_call","status":"completed","arguments":"{\"city\":\"London\"}","call_id":"call_nNwDQoTyFwjmsHqy1A90mdxm","name":"get_weather"},"output_index":0,"sequence_number":5}
+
+
+        event: response.output_item.added
+
+        data: {"type":"response.output_item.added","item":{"id":"fc_05a7108bb380ca0a006b1a45ec9ea087d2b646b0334bd8822a","type":"function_call","status":"in_progress","arguments":"","call_id":"call_dhU5OOqOoW42dV4hrX8g2UAV","name":"get_time"},"output_index":1,"sequence_number":6}
+
+
+        event: response.function_call_arguments.delta
+
+        data: {"type":"response.function_call_arguments.delta","delta":"{\"city\":\"London\"}","item_id":"fc_05a7108bb380ca0a006b1a45ec9ea087d2b646b0334bd8822a","obfuscation":"3UrrTVnCpVxLgdL","output_index":1,"sequence_number":7}
+
+
+        event: response.function_call_arguments.done
+
+        data: {"type":"response.function_call_arguments.done","arguments":"{\"city\":\"London\"}","item_id":"fc_05a7108bb380ca0a006b1a45ec9ea087d2b646b0334bd8822a","output_index":1,"sequence_number":8}
+
+
+        event: response.output_item.done
+
+        data: {"type":"response.output_item.done","item":{"id":"fc_05a7108bb380ca0a006b1a45ec9ea087d2b646b0334bd8822a","type":"function_call","status":"completed","arguments":"{\"city\":\"London\"}","call_id":"call_dhU5OOqOoW42dV4hrX8g2UAV","name":"get_time"},"output_index":1,"sequence_number":9}
+
+
+        event: response.completed
+
+        data: {"type":"response.completed","response":{"id":"resp_05a7108bb380ca0a006b1a45eb4d5087d2b1b358604054fb6f","object":"response","created_at":1796883947,"status":"completed","access_programs":null,"background":false,"completed_at":1796883948,"error":null,"frequency_penalty":0.0,"image":{"context_compression":"disabled"},"incomplete_details":null,"input_transformations":[],"instructions":"Answer
+        using the tools. Call every tool you need in a single turn.","max_output_tokens":null,"max_tool_calls":null,"model":"gpt-4.1-2025-04-14","moderation":null,"output":[{"id":"fc_05a7108bb380ca0a006b1a45ec9e8c87d28d98d31c5dfbf508","type":"function_call","status":"completed","arguments":"{\"city\":\"London\"}","call_id":"call_nNwDQoTyFwjmsHqy1A90mdxm","name":"get_weather"},{"id":"fc_05a7108bb380ca0a006b1a45ec9ea087d2b646b0334bd8822a","type":"function_call","status":"completed","arguments":"{\"city\":\"London\"}","call_id":"call_dhU5OOqOoW42dV4hrX8g2UAV","name":"get_time"}],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":"agents-sdk:run:3a161acda30848d0a25510131d902152","prompt_cache_retention":"in_memory","reasoning":{"context":null,"effort":null,"summary":null},"safety_identifier":null,"service_tier":"default","store":true,"temperature":0.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[{"type":"function","description":"Gets
+        the current weather for a city.","name":"get_weather","output_schema":null,"parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_weather_args","type":"object","additionalProperties":false},"strict":true},{"type":"function","description":"Gets
+        the current local time in a city.","name":"get_time","output_schema":null,"parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_time_args","type":"object","additionalProperties":false},"strict":true}],"top_logprobs":0,"top_p":1.0,"truncation":"disabled","usage":{"input_tokens":114,"input_tokens_details":{"cache_write_tokens":0,"cache_write_tokens_details":{"ttl_12h_tokens":0,"ttl_30m_tokens":0},"cached_tokens":0},"output_tokens":45,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":159},"user":null,"metadata":{}},"sequence_number":10}
+
+
+        '
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason
+      - CF-Ray
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      content-type:
+      - text/event-stream; charset=utf-8
+      date:
+      - Thu, 10 Dec 2026 06:25:48 GMT
+      openai-processing-ms:
+      - '713'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      transfer-encoding:
+      - chunked
+      x-content-type-options:
+      - nosniff
+      x-ratelimit-limit-requests:
+      - '10000'
+      x-ratelimit-limit-tokens:
+      - '30000000'
+      x-ratelimit-remaining-requests:
+      - '9999'
+      x-ratelimit-remaining-tokens:
+      - '29999669'
+      x-ratelimit-reset-requests:
+      - 6ms
+      x-ratelimit-reset-tokens:
+      - 0s
+    status:
+      code: 200
+      message: OK
+- request:
+    body: '{"include":[],"input":[{"content":"What is the weather and the local time
+      in London? Call both tools at once.","role":"user"},{"arguments":"{\"city\":\"London\"}","call_id":"call_nNwDQoTyFwjmsHqy1A90mdxm","name":"get_weather","type":"function_call","id":"fc_05a7108bb380ca0a006b1a45ec9e8c87d28d98d31c5dfbf508","status":"completed"},{"arguments":"{\"city\":\"London\"}","call_id":"call_dhU5OOqOoW42dV4hrX8g2UAV","name":"get_time","type":"function_call","id":"fc_05a7108bb380ca0a006b1a45ec9ea087d2b646b0334bd8822a","status":"completed"},{"call_id":"call_nNwDQoTyFwjmsHqy1A90mdxm","output":"Cloudy,
+      15C","type":"function_call_output"},{"call_id":"call_dhU5OOqOoW42dV4hrX8g2UAV","output":"14:05","type":"function_call_output"}],"instructions":"Answer
+      using the tools. Call every tool you need in a single turn.","model":"gpt-4.1","parallel_tool_calls":true,"prompt_cache_key":"agents-sdk:run:3a161acda30848d0a25510131d902152","stream":true,"temperature":0.0,"tools":[{"name":"get_weather","parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_weather_args","type":"object","additionalProperties":false},"strict":true,"type":"function","description":"Gets
+      the current weather for a city."},{"name":"get_time","parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_time_args","type":"object","additionalProperties":false},"strict":true,"type":"function","description":"Gets
+      the current local time in a city."}]}'
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '1500'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      user-agent:
+      - Agents/Python 0.14.2
+      x-stainless-arch:
+      - arm64
+      x-stainless-async:
+      - async:asyncio
+      x-stainless-lang:
+      - python
+      x-stainless-os:
+      - MacOS
+      x-stainless-package-version:
+      - 2.32.0
+      x-stainless-raw-response:
+      - stream
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '0'
+      x-stainless-runtime:
+      - CPython
+      x-stainless-runtime-version:
+      - 3.11.15
+    method: POST
+    uri: https://api.openai.com/v1/responses
+  response:
+    body:
+      string: "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_05a7108bb380ca0a006b1a45ed623887d290b04c6934d029ef\",\"object\":\"response\",\"created_at\":1796883949,\"status\":\"in_progress\",\"access_programs\":null,\"background\":false,\"completed_at\":null,\"error\":null,\"frequency_penalty\":0.0,\"image\":{\"context_compression\":\"disabled\"},\"incomplete_details\":null,\"input_transformations\":[],\"instructions\":\"Answer
+        using the tools. Call every tool you need in a single turn.\",\"max_output_tokens\":null,\"max_tool_calls\":null,\"model\":\"gpt-4.1-2025-04-14\",\"moderation\":null,\"output\":[],\"parallel_tool_calls\":true,\"presence_penalty\":0.0,\"previous_response_id\":null,\"prompt_cache_key\":\"agents-sdk:run:3a161acda30848d0a25510131d902152\",\"prompt_cache_retention\":\"in_memory\",\"reasoning\":{\"context\":null,\"effort\":null,\"summary\":null},\"safety_identifier\":null,\"service_tier\":\"auto\",\"store\":true,\"temperature\":0.0,\"text\":{\"format\":{\"type\":\"text\"},\"verbosity\":\"medium\"},\"tool_choice\":\"auto\",\"tool_usage\":{\"image_gen\":{\"input_tokens\":0,\"input_tokens_details\":{\"image_tokens\":0,\"text_tokens\":0},\"output_tokens\":0,\"output_tokens_details\":{\"image_tokens\":0,\"text_tokens\":0},\"total_tokens\":0},\"web_search\":{\"num_requests\":0}},\"tools\":[{\"type\":\"function\",\"description\":\"Gets
+        the current weather for a city.\",\"name\":\"get_weather\",\"output_schema\":null,\"parameters\":{\"properties\":{\"city\":{\"title\":\"City\",\"type\":\"string\"}},\"required\":[\"city\"],\"title\":\"get_weather_args\",\"type\":\"object\",\"additionalProperties\":false},\"strict\":true},{\"type\":\"function\",\"description\":\"Gets
+        the current local time in a city.\",\"name\":\"get_time\",\"output_schema\":null,\"parameters\":{\"properties\":{\"city\":{\"title\":\"City\",\"type\":\"string\"}},\"required\":[\"city\"],\"title\":\"get_time_args\",\"type\":\"object\",\"additionalProperties\":false},\"strict\":true}],\"top_logprobs\":0,\"top_p\":1.0,\"truncation\":\"disabled\",\"usage\":null,\"user\":null,\"metadata\":{}},\"sequence_number\":0}\n\nevent:
+        response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_05a7108bb380ca0a006b1a45ed623887d290b04c6934d029ef\",\"object\":\"response\",\"created_at\":1796883949,\"status\":\"in_progress\",\"access_programs\":null,\"background\":false,\"completed_at\":null,\"error\":null,\"frequency_penalty\":0.0,\"image\":{\"context_compression\":\"disabled\"},\"incomplete_details\":null,\"input_transformations\":[],\"instructions\":\"Answer
+        using the tools. Call every tool you need in a single turn.\",\"max_output_tokens\":null,\"max_tool_calls\":null,\"model\":\"gpt-4.1-2025-04-14\",\"moderation\":null,\"output\":[],\"parallel_tool_calls\":true,\"presence_penalty\":0.0,\"previous_response_id\":null,\"prompt_cache_key\":\"agents-sdk:run:3a161acda30848d0a25510131d902152\",\"prompt_cache_retention\":\"in_memory\",\"reasoning\":{\"context\":null,\"effort\":null,\"summary\":null},\"safety_identifier\":null,\"service_tier\":\"auto\",\"store\":true,\"temperature\":0.0,\"text\":{\"format\":{\"type\":\"text\"},\"verbosity\":\"medium\"},\"tool_choice\":\"auto\",\"tool_usage\":{\"image_gen\":{\"input_tokens\":0,\"input_tokens_details\":{\"image_tokens\":0,\"text_tokens\":0},\"output_tokens\":0,\"output_tokens_details\":{\"image_tokens\":0,\"text_tokens\":0},\"total_tokens\":0},\"web_search\":{\"num_requests\":0}},\"tools\":[{\"type\":\"function\",\"description\":\"Gets
+        the current weather for a city.\",\"name\":\"get_weather\",\"output_schema\":null,\"parameters\":{\"properties\":{\"city\":{\"title\":\"City\",\"type\":\"string\"}},\"required\":[\"city\"],\"title\":\"get_weather_args\",\"type\":\"object\",\"additionalProperties\":false},\"strict\":true},{\"type\":\"function\",\"description\":\"Gets
+        the current local time in a city.\",\"name\":\"get_time\",\"output_schema\":null,\"parameters\":{\"properties\":{\"city\":{\"title\":\"City\",\"type\":\"string\"}},\"required\":[\"city\"],\"title\":\"get_time_args\",\"type\":\"object\",\"additionalProperties\":false},\"strict\":true}],\"top_logprobs\":0,\"top_p\":1.0,\"truncation\":\"disabled\",\"usage\":null,\"user\":null,\"metadata\":{}},\"sequence_number\":1}\n\nevent:
+        response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"type\":\"message\",\"status\":\"in_progress\",\"content\":[],\"role\":\"assistant\"},\"output_index\":0,\"sequence_number\":2}\n\nevent:
+        response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"content_index\":0,\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"output_index\":0,\"part\":{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"\"},\"sequence_number\":3}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"The\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"Zww5zvJRyiE55\",\"output_index\":0,\"sequence_number\":4}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        current\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"4gZiV8XO\",\"output_index\":0,\"sequence_number\":5}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        weather\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"2yG4qHiV\",\"output_index\":0,\"sequence_number\":6}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        in\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"dn9wwBZjGpcKy\",\"output_index\":0,\"sequence_number\":7}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        London\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"PHr4vlSGi\",\"output_index\":0,\"sequence_number\":8}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        is\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"Ty7fJ7fF8h9Yj\",\"output_index\":0,\"sequence_number\":9}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        cloudy\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"vOk8k71sG\",\"output_index\":0,\"sequence_number\":10}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        with\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"LjV8L8VsQpz\",\"output_index\":0,\"sequence_number\":11}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        a\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"iQZStQcmECWpXH\",\"output_index\":0,\"sequence_number\":12}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        temperature\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"us9q\",\"output_index\":0,\"sequence_number\":13}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        of\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"jEZFKY9lYDorM\",\"output_index\":0,\"sequence_number\":14}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        \",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"iTV22m3AElLzOV1\",\"output_index\":0,\"sequence_number\":15}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"15\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"Mcpzb2FdY1zg5y\",\"output_index\":0,\"sequence_number\":16}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"\xB0C\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"ygq7LPgHXOCpoT\",\"output_index\":0,\"sequence_number\":17}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\".\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"GaVTZn2ybWtMIXB\",\"output_index\":0,\"sequence_number\":18}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        The\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"k7oCWnuR7NRE\",\"output_index\":0,\"sequence_number\":19}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        local\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"5dBQDzGlTA\",\"output_index\":0,\"sequence_number\":20}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        time\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"zlsMhtZEVaA\",\"output_index\":0,\"sequence_number\":21}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        in\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"5dhI29rouCDDU\",\"output_index\":0,\"sequence_number\":22}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        London\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"JchKIUzRd\",\"output_index\":0,\"sequence_number\":23}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        is\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"LgDmoE22kWoW8\",\"output_index\":0,\"sequence_number\":24}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"
+        \",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"chyMaZez3xXpadL\",\"output_index\":0,\"sequence_number\":25}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"14\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"fHHpmsHA69Stsj\",\"output_index\":0,\"sequence_number\":26}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\":\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"MAcr7hhGienalXs\",\"output_index\":0,\"sequence_number\":27}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\"05\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"gXXr7xSzVhWzbl\",\"output_index\":0,\"sequence_number\":28}\n\nevent:
+        response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"content_index\":0,\"delta\":\".\",\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"obfuscation\":\"3afjj5zz9w5N1XG\",\"output_index\":0,\"sequence_number\":29}\n\nevent:
+        response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"content_index\":0,\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"logprobs\":[],\"output_index\":0,\"sequence_number\":30,\"text\":\"The
+        current weather in London is cloudy with a temperature of 15\xB0C. The local
+        time in London is 14:05.\"}\n\nevent: response.content_part.done\ndata: {\"type\":\"response.content_part.done\",\"content_index\":0,\"item_id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"output_index\":0,\"part\":{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"The
+        current weather in London is cloudy with a temperature of 15\xB0C. The local
+        time in London is 14:05.\"},\"sequence_number\":31}\n\nevent: response.output_item.done\ndata:
+        {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"The
+        current weather in London is cloudy with a temperature of 15\xB0C. The local
+        time in London is 14:05.\"}],\"role\":\"assistant\"},\"output_index\":0,\"sequence_number\":32}\n\nevent:
+        response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_05a7108bb380ca0a006b1a45ed623887d290b04c6934d029ef\",\"object\":\"response\",\"created_at\":1796883949,\"status\":\"completed\",\"access_programs\":null,\"background\":false,\"completed_at\":1796883949,\"error\":null,\"frequency_penalty\":0.0,\"image\":{\"context_compression\":\"disabled\"},\"incomplete_details\":null,\"input_transformations\":[],\"instructions\":\"Answer
+        using the tools. Call every tool you need in a single turn.\",\"max_output_tokens\":null,\"max_tool_calls\":null,\"model\":\"gpt-4.1-2025-04-14\",\"moderation\":null,\"output\":[{\"id\":\"msg_05a7108bb380ca0a006b1a45edab7087d2ab4a53b50320351f\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"The
+        current weather in London is cloudy with a temperature of 15\xB0C. The local
+        time in London is 14:05.\"}],\"role\":\"assistant\"}],\"parallel_tool_calls\":true,\"presence_penalty\":0.0,\"previous_response_id\":null,\"prompt_cache_key\":\"agents-sdk:run:3a161acda30848d0a25510131d902152\",\"prompt_cache_retention\":\"in_memory\",\"reasoning\":{\"context\":null,\"effort\":null,\"summary\":null},\"safety_identifier\":null,\"service_tier\":\"default\",\"store\":true,\"temperature\":0.0,\"text\":{\"format\":{\"type\":\"text\"},\"verbosity\":\"medium\"},\"tool_choice\":\"auto\",\"tool_usage\":{\"image_gen\":{\"input_tokens\":0,\"input_tokens_details\":{\"image_tokens\":0,\"text_tokens\":0},\"output_tokens\":0,\"output_tokens_details\":{\"image_tokens\":0,\"text_tokens\":0},\"total_tokens\":0},\"web_search\":{\"num_requests\":0}},\"tools\":[{\"type\":\"function\",\"description\":\"Gets
+        the current weather for a city.\",\"name\":\"get_weather\",\"output_schema\":null,\"parameters\":{\"properties\":{\"city\":{\"title\":\"City\",\"type\":\"string\"}},\"required\":[\"city\"],\"title\":\"get_weather_args\",\"type\":\"object\",\"additionalProperties\":false},\"strict\":true},{\"type\":\"function\",\"description\":\"Gets
+        the current local time in a city.\",\"name\":\"get_time\",\"output_schema\":null,\"parameters\":{\"properties\":{\"city\":{\"title\":\"City\",\"type\":\"string\"}},\"required\":[\"city\"],\"title\":\"get_time_args\",\"type\":\"object\",\"additionalProperties\":false},\"strict\":true}],\"top_logprobs\":0,\"top_p\":1.0,\"truncation\":\"disabled\",\"usage\":{\"input_tokens\":169,\"input_tokens_details\":{\"cache_write_tokens\":0,\"cache_write_tokens_details\":{\"ttl_12h_tokens\":0,\"ttl_30m_tokens\":0},\"cached_tokens\":0},\"output_tokens\":28,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":197},\"user\":null,\"metadata\":{}},\"sequence_number\":33}\n\n"
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason
+      - CF-Ray
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      content-type:
+      - text/event-stream; charset=utf-8
+      date:
+      - Thu, 10 Dec 2026 06:25:49 GMT
+      openai-processing-ms:
+      - '192'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      transfer-encoding:
+      - chunked
+      x-content-type-options:
+      - nosniff
+      x-ratelimit-limit-requests:
+      - '10000'
+      x-ratelimit-limit-tokens:
+      - '30000000'
+      x-ratelimit-remaining-requests:
+      - '9999'
+      x-ratelimit-remaining-tokens:
+      - '29999614'
+      x-ratelimit-reset-requests:
+      - 6ms
+      x-ratelimit-reset-tokens:
+      - 0s
+    status:
+      code: 200
+      message: OK
+version: 1

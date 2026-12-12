@@ -881,7 +881,10 @@ def init_together_instrumentor(use_attributes: bool = True):
         if is_package_installed("together"):
             from opentelemetry.instrumentation.together import TogetherAiInstrumentor
 
-            instrumentor = TogetherAiInstrumentor(use_attributes=use_attributes)
+            instrumentor = TogetherAiInstrumentor(
+                get_common_metrics_attributes=metrics_common_attributes,
+                use_attributes=use_attributes,
+            )
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
@@ -1221,8 +1224,30 @@ def metrics_common_attributes():
     association_properties = get_value("association_properties")
     if association_properties is not None:
         for key, value in association_properties.items():
+            metric_value = _metric_attribute_value(value)
+            if metric_value is None:
+                logging.debug(
+                    "Dropping association property %s from metrics attributes: "
+                    "unsupported type %s",
+                    key,
+                    type(value).__name__,
+                )
+                continue
             common_attributes[
                 f"{SpanAttributes.TRACELOOP_ASSOCIATION_PROPERTIES}.{key}"
-            ] = value
+            ] = metric_value
 
     return common_attributes
+
+
+_METRIC_ATTRIBUTE_SCALAR_TYPES = (str, bool, int, float)
+
+
+def _metric_attribute_value(value):
+    """Return value as a valid, hashable metric attribute value, or None if it has none."""
+    if isinstance(value, _METRIC_ATTRIBUTE_SCALAR_TYPES):
+        return value
+    if isinstance(value, (list, tuple)) and len({type(item) for item in value}) <= 1:
+        if all(isinstance(item, _METRIC_ATTRIBUTE_SCALAR_TYPES) for item in value):
+            return tuple(value)
+    return None

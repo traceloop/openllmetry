@@ -17,8 +17,8 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.instrumentation.google_generativeai.span_utils import (
+    _contents_as_list,
     _map_gemini_finish_reason,
-    _normalize_contents,
 )
 
 _GCP_GEN_AI = GenAIAttributes.GenAiProviderNameValues.GCP_GEN_AI.value
@@ -43,19 +43,18 @@ def emit_message_events(args, kwargs, event_logger: Logger):
 
     # Get all prompts (Gemini accepts multiple prompts at once)
     for arg in args:
-        arg = _normalize_contents(arg)
         if isinstance(arg, str):
             contents.append(arg)
-        elif isinstance(arg, list):
-            contents.extend(arg)
+        else:
+            contents.extend(_contents_as_list(arg))
 
     # Process kwargs["contents"] if it exists
     if "contents" in kwargs:
-        kwarg_contents = _normalize_contents(kwargs["contents"])
+        kwarg_contents = kwargs["contents"]
         if isinstance(kwarg_contents, str):
             contents.append(kwarg_contents)
-        elif isinstance(kwarg_contents, list):
-            contents.extend(kwarg_contents)
+        else:
+            contents.extend(_contents_as_list(kwarg_contents))
 
     for prompt in contents:
         emit_event(MessageEvent(content=prompt, role="user"), event_logger)
