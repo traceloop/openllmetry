@@ -2,7 +2,7 @@ from dataclasses import asdict
 from enum import Enum
 from typing import Union
 
-from google.genai.types import GenerateContentResponse
+from google.genai.types import Content, GenerateContentResponse
 from opentelemetry._logs import Logger, LogRecord
 from opentelemetry.instrumentation.google_generativeai.event_models import (
     ChoiceEvent,
@@ -121,6 +121,8 @@ def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
         if body.get("tool_calls") is not None:
             for tool_call in body["tool_calls"]:
                 tool_call["function"].pop("arguments", None)
+    elif isinstance(event.content, Content):
+        body["content"] = event.content.model_dump(mode="json", exclude_none=True)
 
     log_record = LogRecord(
         body=body,

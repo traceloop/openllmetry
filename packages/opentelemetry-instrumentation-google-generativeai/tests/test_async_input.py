@@ -273,6 +273,33 @@ def test_message_events_emitted_like_list(monkeypatch, contents, as_list, positi
     assert events == record(as_list)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_list", [False, True], ids=["single", "list"])
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_sdk_content_message_body(instrument_with_content, logger_provider, log_exporter, as_list, use_async):
+    from opentelemetry.instrumentation.google_generativeai import _handle_request, _handle_request_async
+
+    content = _single_content()
+    kwargs = {"contents": [content] if as_list else content}
+    logger = logger_provider.get_logger(__name__)
+    if use_async:
+        await _handle_request_async(MagicMock(), (), kwargs, "gemini-pro", logger)
+    else:
+        _handle_request(MagicMock(), (), kwargs, "gemini-pro", logger)
+
+    log, = log_exporter.get_finished_logs()
+    assert log.log_record.body == {"content": _SINGLE_DICT}
+
+
+def test_sdk_content_omitted_without_capture(instrument_with_no_content, logger_provider, log_exporter):
+    from opentelemetry.instrumentation.google_generativeai.event_emitter import emit_message_events
+
+    emit_message_events((_single_content(),), {}, logger_provider.get_logger(__name__))
+
+    log, = log_exporter.get_finished_logs()
+    assert "content" not in log.log_record.body
+
+
 # ===========================================================================
 # 4. _handle_request_async wiring
 # ===========================================================================
