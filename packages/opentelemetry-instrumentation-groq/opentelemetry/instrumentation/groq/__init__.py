@@ -21,6 +21,7 @@ from opentelemetry.instrumentation.groq.span_utils import (
     set_model_streaming_response_attributes,
     set_response_attributes,
     set_streaming_response_attributes,
+    set_streaming_response_identity,
 )
 from opentelemetry.instrumentation.groq.utils import (
     dont_throw,
@@ -280,8 +281,9 @@ def _create_stream_processor(
     accumulated_tool_calls: dict = {}
     accumulated_finish_reasons: list = []
     usage = None
-    # Last model reported by the server; falls back to the requested model.
-    response_model = llm_model
+    # Model and id reported by the server on the chunks; None until one arrives.
+    response_model = None
+    response_id = None
 
     try:
         for chunk in response:
@@ -295,6 +297,8 @@ def _create_stream_processor(
                 usage = chunk_usage
             if getattr(chunk, "model", None):
                 response_model = chunk.model
+            if getattr(chunk, "id", None):
+                response_id = chunk.id
             yield chunk
     except Exception as e:
         _record_error_duration(duration_histogram, start_time, e)
@@ -303,6 +307,7 @@ def _create_stream_processor(
         span.set_status(Status(StatusCode.ERROR, str(e)))
         raise
     else:
+        set_streaming_response_identity(span, response_model, response_id)
         tool_calls = [accumulated_tool_calls[i] for i in sorted(accumulated_tool_calls)] or None
         _handle_streaming_response(
             span, accumulated_content, tool_calls, accumulated_finish_reasons, usage, event_logger
@@ -330,8 +335,9 @@ async def _create_async_stream_processor(
     accumulated_tool_calls: dict = {}
     accumulated_finish_reasons: list = []
     usage = None
-    # Last model reported by the server; falls back to the requested model.
-    response_model = llm_model
+    # Model and id reported by the server on the chunks; None until one arrives.
+    response_model = None
+    response_id = None
 
     try:
         async for chunk in response:
@@ -345,6 +351,8 @@ async def _create_async_stream_processor(
                 usage = chunk_usage
             if getattr(chunk, "model", None):
                 response_model = chunk.model
+            if getattr(chunk, "id", None):
+                response_id = chunk.id
             yield chunk
     except Exception as e:
         _record_error_duration(duration_histogram, start_time, e)
@@ -353,6 +361,7 @@ async def _create_async_stream_processor(
         span.set_status(Status(StatusCode.ERROR, str(e)))
         raise
     else:
+        set_streaming_response_identity(span, response_model, response_id)
         tool_calls = [accumulated_tool_calls[i] for i in sorted(accumulated_tool_calls)] or None
         _handle_streaming_response(
             span, accumulated_content, tool_calls, accumulated_finish_reasons, usage, event_logger
