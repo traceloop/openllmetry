@@ -855,11 +855,14 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
     proper OpenTelemetry spans with correct hierarchy and lifecycle management.
     """
 
-    def __init__(self, tracer: Tracer):
+    def __init__(self, tracer: Tracer, token_histogram=None, duration_histogram=None):
         self.tracer = tracer
+        self.token_histogram = token_histogram
+        self.duration_histogram = duration_histogram
         self._root_spans: Dict[str, Any] = {}  # trace_id -> root span
         self._otel_spans: Dict[str, Any] = {}  # agents span -> otel span
         self._span_contexts: Dict[str, Any] = {}  # agents span -> context token
+        self._span_start_times: Dict[Any, float] = {}  # agents span -> perf_counter()
         # agents span -> token from set_agent_name(); detached in on_span_end so the
         # agent name does not leak onto sibling/parent agent spans.
         self._agent_name_tokens: Dict[str, Any] = {}
@@ -966,6 +969,7 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
 
         if otel_span:
             self._otel_spans[span] = otel_span
+            self._span_start_times[span] = time.perf_counter()
             # Key the agent-name token to this SDK span so on_span_end detaches it.
             if name_token is not None:
                 self._agent_name_tokens[span] = name_token
@@ -1003,7 +1007,13 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
             type(span_data).__name__ == "ResponseSpanData"
             or isinstance(span_data, GenerationSpanData)
         ):
-            self._end_generation_span(otel_span, span_data, trace_content)
+            start_time = self._span_start_times.get(span)
+            duration_s = (
+                time.perf_counter() - start_time if start_time is not None else None
+            )
+            self._end_generation_span(
+                otel_span, span_data, trace_content, duration_s=duration_s
+            )
 
         elif span_data and isinstance(span_data, FunctionSpanData):
             self._end_function_span(otel_span, span_data, trace_content)
@@ -1025,6 +1035,7 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
 
         otel_span.end()
         del self._otel_spans[span]
+        self._span_start_times.pop(span, None)
         # Detach via _safe_detach so a failure detaching the span-context token
         # (e.g. cross-task/thread end) can't abort before the agent-name token
         # is detached and leave the name leaking onto later spans.
@@ -1214,7 +1225,9 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
     # on_span_end helpers (extracted from the former if-elif chain)
     # ------------------------------------------------------------------
 
-    def _end_generation_span(self, otel_span, span_data, trace_content):
+    def _end_generation_span(
+        self, otel_span, span_data, trace_content, duration_s=None
+    ):
         """Handle on_span_end logic for generation/response spans."""
         input_data = getattr(span_data, "input", [])
         response = getattr(span_data, "response", None)
@@ -1235,6 +1248,61 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
 
         if response:
             _extract_response_attributes(otel_span, response, trace_content)
+
+        self._record_generation_metrics(span_data, response, duration_s)
+
+    def _record_generation_metrics(self, span_data, response, duration_s):
+        """Record GenAI duration and token usage histograms for generation/response spans."""
+        if self.duration_histogram is None and self.token_histogram is None:
+            return
+
+        shared_attrs = {
+            GenAIAttributes.GEN_AI_PROVIDER_NAME: "openai",
+            GenAIAttributes.GEN_AI_OPERATION_NAME: GenAIAttributes.GenAiOperationNameValues.CHAT.value,
+        }
+        model = (
+            getattr(response, "model", None) if response else None
+        ) or getattr(span_data, "model", None)
+        if model:
+            shared_attrs[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = model
+
+        if (
+            self.duration_histogram is not None
+            and duration_s is not None
+            and duration_s >= 0
+        ):
+            self.duration_histogram.record(duration_s, attributes=shared_attrs)
+
+        if self.token_histogram is None or response is None:
+            return
+
+        usage = getattr(response, "usage", None)
+        if not usage:
+            return
+
+        input_tokens = getattr(usage, "input_tokens", None)
+        if input_tokens is None:
+            input_tokens = getattr(usage, "prompt_tokens", None)
+        if input_tokens is not None:
+            self.token_histogram.record(
+                input_tokens,
+                attributes={
+                    **shared_attrs,
+                    GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
+                },
+            )
+
+        output_tokens = getattr(usage, "output_tokens", None)
+        if output_tokens is None:
+            output_tokens = getattr(usage, "completion_tokens", None)
+        if output_tokens is not None:
+            self.token_histogram.record(
+                output_tokens,
+                attributes={
+                    **shared_attrs,
+                    GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
+                },
+            )
 
     def _end_function_span(self, otel_span, span_data, trace_content):
         """Handle on_span_end logic for function/tool spans.

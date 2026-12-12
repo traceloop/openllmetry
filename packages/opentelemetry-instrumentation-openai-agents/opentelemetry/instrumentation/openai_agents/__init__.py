@@ -50,8 +50,10 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):
         meter_provider = kwargs.get("meter_provider")
         meter = get_meter(__name__, __version__, meter_provider)
 
+        token_histogram = None
+        duration_histogram = None
         if is_metrics_enabled():
-            _create_metrics(meter)
+            token_histogram, duration_histogram = _create_metrics(meter)
 
         # Use hook-based approach with OpenAI Agents SDK callbacks
         try:
@@ -59,7 +61,11 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):
             from ._hooks import OpenTelemetryTracingProcessor
 
             # Create and add our OpenTelemetry processor
-            otel_processor = OpenTelemetryTracingProcessor(tracer)
+            otel_processor = OpenTelemetryTracingProcessor(
+                tracer,
+                token_histogram=token_histogram,
+                duration_histogram=duration_histogram,
+            )
             if self._replace_existing_processors:
                 set_trace_processors([otel_processor])
             else:
