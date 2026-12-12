@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from agents import ResponseSpanData
+from agents import GenerationSpanData, ResponseSpanData
 from opentelemetry.instrumentation.openai_agents import OpenAIAgentsInstrumentor, _create_metrics
 from opentelemetry.instrumentation.openai_agents._hooks import OpenTelemetryTracingProcessor
 from opentelemetry.sdk.metrics import MeterProvider
@@ -97,3 +97,67 @@ def test_instrumentor_wires_metrics_when_disabled_respects_env(monkeypatch):
         assert captured[0].duration_histogram is None
     finally:
         inst.uninstrument()
+
+
+def test_processor_records_generation_span_data_usage_and_request_model():
+    reader = InMemoryMetricReader()
+    meter_provider = MeterProvider(metric_readers=[reader])
+    tracer_provider = TracerProvider()
+
+    meter = meter_provider.get_meter(__name__)
+    tracer = tracer_provider.get_tracer(__name__)
+    token_hist, duration_hist = _create_metrics(meter)
+
+    processor = OpenTelemetryTracingProcessor(
+        tracer,
+        token_histogram=token_hist,
+        duration_histogram=duration_hist,
+    )
+
+    span_data = GenerationSpanData(
+        model="gpt-4o-mini",
+        usage={"input_tokens": 50, "output_tokens": 20},
+    )
+    sdk_span = _FakeSpan("trace-metrics-gen", span_data)
+    processor.on_span_start(sdk_span)
+    processor.on_span_end(sdk_span)
+
+    metrics = _collect_metrics(reader)
+    dur_points = metrics[Meters.LLM_OPERATION_DURATION]
+    assert len(dur_points) == 1
+    assert dur_points[0].attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "gpt-4o-mini"
+    assert GenAIAttributes.GEN_AI_RESPONSE_MODEL not in dur_points[0].attributes
+
+    tok_points = {
+        dp.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE]: dp
+        for dp in metrics[Meters.LLM_TOKEN_USAGE]
+    }
+    assert tok_points["input"].sum == 50
+    assert tok_points["output"].sum == 20
+
+
+def test_processor_records_error_type_on_failed_duration():
+    reader = InMemoryMetricReader()
+    meter_provider = MeterProvider(metric_readers=[reader])
+    tracer_provider = TracerProvider()
+
+    meter = meter_provider.get_meter(__name__)
+    tracer = tracer_provider.get_tracer(__name__)
+    token_hist, duration_hist = _create_metrics(meter)
+
+    processor = OpenTelemetryTracingProcessor(
+        tracer,
+        token_histogram=token_hist,
+        duration_histogram=duration_hist,
+    )
+
+    span_data = GenerationSpanData(model="gpt-4o-mini")
+    sdk_span = _FakeSpan("trace-metrics-err", span_data)
+    processor.on_span_start(sdk_span)
+    sdk_span.error = {"message": "RateLimitError"}
+    processor.on_span_end(sdk_span)
+
+    metrics = _collect_metrics(reader)
+    dur_points = metrics[Meters.LLM_OPERATION_DURATION]
+    assert len(dur_points) == 1
+    assert dur_points[0].attributes["error.type"] == "RateLimitError"

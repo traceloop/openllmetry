@@ -1012,7 +1012,11 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
                 time.perf_counter() - start_time if start_time is not None else None
             )
             self._end_generation_span(
-                otel_span, span_data, trace_content, duration_s=duration_s
+                otel_span,
+                span_data,
+                trace_content,
+                duration_s=duration_s,
+                error=getattr(span, "error", None),
             )
 
         elif span_data and isinstance(span_data, FunctionSpanData):
@@ -1226,7 +1230,7 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
     # ------------------------------------------------------------------
 
     def _end_generation_span(
-        self, otel_span, span_data, trace_content, duration_s=None
+        self, otel_span, span_data, trace_content, duration_s=None, error=None
     ):
         """Handle on_span_end logic for generation/response spans."""
         input_data = getattr(span_data, "input", [])
@@ -1249,9 +1253,11 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
         if response:
             _extract_response_attributes(otel_span, response, trace_content)
 
-        self._record_generation_metrics(span_data, response, duration_s)
+        self._record_generation_metrics(span_data, response, duration_s, error=error)
 
-    def _record_generation_metrics(self, span_data, response, duration_s):
+    def _record_generation_metrics(
+        self, span_data, response, duration_s, error=None
+    ):
         """Record GenAI duration and token usage histograms for generation/response spans."""
         if self.duration_histogram is None and self.token_histogram is None:
             return
@@ -1260,29 +1266,52 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
             GenAIAttributes.GEN_AI_PROVIDER_NAME: "openai",
             GenAIAttributes.GEN_AI_OPERATION_NAME: GenAIAttributes.GenAiOperationNameValues.CHAT.value,
         }
-        model = (
-            getattr(response, "model", None) if response else None
-        ) or getattr(span_data, "model", None)
-        if model:
-            shared_attrs[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = model
+        request_model = getattr(span_data, "model", None)
+        if request_model:
+            shared_attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] = request_model
+        response_model = getattr(response, "model", None) if response else None
+        if response_model:
+            shared_attrs[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = response_model
 
         if (
             self.duration_histogram is not None
             and duration_s is not None
             and duration_s >= 0
         ):
-            self.duration_histogram.record(duration_s, attributes=shared_attrs)
+            duration_attrs = dict(shared_attrs)
+            if error:
+                error_type = (
+                    error.get("message")
+                    if isinstance(error, dict)
+                    else type(error).__name__
+                )
+                duration_attrs["error.type"] = error_type or "error"
+            self.duration_histogram.record(duration_s, attributes=duration_attrs)
 
-        if self.token_histogram is None or response is None:
+        if self.token_histogram is None:
             return
 
-        usage = getattr(response, "usage", None)
+        usage = (
+            getattr(response, "usage", None) if response is not None else None
+        ) or getattr(span_data, "usage", None)
         if not usage:
             return
 
-        input_tokens = getattr(usage, "input_tokens", None)
-        if input_tokens is None:
-            input_tokens = getattr(usage, "prompt_tokens", None)
+        if isinstance(usage, dict):
+            input_tokens = usage.get("input_tokens")
+            if input_tokens is None:
+                input_tokens = usage.get("prompt_tokens")
+            output_tokens = usage.get("output_tokens")
+            if output_tokens is None:
+                output_tokens = usage.get("completion_tokens")
+        else:
+            input_tokens = getattr(usage, "input_tokens", None)
+            if input_tokens is None:
+                input_tokens = getattr(usage, "prompt_tokens", None)
+            output_tokens = getattr(usage, "output_tokens", None)
+            if output_tokens is None:
+                output_tokens = getattr(usage, "completion_tokens", None)
+
         if input_tokens is not None:
             self.token_histogram.record(
                 input_tokens,
@@ -1292,9 +1321,6 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
                 },
             )
 
-        output_tokens = getattr(usage, "output_tokens", None)
-        if output_tokens is None:
-            output_tokens = getattr(usage, "completion_tokens", None)
         if output_tokens is not None:
             self.token_histogram.record(
                 output_tokens,
