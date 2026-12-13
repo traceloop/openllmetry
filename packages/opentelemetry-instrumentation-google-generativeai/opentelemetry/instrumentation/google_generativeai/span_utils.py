@@ -524,6 +524,15 @@ def _output_messages_from_generate_response(span, response):
     return messages
 
 
+def _contents_as_list(contents):
+    """Normalise non-str `contents` (list, tuple, single Content or dict) to a list."""
+    if isinstance(contents, (list, tuple)):
+        return list(contents)
+    if isinstance(contents, dict) or hasattr(contents, "parts"):
+        return [contents]
+    return []
+
+
 @dont_throw
 async def set_input_attributes(span, args, kwargs, llm_model):
     if not span.is_recording():
