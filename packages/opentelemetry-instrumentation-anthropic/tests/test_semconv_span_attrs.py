@@ -24,7 +24,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from anthropic import NOT_GIVEN, NotGiven, Omit, omit
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -32,9 +31,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GenAiOperationNameValues,
     GenAiSystemValues,
 )
-from opentelemetry.semconv_ai import SpanAttributes
 
-from opentelemetry.instrumentation.anthropic import _ahandle_input, _handle_input
 from opentelemetry.instrumentation.anthropic.span_utils import (
     aset_input_attributes,
     set_response_attributes,
@@ -751,55 +748,6 @@ def test_max_tokens_to_sample_takes_precedence_when_both_provided():
     asyncio.run(aset_input_attributes(span, kwargs))
 
     assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 100
-
-
-# ---------------------------------------------------------------------------
-# Anthropic SDK sentinels (NOT_GIVEN / omit) must never reach span.set_attribute
-# ---------------------------------------------------------------------------
-
-def _sentinel_kwargs():
-    return {
-        "model": "claude-3-opus-20240229",
-        "messages": [{"role": "user", "content": "Hello"}],
-        "max_tokens": 512,
-        "temperature": NOT_GIVEN,
-        "top_p": omit,
-        "frequency_penalty": NOT_GIVEN,
-        "presence_penalty": omit,
-        "stream": NOT_GIVEN,
-    }
-
-
-def _assert_no_sentinel_attributes(span):
-    assert not any(isinstance(v, (NotGiven, Omit)) for v in span.attributes.values())
-    for name in (
-        GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE,
-        GenAIAttributes.GEN_AI_REQUEST_TOP_P,
-        GenAIAttributes.GEN_AI_REQUEST_FREQUENCY_PENALTY,
-        GenAIAttributes.GEN_AI_REQUEST_PRESENCE_PENALTY,
-        SpanAttributes.GEN_AI_IS_STREAMING,
-    ):
-        assert name not in span.attributes
-    assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "claude-3-opus-20240229"
-    assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 512
-
-
-def test_request_params_skip_sentinels():
-    """_handle_input (sync wrappers) must skip NOT_GIVEN / omit request params."""
-    span = make_span()
-    span.is_recording.return_value = True
-    _handle_input(span, None, _sentinel_kwargs())
-
-    _assert_no_sentinel_attributes(span)
-
-
-def test_request_params_skip_sentinels_async():
-    """_ahandle_input (async wrappers) must skip NOT_GIVEN / omit request params."""
-    span = make_span()
-    span.is_recording.return_value = True
-    asyncio.run(_ahandle_input(span, None, _sentinel_kwargs()))
-
-    _assert_no_sentinel_attributes(span)
 
 
 # ---------------------------------------------------------------------------

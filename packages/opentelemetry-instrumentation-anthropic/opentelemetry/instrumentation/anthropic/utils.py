@@ -29,9 +29,23 @@ _SENTINEL_TYPES = tuple(
 
 
 def set_span_attribute(span, name, value):
-    if value is None or value == "" or isinstance(value, _SENTINEL_TYPES):
-        return
-    span.set_attribute(name, value)
+    if value is not None:
+        if value != "":
+            span.set_attribute(name, value)
+    return
+
+
+def strip_sentinels(kwargs):
+    """Return a copy of kwargs without Anthropic SDK sentinels (NOT_GIVEN, omit).
+
+    Callers and frameworks forward these sentinels for unset params. Telemetry
+    must not read them as values: OpenTelemetry rejects them as attributes, and
+    a sentinel passed as tools fails iteration. Only the dict that telemetry
+    reads is filtered; the wrapped call still gets the original kwargs.
+    """
+    if not _SENTINEL_TYPES:
+        return kwargs
+    return {k: v for k, v in kwargs.items() if not isinstance(v, _SENTINEL_TYPES)}
 
 
 def should_send_prompts():

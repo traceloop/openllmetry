@@ -33,6 +33,7 @@ from opentelemetry.instrumentation.anthropic.utils import (
     set_span_attribute,
     shared_metrics_attributes,
     should_emit_events,
+    strip_sentinels,
 )
 from opentelemetry.instrumentation.anthropic.version import __version__
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
@@ -484,6 +485,7 @@ def _create_metrics(meter: Meter):
 
 @dont_throw
 def _handle_input(span: Span, event_logger: Optional[Logger], kwargs):
+    kwargs = strip_sentinels(kwargs)
     if should_emit_events() and event_logger:
         emit_input_events(event_logger, kwargs)
     else:
@@ -494,6 +496,7 @@ def _handle_input(span: Span, event_logger: Optional[Logger], kwargs):
 
 @dont_throw
 async def _ahandle_input(span: Span, event_logger: Optional[Logger], kwargs):
+    kwargs = strip_sentinels(kwargs)
     if should_emit_events() and event_logger:
         emit_input_events(event_logger, kwargs)
     else:
