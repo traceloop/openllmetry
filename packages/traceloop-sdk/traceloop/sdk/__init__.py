@@ -9,13 +9,13 @@ from opentelemetry.sdk.trace import SpanProcessor, ReadableSpan
 from opentelemetry.sdk.trace.sampling import Sampler
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.sdk.metrics.export import MetricExporter
-from opentelemetry.sdk._logs.export import LogExporter
 from opentelemetry.sdk.resources import SERVICE_NAME
 from opentelemetry.propagators.textmap import TextMapPropagator
 from opentelemetry.util.re import parse_env_headers
 
 from traceloop.sdk.images.image_uploader import ImageUploader
 from traceloop.sdk.metrics.metrics import MetricsWrapper
+from traceloop.sdk.logging._compat import LogRecordExporter
 from traceloop.sdk.logging.logging import LoggerWrapper
 from traceloop.sdk.instruments import Instruments
 from traceloop.sdk.config import (
@@ -58,7 +58,7 @@ class Traceloop:
         exporter: Optional[SpanExporter] = None,
         metrics_exporter: MetricExporter = None,
         metrics_headers: Dict[str, str] = None,
-        logging_exporter: LogExporter = None,
+        logging_exporter: LogRecordExporter = None,
         logging_headers: Dict[str, str] = None,
         processor: Optional[Union[SpanProcessor, List[SpanProcessor]]] = None,
         propagator: TextMapPropagator = None,
