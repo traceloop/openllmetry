@@ -22,7 +22,7 @@ from opentelemetry import context as context_api, trace
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_AGENT_NAME,
 )
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, SpanAttributes
 
 from traceloop.sdk.decorators import agent, task, workflow
 
@@ -119,19 +119,48 @@ async def test_async_nested_agent_name_does_not_leak(exporter):
 
 
 def test_agent_name_cleared_after_bare_agent_returns(exporter):
-    """Root cause at the context level: the name is gone once the agent returns."""
+    """Root cause at the context level: the name is gone once the agent returns,
+    so a standalone @task that runs afterwards carries no agent name (#4378)."""
 
     @agent(name="solo")
     def solo_agent():
         _make_child_span("solo.child")
 
+    @task(name="standalone_task")
+    def standalone_task():
+        pass
+
     solo_agent()
 
     # Back at the top level nothing should still be attached.
     assert context_api.get_value("agent_name") is None
+    standalone_task()
 
     by_name = {span.name: span for span in exporter.get_finished_spans()}
     assert by_name["solo.child"].attributes[GEN_AI_AGENT_NAME] == "solo"
+    assert GEN_AI_AGENT_NAME not in by_name["standalone_task.task"].attributes
+
+
+@pytest.mark.asyncio
+async def test_async_agent_name_cleared_after_bare_agent_returns(exporter):
+    """Async version: a standalone async @task after a bare async @agent (#4378)."""
+
+    @agent(name="solo")
+    async def solo_agent():
+        _make_child_span("solo.child")
+
+    @task(name="standalone_task")
+    async def standalone_task():
+        pass
+
+    await solo_agent()
+
+    assert context_api.get_value("agent_name") is None
+    await standalone_task()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert by_name["solo.child"].attributes[GEN_AI_AGENT_NAME] == "solo"
+    assert GEN_AI_AGENT_NAME not in by_name["standalone_task.task"].attributes
 
 
 def test_reentering_same_parent_restores_its_name_between_children(exporter):
@@ -265,6 +294,7 @@ def test_sync_generator_agent_name_does_not_leak_after_exhaustion(exporter):
     _make_child_span("after.plain")
 
     by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert "streamer.agent" in by_name, "agent span never ended"
     assert by_name["stream.child"].attributes[GEN_AI_AGENT_NAME] == "streamer"
     assert GEN_AI_AGENT_NAME not in by_name["after.plain"].attributes
 
@@ -287,44 +317,39 @@ async def test_async_generator_agent_name_does_not_leak_after_exhaustion(exporte
     _make_child_span("aafter.plain")
 
     by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert "astreamer.agent" in by_name, "agent span never ended"
     assert by_name["astream.child"].attributes[GEN_AI_AGENT_NAME] == "astreamer"
     assert GEN_AI_AGENT_NAME not in by_name["aafter.plain"].attributes
 
 
 def test_generator_span_not_current_after_exhaustion(exporter):
-    """_handle_generator re-attaches the span as current (SPAN_KEY) at entry and
-    detaches it on cleanup, so the generator's span is not left current afterwards.
-
-    NOTE: this is a smoke check, not a strict regression guard — with the redundant
-    re-attach left undetached, the surrounding token detach still nets out to the
-    right current span in this harness, so the assertions below pass either way. It
-    documents the intended end state and catches a gross imbalance, but the real
-    protection for the unbalanced attach is the capture+detach in _handle_generator.
+    """_handle_generator attaches the entity context (SPAN_KEY included) only while
+    the generator body runs, so the generator's span is current inside the body
+    and is not left current afterwards.
     """
+
+    seen_in_body = []
 
     @task(name="gen_task")
     def gen_task():
+        seen_in_body.append(trace.get_current_span().get_span_context().span_id)
         yield 1
+        seen_in_body.append(trace.get_current_span().get_span_context().span_id)
         yield 2
 
-    gen = gen_task()
-    gen_obj_span_id = None
-    for item in gen:
-        # While iterating, the generator's span is the current one.
-        gen_obj_span_id = trace.get_current_span().get_span_context().span_id
-    # Generator exhausted -> its span-context re-attach must have been detached, so
-    # it is no longer the current span.
+    assert list(gen_task()) == [1, 2]
     current_after = trace.get_current_span().get_span_context().span_id
-    assert current_after != gen_obj_span_id, (
-        "generator span is still current after exhaustion — the re-attached "
-        "span context was never detached"
-    )
 
-    # And a plain span created afterwards must NOT be parented to the generator.
+    # A plain span created afterwards must NOT be parented to the generator.
     _make_child_span("after.plain")
 
     by_name = {span.name: span for span in exporter.get_finished_spans()}
     gen_span_id = by_name["gen_task.task"].get_span_context().span_id
+    # While the body runs, on every step, the generator's span is the current one.
+    assert seen_in_body == [gen_span_id, gen_span_id]
+    assert current_after != gen_span_id, (
+        "generator span is still current after exhaustion"
+    )
     after = by_name["after.plain"]
     after_parent_id = after.parent.span_id if after.parent else None
     assert after_parent_id != gen_span_id, (
@@ -357,4 +382,627 @@ async def test_async_generator_early_exit_is_clean_under_aclosing(exporter):
 
     _make_child_span("after.aclosing")
     by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert "early_exit.agent" in by_name, "agent span never ended"
     assert GEN_AI_AGENT_NAME not in by_name["after.aclosing"].attributes
+
+
+def _assert_cleanup_ran_inside_agent_span(by_name, agent_span_name, cleanup_span_name, agent_name):
+    agent_span = by_name[agent_span_name]
+    cleanup = by_name[cleanup_span_name]
+    assert cleanup.attributes[GEN_AI_AGENT_NAME] == agent_name
+    assert cleanup.parent.span_id == agent_span.get_span_context().span_id
+    # The user's cleanup finished before the agent span ended.
+    assert cleanup.end_time <= agent_span.end_time
+
+
+def test_sync_generator_agent_name_detached_after_close(exporter):
+    """An explicit close() after one item closes the user's generator inside the
+    agent span, then ends the span and leaves the caller's context clean."""
+
+    @agent(name="streamer")
+    def streaming_agent():
+        try:
+            yield 1
+            yield 2
+        finally:
+            _make_child_span("streamer.cleanup")
+
+    @task(name="after_close")
+    def task_after_close():
+        pass
+
+    gen = streaming_agent()
+    assert next(gen) == 1
+    gen.close()
+
+    assert context_api.get_value("agent_name") is None
+    task_after_close()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert "streamer.agent" in by_name, "agent span never ended"
+    _assert_cleanup_ran_inside_agent_span(by_name, "streamer.agent", "streamer.cleanup", "streamer")
+    assert GEN_AI_AGENT_NAME not in by_name["after_close.task"].attributes
+
+
+@pytest.mark.asyncio
+async def test_async_generator_agent_cleanup_runs_inside_agent_span(exporter):
+    """Async version: aclose() after one item runs the user's cleanup inside the
+    agent span, before the span ends."""
+
+    @agent(name="astreamer")
+    async def streaming_agent():
+        try:
+            yield 1
+            yield 2
+        finally:
+            _make_child_span("astreamer.cleanup")
+
+    gen = streaming_agent()
+    assert await gen.__anext__() == 1
+    await gen.aclose()
+
+    assert context_api.get_value("agent_name") is None
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert "astreamer.agent" in by_name, "agent span never ended"
+    _assert_cleanup_ran_inside_agent_span(by_name, "astreamer.agent", "astreamer.cleanup", "astreamer")
+
+
+def test_sync_generator_agent_closed_before_first_item_does_not_leak(exporter):
+    """Closing or dropping a generator @agent before its first item must not leave
+    its name on the caller's context."""
+
+    @agent(name="never_started")
+    def streaming_agent():
+        yield 1
+
+    @task(name="after_unstarted")
+    def task_after_unstarted():
+        pass
+
+    streaming_agent().close()
+    dropped = streaming_agent()
+    del dropped
+
+    assert context_api.get_value("agent_name") is None
+    task_after_unstarted()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert GEN_AI_AGENT_NAME not in by_name["after_unstarted.task"].attributes
+
+
+@pytest.mark.asyncio
+async def test_async_generator_agent_closed_before_first_item_does_not_leak(exporter):
+    """Async version: aclose() before the first item leaves the context clean."""
+
+    @agent(name="never_started")
+    async def streaming_agent():
+        yield 1
+
+    @task(name="after_unstarted")
+    async def task_after_unstarted():
+        pass
+
+    await streaming_agent().aclose()
+
+    assert context_api.get_value("agent_name") is None
+    await task_after_unstarted()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert GEN_AI_AGENT_NAME not in by_name["after_unstarted.task"].attributes
+
+
+def test_two_open_generator_agents_keep_their_own_names(exporter):
+    """Two generator @agents created up front, then consumed one after the other
+    and interleaved: each body sees its own name and neither name leaks."""
+
+    @agent(name="agent_a")
+    def agent_a():
+        _make_child_span("a.step1")
+        yield 1
+        _make_child_span("a.step2")
+        yield 2
+
+    @agent(name="agent_b")
+    def agent_b():
+        _make_child_span("b.step1")
+        yield 1
+        _make_child_span("b.step2")
+        yield 2
+
+    @task(name="after_both")
+    def task_after_both():
+        pass
+
+    # Consumed one after the other (the reported case).
+    a, b = agent_a(), agent_b()
+    assert list(a) == [1, 2]
+    assert list(b) == [1, 2]
+    assert context_api.get_value("agent_name") is None
+
+    # Interleaved steps.
+    a, b = agent_a(), agent_b()
+    next(a)
+    next(b)
+    assert list(a) == [2]
+    assert list(b) == [2]
+    assert context_api.get_value("agent_name") is None
+
+    task_after_both()
+
+    spans = exporter.get_finished_spans()
+    for span in spans:
+        if span.name.startswith("a.step"):
+            assert span.attributes[GEN_AI_AGENT_NAME] == "agent_a"
+        elif span.name.startswith("b.step"):
+            assert span.attributes[GEN_AI_AGENT_NAME] == "agent_b"
+    assert sum(span.name.endswith(".step2") for span in spans) == 4
+    after = next(span for span in spans if span.name == "after_both.task")
+    assert GEN_AI_AGENT_NAME not in after.attributes
+
+
+@pytest.mark.asyncio
+async def test_async_two_open_generator_agents_keep_their_own_names(exporter):
+    """Async version: two generator @agents created up front, consumed in turn."""
+
+    @agent(name="agent_a")
+    async def agent_a():
+        _make_child_span("a.step")
+        yield 1
+
+    @agent(name="agent_b")
+    async def agent_b():
+        _make_child_span("b.step")
+        yield 1
+
+    a, b = agent_a(), agent_b()
+    assert [item async for item in a] == [1]
+    assert [item async for item in b] == [1]
+
+    assert context_api.get_value("agent_name") is None
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert by_name["a.step"].attributes[GEN_AI_AGENT_NAME] == "agent_a"
+    assert by_name["b.step"].attributes[GEN_AI_AGENT_NAME] == "agent_b"
+
+
+def test_sync_generator_agent_iterated_in_fresh_context_copies(exporter):
+    """Each next() runs in a fresh copy of the caller's context, as Starlette's
+    iterate_in_threadpool does for a sync StreamingResponse. Every step of the
+    body must still run inside the agent span and carry the agent name."""
+    import contextvars
+
+    @agent(name="streamer")
+    def streaming_agent():
+        _make_child_span("step1")
+        yield 1
+        _make_child_span("step2")
+        yield 2
+
+    base = contextvars.copy_context()
+    gen = base.run(streaming_agent)
+    items = []
+    while True:
+        try:
+            items.append(base.copy().run(next, gen))
+        except StopIteration:
+            break
+
+    assert items == [1, 2]
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    agent_span_id = by_name["streamer.agent"].get_span_context().span_id
+    for step in ("step1", "step2"):
+        assert by_name[step].attributes[GEN_AI_AGENT_NAME] == "streamer"
+        assert by_name[step].parent.span_id == agent_span_id
+
+
+# --- Issue #4378: @task spans after a completed @agent ------------------------
+
+
+def test_sibling_task_after_agent_in_workflow_has_no_agent_name(exporter):
+    """A sibling @task after an @agent keeps the workflow name, not the agent name."""
+
+    @agent(name="planner")
+    def planner_agent():
+        _make_child_span("planner.child")
+
+    @task(name="after_agent")
+    def task_after_agent():
+        pass
+
+    @workflow(name="rag")
+    def rag_workflow():
+        planner_agent()
+        task_after_agent()
+
+    rag_workflow()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    after = by_name["after_agent.task"]
+
+    assert by_name["planner.child"].attributes[GEN_AI_AGENT_NAME] == "planner"
+    assert after.attributes[SpanAttributes.TRACELOOP_WORKFLOW_NAME] == "rag"
+    assert GEN_AI_AGENT_NAME not in after.attributes
+
+
+@pytest.mark.asyncio
+async def test_async_sibling_task_after_agent_in_workflow_has_no_agent_name(exporter):
+    """Async version of the issue's workflow reproduction."""
+
+    @agent(name="planner")
+    async def planner_agent():
+        _make_child_span("planner.child")
+
+    @task(name="after_agent")
+    async def task_after_agent():
+        pass
+
+    @workflow(name="rag")
+    async def rag_workflow():
+        await planner_agent()
+        await task_after_agent()
+
+    await rag_workflow()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    after = by_name["after_agent.task"]
+
+    assert by_name["planner.child"].attributes[GEN_AI_AGENT_NAME] == "planner"
+    assert after.attributes[SpanAttributes.TRACELOOP_WORKFLOW_NAME] == "rag"
+    assert GEN_AI_AGENT_NAME not in after.attributes
+
+
+class _AgentError(Exception):
+    pass
+
+
+def test_agent_name_detached_after_agent_raises(exporter):
+    """The error exit detaches the agent name before re-raising."""
+
+    @agent(name="failing")
+    def failing_agent():
+        raise _AgentError("boom")
+
+    @task(name="after_error")
+    def task_after_error():
+        pass
+
+    with pytest.raises(_AgentError, match="boom"):
+        failing_agent()
+
+    assert context_api.get_value("agent_name") is None
+    task_after_error()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert by_name["failing.agent"].status.status_code == trace.StatusCode.ERROR
+    assert GEN_AI_AGENT_NAME not in by_name["after_error.task"].attributes
+
+
+@pytest.mark.asyncio
+async def test_async_agent_name_detached_after_agent_raises(exporter):
+    """The async error exit detaches the agent name before re-raising."""
+
+    @agent(name="failing")
+    async def failing_agent():
+        raise _AgentError("boom")
+
+    @task(name="after_error")
+    async def task_after_error():
+        pass
+
+    with pytest.raises(_AgentError, match="boom"):
+        await failing_agent()
+
+    assert context_api.get_value("agent_name") is None
+    await task_after_error()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert by_name["failing.agent"].status.status_code == trace.StatusCode.ERROR
+    assert GEN_AI_AGENT_NAME not in by_name["after_error.task"].attributes
+
+
+def test_agent_name_detached_after_generator_agent_raises(exporter):
+    """A @agent generator that raises mid-iteration hits _handle_generator's
+    except branch: the span is marked ERROR and the agent name is detached."""
+
+    @agent(name="failing_stream")
+    def failing_stream():
+        yield 1
+        raise _AgentError("boom")
+
+    @task(name="after_stream_error")
+    def task_after_stream_error():
+        pass
+
+    gen = failing_stream()
+    assert next(gen) == 1
+    with pytest.raises(_AgentError, match="boom"):
+        next(gen)
+
+    assert context_api.get_value("agent_name") is None
+    task_after_stream_error()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert by_name["failing_stream.agent"].status.status_code == trace.StatusCode.ERROR
+    assert GEN_AI_AGENT_NAME not in by_name["after_stream_error.task"].attributes
+
+
+@pytest.mark.asyncio
+async def test_async_agent_name_detached_after_generator_agent_raises(exporter):
+    """Async version: _ahandle_generator's except branch marks the span ERROR and
+    detaches the agent name."""
+
+    @agent(name="failing_stream")
+    async def failing_stream():
+        yield 1
+        raise _AgentError("boom")
+
+    @task(name="after_stream_error")
+    async def task_after_stream_error():
+        pass
+
+    gen = failing_stream()
+    assert await gen.__anext__() == 1
+    with pytest.raises(_AgentError, match="boom"):
+        await gen.__anext__()
+
+    assert context_api.get_value("agent_name") is None
+    await task_after_stream_error()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert by_name["failing_stream.agent"].status.status_code == trace.StatusCode.ERROR
+    assert GEN_AI_AGENT_NAME not in by_name["after_stream_error.task"].attributes
+
+
+# --- Context set inside a generator step, and set by the caller between steps --
+
+
+def test_sync_generator_keeps_context_set_by_its_body_across_yield(exporter):
+    """Context the generator body attaches (association properties, a span that
+    stays open across a ``yield``) is still current when the body resumes."""
+    from traceloop.sdk import Traceloop
+
+    tracer = trace.get_tracer(__name__)
+
+    @agent(name="streamer")
+    def streaming_agent():
+        Traceloop.set_association_properties({"user_id": "u-1"})
+        with tracer.start_as_current_span("nested"):
+            yield 1
+            _make_child_span("after_yield")
+        yield 2
+
+    assert list(streaming_agent()) == [1, 2]
+    assert context_api.get_value("agent_name") is None
+    assert context_api.get_value("association_properties") is None
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    after_yield = by_name["after_yield"]
+    assert after_yield.parent.span_id == by_name["nested"].get_span_context().span_id
+    assert after_yield.attributes[GEN_AI_AGENT_NAME] == "streamer"
+    assert (
+        after_yield.attributes[f"{SpanAttributes.TRACELOOP_ASSOCIATION_PROPERTIES}.user_id"]
+        == "u-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_async_generator_keeps_context_set_by_its_body_across_yield(exporter):
+    """Async version: body-attached context survives a ``yield``."""
+    from traceloop.sdk import Traceloop
+
+    tracer = trace.get_tracer(__name__)
+
+    @agent(name="astreamer")
+    async def streaming_agent():
+        Traceloop.set_association_properties({"user_id": "u-1"})
+        with tracer.start_as_current_span("nested"):
+            yield 1
+            _make_child_span("after_yield")
+        yield 2
+
+    assert [item async for item in streaming_agent()] == [1, 2]
+    assert context_api.get_value("agent_name") is None
+    assert context_api.get_value("association_properties") is None
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    after_yield = by_name["after_yield"]
+    assert after_yield.parent.span_id == by_name["nested"].get_span_context().span_id
+    assert after_yield.attributes[GEN_AI_AGENT_NAME] == "astreamer"
+    assert (
+        after_yield.attributes[f"{SpanAttributes.TRACELOOP_ASSOCIATION_PROPERTIES}.user_id"]
+        == "u-1"
+    )
+
+
+def _suppressed_step(seen):
+    seen.append(
+        (
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY),
+            context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY),
+        )
+    )
+
+
+def _suppress():
+    ctx = context_api.set_value(context_api._SUPPRESS_INSTRUMENTATION_KEY, True)
+    ctx = context_api.set_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, True, ctx)
+    return context_api.attach(ctx)
+
+
+def test_sync_generator_sees_suppression_set_after_it_was_created(exporter):
+    """Suppression the caller sets between creating the generator and a step is
+    visible to that step only."""
+    seen = []
+
+    @agent(name="streamer")
+    def streaming_agent():
+        _suppressed_step(seen)
+        yield 1
+        _suppressed_step(seen)
+        yield 2
+
+    gen = streaming_agent()
+    token = _suppress()
+    assert next(gen) == 1
+    context_api.detach(token)
+    assert next(gen) == 2
+    gen.close()
+
+    assert seen == [(True, True), (None, None)]
+
+
+@pytest.mark.asyncio
+async def test_async_generator_sees_suppression_set_after_it_was_created(exporter):
+    """Async version: caller-set suppression is visible to that step only."""
+    seen = []
+
+    @agent(name="astreamer")
+    async def streaming_agent():
+        _suppressed_step(seen)
+        yield 1
+        _suppressed_step(seen)
+        yield 2
+
+    gen = streaming_agent()
+    assert await gen.__anext__() == 1
+    token = _suppress()
+    assert await gen.__anext__() == 2
+    context_api.detach(token)
+    await gen.aclose()
+
+    assert seen == [(None, None), (True, True)]
+
+
+@pytest.mark.asyncio
+async def test_async_generator_agents_interleaved_in_one_task(exporter):
+    """Two async generator @agents stepped alternately in the same task: each
+    step sees its own agent, and the caller's context is clean between steps."""
+
+    @agent(name="agent_a")
+    async def agent_a():
+        _make_child_span("a.step1")
+        yield 1
+        _make_child_span("a.step2")
+        yield 2
+
+    @agent(name="agent_b")
+    async def agent_b():
+        _make_child_span("b.step1")
+        yield 1
+        _make_child_span("b.step2")
+        yield 2
+
+    @task(name="after_both")
+    async def task_after_both():
+        pass
+
+    a, b = agent_a(), agent_b()
+    for gen in (a, b, a, b):
+        await gen.__anext__()
+        assert context_api.get_value("agent_name") is None
+    for gen in (a, b):
+        with pytest.raises(StopAsyncIteration):
+            await gen.__anext__()
+    assert context_api.get_value("agent_name") is None
+    await task_after_both()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    for step in ("a.step1", "a.step2"):
+        assert by_name[step].attributes[GEN_AI_AGENT_NAME] == "agent_a"
+        assert by_name[step].parent.span_id == by_name["agent_a.agent"].get_span_context().span_id
+    for step in ("b.step1", "b.step2"):
+        assert by_name[step].attributes[GEN_AI_AGENT_NAME] == "agent_b"
+        assert by_name[step].parent.span_id == by_name["agent_b.agent"].get_span_context().span_id
+    assert GEN_AI_AGENT_NAME not in by_name["after_both.task"].attributes
+
+
+# --- Span lifecycle edge cases -------------------------------------------------
+
+
+def test_sync_generator_agent_span_ends_when_closed_or_dropped_unstarted(exporter):
+    """The sync agent span starts at call time, so closing or dropping the
+    generator before its first item must still end it."""
+
+    @agent(name="never_started")
+    def streaming_agent():
+        yield 1
+
+    streaming_agent().close()
+    assert [span.name for span in exporter.get_finished_spans()] == ["never_started.agent"]
+
+    exporter.clear()
+    dropped = streaming_agent()
+    del dropped
+    assert [span.name for span in exporter.get_finished_spans()] == ["never_started.agent"]
+
+
+def test_sync_generator_cleanup_error_is_recorded(exporter):
+    """An exception raised by the generator's own cleanup on close() is recorded
+    on the agent span and re-raised."""
+
+    @agent(name="bad_cleanup")
+    def streaming_agent():
+        try:
+            yield 1
+            yield 2
+        finally:
+            raise _AgentError("cleanup failed")
+
+    gen = streaming_agent()
+    assert next(gen) == 1
+    with pytest.raises(_AgentError, match="cleanup failed"):
+        gen.close()
+
+    assert context_api.get_value("agent_name") is None
+    span = next(s for s in exporter.get_finished_spans() if s.name == "bad_cleanup.agent")
+    assert span.status.status_code == trace.StatusCode.ERROR
+    assert any(event.name == "exception" for event in span.events)
+
+
+@pytest.mark.asyncio
+async def test_async_generator_cleanup_error_is_recorded(exporter):
+    """Async version: an exception raised by the generator's cleanup on aclose()
+    is recorded on the agent span and re-raised."""
+
+    @agent(name="bad_cleanup")
+    async def streaming_agent():
+        try:
+            yield 1
+            yield 2
+        finally:
+            raise _AgentError("cleanup failed")
+
+    gen = streaming_agent()
+    assert await gen.__anext__() == 1
+    with pytest.raises(_AgentError, match="cleanup failed"):
+        await gen.aclose()
+
+    assert context_api.get_value("agent_name") is None
+    span = next(s for s in exporter.get_finished_spans() if s.name == "bad_cleanup.agent")
+    assert span.status.status_code == trace.StatusCode.ERROR
+    assert any(event.name == "exception" for event in span.events)
+
+
+@pytest.mark.asyncio
+async def test_async_generator_agent_abandoned_without_aclose_does_not_leak(exporter):
+    """Breaking out of an async generator @agent without aclose() leaves the
+    caller's context clean: nothing stays attached between steps."""
+
+    @agent(name="abandoned")
+    async def streaming_agent():
+        yield 1
+        yield 2
+
+    @task(name="after_abandon")
+    async def task_after_abandon():
+        pass
+
+    async for _ in streaming_agent():
+        break
+
+    assert context_api.get_value("agent_name") is None
+    await task_after_abandon()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert GEN_AI_AGENT_NAME not in by_name["after_abandon.task"].attributes
