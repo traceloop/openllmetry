@@ -69,6 +69,33 @@ OPERATION_NAME = GenAiOperationNameValues.CHAT
 
 logger = logging.getLogger(__name__)
 
+# Request arguments the OpenAI SDK accepts as any iterable. The
+# instrumentation consumes these while recording request content, so one-shot
+# iterables (generators, map() objects, iter() results) are materialized once
+# and written back into kwargs before the wrapped call runs — otherwise the
+# SDK receives an exhausted iterator and sends an empty request (see #4537).
+_ONE_SHOT_ITERABLE_ARGS = ("messages", "tools", "functions")
+
+
+def _materialize_one_shot_iterables(kwargs):
+    """Materialize one-shot iterables in ``kwargs`` once, in place.
+
+    Lists, tuples and other re-iterable values are left untouched; only true
+    iterators (``iter(value) is value``, e.g. generators, ``map`` objects)
+    are replaced with the materialized list so both the span recording and
+    the wrapped SDK call see the same items.
+    """
+    for key in _ONE_SHOT_ITERABLE_ARGS:
+        value = kwargs.get(key)
+        if value is None:
+            continue
+        try:
+            is_one_shot = iter(value) is value
+        except TypeError:
+            continue
+        if is_one_shot:
+            kwargs[key] = list(value)
+
 
 @_with_chat_telemetry_wrapper
 def chat_wrapper(
@@ -285,6 +312,9 @@ def _materialize_one_shot_iterables(kwargs):
 
 @dont_throw
 async def _handle_request(span, kwargs, instance):
+    # Materialize one-shot iterables before anything consumes them, so the
+    # wrapped call receives the same items the instrumentation records (#4537).
+    _materialize_one_shot_iterables(kwargs)
     _set_request_attributes(span, kwargs, instance)
     _set_client_attributes(span, instance)
     if should_emit_events():
