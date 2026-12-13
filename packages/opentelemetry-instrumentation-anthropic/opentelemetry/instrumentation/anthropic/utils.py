@@ -7,6 +7,7 @@ import threading
 import traceback
 from importlib.metadata import version
 
+import anthropic
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.anthropic.config import Config
 from opentelemetry.semconv._incubating.attributes import (
@@ -19,12 +20,18 @@ _PYDANTIC_VERSION = version("pydantic")
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
+# Older anthropic SDKs do not export every sentinel type, so resolve them defensively
+_SENTINEL_TYPES = tuple(
+    getattr(anthropic, name)
+    for name in ("NotGiven", "Omit")
+    if hasattr(anthropic, name)
+)
+
 
 def set_span_attribute(span, name, value):
-    if value is not None:
-        if value != "":
-            span.set_attribute(name, value)
-    return
+    if value is None or value == "" or isinstance(value, _SENTINEL_TYPES):
+        return
+    span.set_attribute(name, value)
 
 
 def should_send_prompts():
