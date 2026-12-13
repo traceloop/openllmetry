@@ -17,6 +17,12 @@ from traceloop.sdk.datasets.model import (
 )
 
 
+def test_attachment_accepts_empty_in_memory_data():
+    attachment = Attachment(data=b"")
+    assert attachment._get_file_data() == b""
+    assert attachment._get_file_size() == 0
+
+
 @pytest.mark.vcr
 def test_create_dataset_with_external_attachments(datasets):
     """Test creating dataset with ExternalAttachment objects in rows."""

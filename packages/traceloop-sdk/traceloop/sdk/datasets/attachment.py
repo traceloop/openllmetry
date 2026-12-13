@@ -40,9 +40,9 @@ class Attachment:
         thumbnail_data: Optional[bytes] = None,
     ):
         # Validate input
-        if file_path and data:
+        if file_path and data is not None:
             raise ValueError("Cannot provide both file_path and data")
-        if not file_path and not data:
+        if not file_path and data is None:
             raise ValueError("Must provide either file_path or data")
 
         self.file_path = file_path
