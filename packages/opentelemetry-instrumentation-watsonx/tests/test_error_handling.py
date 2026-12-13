@@ -15,7 +15,7 @@ import types
 
 import pytest
 from opentelemetry.instrumentation.watsonx import WatsonxInstrumentor
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace.status import StatusCode
@@ -71,6 +71,11 @@ def _stub_module(name, **attributes):
 
 @pytest.fixture
 def raising_model_inference(monkeypatch):
+    # Another fixture (e.g. tests/metrics/conftest.py) may already have instrumented the
+    # real SDK classes. BaseInstrumentor would then short-circuit on the next instrument()
+    # call and leave our stubs unwrapped, so drop any existing instrumentation first.
+    WatsonxInstrumentor().uninstrument()
+
     # One class per wrapped module path: sharing a class would double-wrap it.
     model_inference = _raising_model_inference()
     legacy_model_inference = _raising_model_inference()
@@ -167,3 +172,42 @@ def test_generate_text_stream_failure_during_iteration_sets_span_status(
             pass
 
     _assert_error_span(_error_span(exporter, "watsonx.generate_text_stream"))
+
+
+class _FailingSpanProcessor(SpanProcessor):
+    """SpanProcessor that blows up while ending a span."""
+
+    def on_start(self, span, parent_context=None):
+        pass
+
+    def on_end(self, span):
+        raise ValueError("span processor failed")
+
+    def shutdown(self):
+        pass
+
+    def force_flush(self, timeout_millis=None):
+        return True
+
+
+def test_failing_span_processor_does_not_mask_the_provider_error(
+    raising_model_inference, monkeypatch
+):
+    monkeypatch.setattr(
+        WatsonxInstrumentor, "instrumentation_dependencies", lambda self: ()
+    )
+
+    # Create the instance before instrumenting so the `model_init` span (which ends on the
+    # success path) never goes through the failing processor.
+    model_inference = raising_model_inference()
+
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(_FailingSpanProcessor())
+
+    instrumentor = WatsonxInstrumentor()
+    instrumentor.instrument(tracer_provider=tracer_provider)
+    try:
+        with pytest.raises(RuntimeError, match=ERROR_MESSAGE):
+            model_inference.generate("Tell me a joke")
+    finally:
+        instrumentor.uninstrument()

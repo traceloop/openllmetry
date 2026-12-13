@@ -121,6 +121,12 @@ def _set_error_attributes(span, exception):
     span.set_status(Status(StatusCode.ERROR, str(exception)))
 
 
+@dont_throw
+def _end_span(span):
+    """End the span without letting a failing SpanProcessor mask the provider error."""
+    span.end()
+
+
 def _set_api_attributes(span):
     if not span.is_recording():
         return
@@ -411,7 +417,7 @@ def _build_and_set_stream_response(
                 yield item["results"][0]["generated_text"]
     except Exception as e:
         _set_error_attributes(span, e)
-        span.end()
+        _end_span(span)
         raise
 
     shared_attributes = _metric_shared_attributes(
@@ -622,7 +628,7 @@ def _wrap(
             exception_counter.add(1, attributes=attributes)
 
         _set_error_attributes(span, e)
-        span.end()
+        _end_span(span)
 
         raise
     if "generate" in name:
