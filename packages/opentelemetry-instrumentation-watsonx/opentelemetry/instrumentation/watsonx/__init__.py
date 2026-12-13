@@ -3,6 +3,7 @@
 import logging
 import os
 import time
+import traceback
 import types
 import warnings
 from typing import Collection, Optional, Union
@@ -111,14 +112,39 @@ def _set_span_attribute(span, name, value):
     return
 
 
+def _frames_without_content(exception):
+    """The exception's stack as file, line and function, without the source lines."""
+    return "\n".join(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(exception.__traceback__)
+    )
+
+
 @dont_throw
 def _set_error_attributes(span, exception):
-    """Mark the span as failed: `error.type`, `exception` event and ERROR status."""
+    """Mark the span as failed: `error.type`, `exception` event and ERROR status.
+
+    The exception message and the frames' source lines can quote the request or
+    the provider's answer back, so they are only recorded when content capture is
+    enabled; the type, the escaped flag and the frames themselves are kept either
+    way. The status description follows the same switch.
+    """
     if not span.is_recording():
         return
     span.set_attribute(ERROR_TYPE, exception.__class__.__name__)
-    span.record_exception(exception)
-    span.set_status(Status(StatusCode.ERROR, str(exception)))
+    if should_send_prompts():
+        span.record_exception(exception, escaped=True)
+        span.set_status(Status(StatusCode.ERROR, str(exception)))
+    else:
+        span.record_exception(
+            exception,
+            escaped=True,
+            attributes={
+                "exception.message": "",
+                "exception.stacktrace": _frames_without_content(exception),
+            },
+        )
+        span.set_status(Status(StatusCode.ERROR))
 
 
 @dont_throw

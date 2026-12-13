@@ -157,6 +157,28 @@ def test_generate_text_stream_error_sets_span_status(exporter, raising_model_inf
     _assert_error_span(_error_span(exporter, "watsonx.generate_text_stream"))
 
 
+def test_error_withholds_exception_content_when_capture_is_off(
+    exporter, raising_model_inference, monkeypatch
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "False")
+
+    with pytest.raises(RuntimeError):
+        raising_model_inference().generate("Tell me a joke")
+
+    span = _error_span(exporter, "watsonx.generate")
+    event = [event for event in span.events if event.name == "exception"][0]
+    # The provider's error text can quote the request back: withheld when off...
+    assert event.attributes["exception.message"] == ""
+    assert ERROR_MESSAGE not in event.attributes["exception.stacktrace"]
+    # ...while the debugging essentials stay.
+    assert event.attributes["exception.type"] == "RuntimeError"
+    assert event.attributes["exception.escaped"] in (True, "True")
+    assert 'File "' in event.attributes["exception.stacktrace"]
+    assert span.attributes.get("error.type") == "RuntimeError"
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description is None
+
+
 def test_generate_text_stream_failure_during_iteration_sets_span_status(
     exporter, raising_model_inference
 ):
