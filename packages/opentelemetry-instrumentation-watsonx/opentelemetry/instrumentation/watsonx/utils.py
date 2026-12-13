@@ -37,7 +37,16 @@ def dont_throw(func):
                 traceback.format_exc(),
             )
             if Config.exception_logger:
-                Config.exception_logger(e)
+                # The hook is user code: letting it raise would turn a swallowed
+                # tracing failure back into an exception the caller must handle.
+                try:
+                    Config.exception_logger(e)
+                except Exception:
+                    logger.debug(
+                        "OpenLLMetry exception logger failed in %s, error: %s",
+                        func.__name__,
+                        traceback.format_exc(),
+                    )
 
     return wrapper
 

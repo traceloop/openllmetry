@@ -233,3 +233,19 @@ def test_failing_span_processor_does_not_mask_the_provider_error(
             model_inference.generate("Tell me a joke")
     finally:
         instrumentor.uninstrument()
+
+def test_dont_throw_survives_a_failing_exception_logger(monkeypatch):
+    """`Config.exception_logger` is user code: a raise from it must stay swallowed."""
+    from opentelemetry.instrumentation.watsonx.config import Config
+    from opentelemetry.instrumentation.watsonx.utils import dont_throw
+
+    def raise_from_hook(exc):
+        raise ValueError("exception logger failed")
+
+    monkeypatch.setattr(Config, "exception_logger", raise_from_hook)
+
+    @dont_throw
+    def traced_but_failing():
+        raise RuntimeError("instrumentation failed")
+
+    traced_but_failing()
