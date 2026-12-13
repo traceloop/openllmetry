@@ -3,6 +3,7 @@
 import logging
 import os
 import time
+import traceback
 from typing import Collection, Union
 
 from opentelemetry._logs import Logger, get_logger
@@ -33,7 +34,8 @@ from opentelemetry.instrumentation.writer.span_utils import (
 from opentelemetry.instrumentation.writer.utils import (
     dont_throw, enhance_list_size, error_metrics_attributes,
     initialize_accumulated_response, initialize_choice, initialize_tool_call,
-    request_type_by_method, response_attributes, should_emit_events)
+    request_type_by_method, response_attributes, should_emit_events,
+    should_send_prompts)
 from opentelemetry.instrumentation.writer.version import __version__
 
 logger = logging.getLogger(__name__)
@@ -74,13 +76,47 @@ def is_streaming_response(response):
     return isinstance(response, (Stream, AsyncStream))
 
 
+def _frames_without_content(exception):
+    """The exception's stack as file, line and function, without the source lines."""
+    return "\n".join(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(exception.__traceback__)
+    )
+
+
+def _error_status(description):
+    """An ERROR status whose description (the provider's error text) only travels
+
+    when content capture is on. The status code itself is not content.
+    """
+    if should_send_prompts():
+        return Status(StatusCode.ERROR, description)
+    return Status(StatusCode.ERROR)
+
+
 @dont_throw
 def _set_span_error(span, exception):
-    """Record the failure on the span: exception event, error.type and ERROR status."""
+    """Record the failure on the span: exception event, error.type and ERROR status.
+
+    The exception message and the frames' source lines can quote the request or
+    the provider's answer back, so they are only recorded when content capture is
+    enabled; the exception type, the escaped flag and the frames themselves are
+    kept either way.
+    """
     span.set_attribute(ERROR_TYPE, type(exception).__name__)
-    span.record_exception(exception, escaped=True)
+    if should_send_prompts():
+        span.record_exception(exception, escaped=True)
+    else:
+        span.record_exception(
+            exception,
+            escaped=True,
+            attributes={
+                "exception.message": "",
+                "exception.stacktrace": _frames_without_content(exception),
+            },
+        )
     if span.is_recording():
-        span.set_status(Status(StatusCode.ERROR))
+        span.set_status(_error_status(str(exception)))
 
 
 @dont_throw

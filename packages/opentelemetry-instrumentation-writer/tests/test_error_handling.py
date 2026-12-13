@@ -5,10 +5,15 @@ exception event and the ``error.type`` attribute were missing, so the failure
 looked like a generic errored call and the exception itself was lost.
 """
 
+import contextlib
+
 import httpx
 import pytest
+from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.trace import StatusCode
-from writerai import AsyncWriter, Writer
+from writerai import AsyncWriter, InternalServerError, Writer
+
+from opentelemetry.instrumentation.writer import WriterInstrumentor
 
 ERROR_TYPE = "error.type"
 
@@ -77,3 +82,71 @@ async def test_async_chat_error_records_exception_and_error_type(
         await client.chat.chat(**_chat_kwargs())
 
     _assert_error_span(span_exporter, type(exc_info.value).__name__)
+
+
+def test_chat_error_withholds_exception_content_when_capture_is_off(
+    monkeypatch, instrument_legacy, span_exporter
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "False")
+    client = Writer(
+        api_key="test_api_key",
+        http_client=httpx.Client(transport=httpx.MockTransport(_error_response)),
+        max_retries=0,
+    )
+
+    with pytest.raises(Exception):
+        client.chat.chat(**_chat_kwargs())
+
+    span = span_exporter.get_finished_spans()[0]
+    event = [e for e in span.events if e.name == "exception"][0]
+    # The provider's error text can quote the request back, so it is withheld...
+    assert event.attributes["exception.message"] == ""
+    assert "Error code: 500" not in event.attributes["exception.stacktrace"]
+    # ...while the parts needed to debug stay: type, frames, error.type, ERROR.
+    assert event.attributes["exception.type"].rsplit(".", 1)[-1] == "InternalServerError"
+    assert 'File "' in event.attributes["exception.stacktrace"]
+    assert span.attributes.get(ERROR_TYPE) == "InternalServerError"
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description is None
+
+
+class _FailingSpanProcessor(SpanProcessor):
+    def on_end(self, span):
+        raise ValueError("span processor failed")
+
+
+@contextlib.contextmanager
+def _instrument_with_failing_processor():
+    provider = TracerProvider()
+    provider.add_span_processor(_FailingSpanProcessor())
+    instrumentor = WriterInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    try:
+        yield
+    finally:
+        instrumentor.uninstrument()
+
+
+def test_failing_span_processor_does_not_mask_the_provider_error():
+    client = Writer(
+        api_key="test_api_key",
+        http_client=httpx.Client(transport=httpx.MockTransport(_error_response)),
+        max_retries=0,
+    )
+
+    with _instrument_with_failing_processor():
+        with pytest.raises(InternalServerError):
+            client.chat.chat(**_chat_kwargs())
+
+
+@pytest.mark.asyncio
+async def test_failing_span_processor_does_not_mask_the_provider_error_async():
+    client = AsyncWriter(
+        api_key="test_api_key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(_error_response)),
+        max_retries=0,
+    )
+
+    with _instrument_with_failing_processor():
+        with pytest.raises(InternalServerError):
+            await client.chat.chat(**_chat_kwargs())
