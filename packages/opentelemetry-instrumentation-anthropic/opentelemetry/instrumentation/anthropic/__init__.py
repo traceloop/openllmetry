@@ -462,6 +462,10 @@ def _while_instrumented(wrapper):
     The SDK caches with_raw_response / with_streaming_response accessors on each
     resource, and they keep the bound wrapper they were built with, which
     unwrapping the class does not reach.
+
+    Such an accessor keeps that old wrapper after instrument() runs again, so if
+    instrument() is given a different tracer or meter provider, calls through an
+    accessor cached before uninstrument() still report to the old providers.
     """
 
     def gate(wrapped, instance, args, kwargs):
