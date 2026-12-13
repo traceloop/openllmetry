@@ -1062,6 +1062,31 @@ def test_streaming_finish_reason_none_does_not_set_span_attr():
     assert GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS not in span.attributes
 
 
+@pytest.mark.parametrize("trace_content", ["true", "false"])
+def test_streaming_empty_content_finish_reasons_from_message_delta(trace_content):
+    """A streamed turn with no content blocks still carries its stop_reason on
+    message_delta; it must be recorded as gen_ai.response.finish_reasons."""
+    from opentelemetry.instrumentation.anthropic.streaming import (
+        _handle_streaming_response,
+        _process_response_item,
+    )
+
+    os.environ[TRACELOOP_TRACE_CONTENT] = trace_content
+    complete_response = {"events": [], "model": "", "usage": {}, "id": ""}
+    message_delta = SimpleNamespace(
+        type="message_delta",
+        delta=SimpleNamespace(stop_reason="end_turn"),
+        usage={"output_tokens": 4},
+    )
+    _process_response_item(message_delta, complete_response)
+
+    span = make_span()
+    _handle_streaming_response(span, None, complete_response)
+
+    assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ["stop"]
+    assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in span.attributes
+
+
 # ---------------------------------------------------------------------------
 # P2 #1 — Streaming: unknown block types (e.g. redacted_thinking) must be skipped
 # ---------------------------------------------------------------------------
