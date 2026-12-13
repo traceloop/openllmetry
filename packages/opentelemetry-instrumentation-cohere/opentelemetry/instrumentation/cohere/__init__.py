@@ -1,6 +1,7 @@
 """OpenTelemetry Cohere instrumentation"""
 
 import logging
+import traceback
 from typing import Collection, Union
 
 from opentelemetry import context as context_api
@@ -22,7 +23,11 @@ from opentelemetry.instrumentation.cohere.streaming import (
     process_chat_v2_streaming_response,
     aprocess_chat_v2_streaming_response,
 )
-from opentelemetry.instrumentation.cohere.utils import dont_throw, should_emit_events
+from opentelemetry.instrumentation.cohere.utils import (
+    dont_throw,
+    should_emit_events,
+    should_send_prompts,
+)
 from opentelemetry.instrumentation.cohere.version import __version__
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import (
@@ -32,6 +37,7 @@ from opentelemetry.instrumentation.utils import (
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     LLMRequestTypeValues,
@@ -43,6 +49,48 @@ from wrapt import wrap_function_wrapper
 logger = logging.getLogger(__name__)
 
 _instruments = ("cohere >=4.2.7, <6",)
+
+
+def _frames_without_content(exception):
+    """The exception's stack as file, line and function, without the source lines."""
+    return "\n".join(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(exception.__traceback__)
+    )
+
+
+@dont_throw
+def _set_span_error(span, exception):
+    """Mark the span as failed: `error.type`, `exception` event and ERROR status.
+
+    The exception message and the frames' source lines can quote the request or
+    the provider's answer back, so they are only recorded when content capture is
+    enabled; the type, the escaped flag and the frames themselves are kept either
+    way. The status description follows the same switch.
+    """
+    if not span.is_recording():
+        return
+    span.set_attribute(ERROR_TYPE, type(exception).__name__)
+    if should_send_prompts():
+        span.record_exception(exception, escaped=True)
+        span.set_status(Status(StatusCode.ERROR, str(exception)))
+    else:
+        span.record_exception(
+            exception,
+            escaped=True,
+            attributes={
+                "exception.message": "",
+                "exception.stacktrace": _frames_without_content(exception),
+            },
+        )
+        span.set_status(Status(StatusCode.ERROR))
+
+
+@dont_throw
+def _end_span(span):
+    """End the span without letting a failing SpanProcessor mask the provider error."""
+    span.end()
+
 
 WRAPPED_METHODS = [
     {
@@ -237,10 +285,8 @@ def _wrap(
         try:
             response = wrapped(*args, **kwargs)
         except Exception as e:
-            if span.is_recording():
-                span.set_status(Status(StatusCode.ERROR, str(e)))
-                span.record_exception(e)
-                span.end()
+            _set_span_error(span, e)
+            _end_span(span)
             raise
 
         if to_wrap.get("stream_process_func"):
@@ -284,10 +330,8 @@ async def _awrap(
         try:
             response = await wrapped(*args, **kwargs)
         except Exception as e:
-            if span.is_recording():
-                span.set_status(Status(StatusCode.ERROR, str(e)))
-                span.record_exception(e)
-                span.end()
+            _set_span_error(span, e)
+            _end_span(span)
             raise
 
         set_span_response_attributes(span, response)
