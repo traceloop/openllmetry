@@ -2843,41 +2843,22 @@ async def test_async_anthropic_stream_manager_error_mid_stream(
 
 
 # ---------------------------------------------------------------------------
-# A streamed turn can end with a stop_reason but no content blocks. The API
-# cannot return one on demand, so these replay an existing cassette and drop
-# its content_block_* events, keeping message_start/message_delta/message_stop.
+# A streamed turn can end with a stop_reason but no content blocks. Pre-filling
+# the assistant message with the whole answer makes the API return one: the
+# recorded stream has message_start, message_delta and message_stop only.
 # ---------------------------------------------------------------------------
 
-class _WithoutContentBlocks:
-    """Yields the events of a replayed stream, skipping its content blocks."""
-
-    def __init__(self, real):
-        self._real = real
-
-    def __iter__(self):
-        return self
-
-    def __aiter__(self):
-        return self
-
-    def __next__(self):
-        for event in self._real:
-            if not event.type.startswith("content_block"):
-                return event
-        raise StopIteration
-
-    async def __anext__(self):
-        async for event in self._real:
-            if not event.type.startswith("content_block"):
-                return event
-        raise StopAsyncIteration
+_EMPTY_CONTENT_MODEL = "claude-haiku-4-5"
+_EMPTY_CONTENT_MESSAGES = [
+    {"role": "user", "content": "Reply with only: OK"},
+    {"role": "assistant", "content": "OK"},
+]
 
 
-def _drop_content_blocks(stream):
-    stream.__wrapped__._iterator = _WithoutContentBlocks(stream.__wrapped__._iterator)
+def _assert_empty_content_stream_span(span_exporter, events):
+    assert "message_delta" in events
+    assert not any(event.startswith("content_block") for event in events)
 
-
-def _assert_empty_content_stream_span(span_exporter):
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
     span = spans[0]
@@ -2886,71 +2867,40 @@ def _assert_empty_content_stream_span(span_exporter):
     assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in span.attributes
 
 
-_EMPTY_CONTENT_MESSAGES = [{"role": "user", "content": "Tell me a joke about OpenTelemetry"}]
-
-
 @pytest.mark.vcr
-@pytest.mark.parametrize(
-    "use_stream_manager",
-    [
-        pytest.param(
-            False, marks=pytest.mark.default_cassette("test_anthropic_message_streaming_legacy.yaml")
-        ),
-        pytest.param(
-            True, marks=pytest.mark.default_cassette("test_anthropic_message_stream_manager_legacy.yaml")
-        ),
-    ],
-)
+@pytest.mark.parametrize("use_stream_manager", [False, True], ids=["create", "stream_manager"])
 def test_stream_empty_content_records_finish_reasons(
     instrument_legacy, anthropic_client, span_exporter, use_stream_manager
 ):
     if use_stream_manager:
         with anthropic_client.messages.stream(
-            max_tokens=1024, messages=_EMPTY_CONTENT_MESSAGES, model="claude-3-5-haiku-20241022"
+            max_tokens=50, messages=_EMPTY_CONTENT_MESSAGES, model=_EMPTY_CONTENT_MODEL
         ) as stream:
-            _drop_content_blocks(stream)
             events = [event.type for event in stream]
     else:
         stream = anthropic_client.messages.create(
-            max_tokens=1024, messages=_EMPTY_CONTENT_MESSAGES, model="claude-3-haiku-20240307", stream=True
+            max_tokens=50, messages=_EMPTY_CONTENT_MESSAGES, model=_EMPTY_CONTENT_MODEL, stream=True
         )
-        _drop_content_blocks(stream)
         events = [event.type for event in stream]
 
-    assert "message_delta" in events
-    assert not any(event.startswith("content_block") for event in events)
-    _assert_empty_content_stream_span(span_exporter)
+    _assert_empty_content_stream_span(span_exporter, events)
 
 
 @pytest.mark.vcr
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "use_stream_manager",
-    [
-        pytest.param(
-            False, marks=pytest.mark.default_cassette("test_async_anthropic_message_streaming_legacy.yaml")
-        ),
-        pytest.param(
-            True, marks=pytest.mark.default_cassette("test_async_anthropic_message_stream_manager_legacy.yaml")
-        ),
-    ],
-)
+@pytest.mark.parametrize("use_stream_manager", [False, True], ids=["create", "stream_manager"])
 async def test_async_stream_empty_content_records_finish_reasons(
     instrument_legacy, async_anthropic_client, span_exporter, use_stream_manager
 ):
     if use_stream_manager:
         async with async_anthropic_client.messages.stream(
-            max_tokens=1024, messages=_EMPTY_CONTENT_MESSAGES, model="claude-3-5-haiku-20241022"
+            max_tokens=50, messages=_EMPTY_CONTENT_MESSAGES, model=_EMPTY_CONTENT_MODEL
         ) as stream:
-            _drop_content_blocks(stream)
             events = [event.type async for event in stream]
     else:
         stream = await async_anthropic_client.messages.create(
-            max_tokens=1024, messages=_EMPTY_CONTENT_MESSAGES, model="claude-3-haiku-20240307", stream=True
+            max_tokens=50, messages=_EMPTY_CONTENT_MESSAGES, model=_EMPTY_CONTENT_MODEL, stream=True
         )
-        _drop_content_blocks(stream)
         events = [event.type async for event in stream]
 
-    assert "message_delta" in events
-    assert not any(event.startswith("content_block") for event in events)
-    _assert_empty_content_stream_span(span_exporter)
+    _assert_empty_content_stream_span(span_exporter, events)
