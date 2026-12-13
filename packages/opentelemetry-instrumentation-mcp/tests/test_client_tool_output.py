@@ -9,7 +9,14 @@ two or more become ``{"result": [<item>, ...]}`` in order.
 import json
 
 from fastmcp import Client, FastMCP
-from mcp.types import CallToolRequest, CallToolRequestParams, CallToolResult, TextContent
+from mcp.types import (
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    EmbeddedResource,
+    TextContent,
+    TextResourceContents,
+)
 from opentelemetry.instrumentation.mcp import McpInstrumentor
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
@@ -114,3 +121,33 @@ async def test_error_result_output_records_every_content_block(
     assert span.attributes[ERROR_TYPE] == "tool_error"
     output = json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT])
     assert output == {"result": BLOCKS, "is_error": True}
+
+
+async def test_text_and_embedded_resource_output_is_json(span_exporter, monkeypatch):
+    """A nested pydantic block (EmbeddedResource) must not turn the output into a repr."""
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
+    server = FastMCP("mixed-content-server")
+
+    @server.tool()
+    async def text_and_resource() -> list[TextContent | EmbeddedResource]:
+        """Return a text block followed by an embedded resource."""
+        return [
+            TextContent(type="text", text="hi"),
+            EmbeddedResource(
+                type="resource",
+                resource=TextResourceContents(
+                    uri="file:///notes.txt", mimeType="text/plain", text="resource-body"
+                ),
+            ),
+        ]
+
+    async with Client(server) as client:
+        await client.call_tool("text_and_resource", {})
+
+    span = _tool_span(span_exporter, "text_and_resource")
+    output = json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT])
+    assert output["result"][0] == "hi"
+    resource = output["result"][1]
+    assert resource["type"] == "resource"
+    assert resource["resource"]["uri"] == "file:///notes.txt"
+    assert resource["resource"]["text"] == "resource-body"

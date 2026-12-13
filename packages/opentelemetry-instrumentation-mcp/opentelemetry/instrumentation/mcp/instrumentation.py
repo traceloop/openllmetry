@@ -594,6 +594,10 @@ class McpInstrumentor(BaseInstrumentor):
                     for content_item in result.content:
                         if hasattr(content_item, "text"):
                             items.append(content_item.text)
+                        elif hasattr(content_item, "model_dump"):
+                            # Nested models (EmbeddedResource) and URLs
+                            # (ResourceLink) are not JSON-serializable via __dict__.
+                            items.append(content_item.model_dump(mode="json"))
                         elif hasattr(content_item, "__dict__"):
                             items.append(content_item.__dict__)
                         else:
