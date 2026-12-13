@@ -6,6 +6,7 @@ looked like a generic errored call and the exception itself was lost.
 """
 
 import contextlib
+import logging
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.trace import StatusCode
 from writerai import AsyncWriter, InternalServerError, Writer
 
+from opentelemetry.instrumentation import writer as writer_instr
 from opentelemetry.instrumentation.writer import WriterInstrumentor
 
 ERROR_TYPE = "error.type"
@@ -150,3 +152,33 @@ async def test_failing_span_processor_does_not_mask_the_provider_error_async():
     with _instrument_with_failing_processor():
         with pytest.raises(InternalServerError):
             await client.chat.chat(**_chat_kwargs())
+
+def test_dont_throw_survives_a_failing_exception_logger(monkeypatch):
+    """`Config.exception_logger` is user code: a raise from it must stay swallowed."""
+    from opentelemetry.instrumentation.writer import Config
+
+    def raise_from_hook(exc):
+        raise ValueError("exception logger failed")
+
+    monkeypatch.setattr(Config, "exception_logger", raise_from_hook)
+
+    @writer_instr.utils.dont_throw
+    def traced_but_failing():
+        raise RuntimeError("instrumentation failed")
+
+    traced_but_failing()
+
+
+def test_dont_throw_withholds_exception_text_from_the_log_when_capture_is_off(
+    monkeypatch, caplog
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "False")
+
+    @writer_instr.utils.dont_throw
+    def traced_but_failing():
+        raise RuntimeError("provider error text")
+
+    with caplog.at_level(logging.DEBUG):
+        traced_but_failing()
+
+    assert "provider error text" not in caplog.text

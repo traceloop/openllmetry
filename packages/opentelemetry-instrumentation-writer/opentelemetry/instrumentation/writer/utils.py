@@ -50,13 +50,30 @@ def dont_throw(func):
         try:
             return func(*args, **kwargs)
         except Exception as e:
-            logger.debug(
-                "OpenLLMetry failed to trace in %s, error: %s",
-                func.__name__,
-                traceback.format_exc(),
-            )
+            # The traceback can quote the request or the provider's answer back,
+            # so it only travels when content capture is enabled.
+            if should_send_prompts():
+                logger.debug(
+                    "OpenLLMetry failed to trace in %s, error: %s",
+                    func.__name__,
+                    traceback.format_exc(),
+                )
+            else:
+                logger.debug(
+                    "OpenLLMetry failed to trace in %s (%s)",
+                    func.__name__,
+                    type(e).__name__,
+                )
             if Config.exception_logger:
-                Config.exception_logger(e)
+                # The hook is user code: letting it raise would turn a swallowed
+                # tracing failure back into an exception the caller must handle.
+                try:
+                    Config.exception_logger(e)
+                except Exception:
+                    logger.debug(
+                        "OpenLLMetry exception logger failed in %s",
+                        func.__name__,
+                    )
 
     return wrapper
 
