@@ -1,8 +1,9 @@
 import copy
-import json
+import inspect
 import logging
 import threading
 import time
+from collections.abc import Iterator
 from functools import singledispatch
 from typing import List, Optional, Union
 
@@ -37,6 +38,7 @@ from opentelemetry.instrumentation.openai.utils import (
     _with_chat_telemetry_wrapper,
     dont_throw,
     is_openai_v1,
+    json_dumps,
     run_async,
     should_emit_events,
     should_send_prompts,
@@ -86,6 +88,7 @@ def chat_wrapper(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
         return wrapped(*args, **kwargs)
+    _materialize_one_shot_iterables(kwargs)
     # span needs to be opened and closed manually because the response is a generator
 
     span = tracer.start_span(
@@ -185,6 +188,7 @@ async def achat_wrapper(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
         return await wrapped(*args, **kwargs)
+    _materialize_one_shot_iterables(kwargs)
 
     span = tracer.start_span(
         SPAN_NAME,
@@ -266,6 +270,17 @@ async def achat_wrapper(
         span.end()
 
         return response
+
+
+def _materialize_one_shot_iterables(kwargs):
+    # Generators and map objects can be read only once. The request handling reads them
+    # before the SDK does, so both must see the same list. Runs outside dont_throw so an
+    # error raised by the caller's own iterator reaches the caller unchanged.
+    # Each dict entry is copied as it is read, as the SDK does, so a generator that yields
+    # the same dict again after changing it still sends every state it yielded.
+    for key in ("messages", "tools", "functions"):
+        if isinstance(kwargs.get(key), Iterator):
+            kwargs[key] = [dict(item) if isinstance(item, dict) else item for item in kwargs[key]]
 
 
 @dont_throw
@@ -438,7 +453,10 @@ async def _process_image_item(item, trace_id, span_id, message_index, content_in
     image_name = f"message_{message_index}_content_{content_index}.{image_format}"
     base64_string = item["image_url"]["url"].split(",")[1]
     # Convert trace_id and span_id to strings as expected by upload function
-    url = await Config.upload_base64_image(str(trace_id), str(span_id), image_name, base64_string)
+    url = Config.upload_base64_image(str(trace_id), str(span_id), image_name, base64_string)
+    # Accept both sync and async uploaders
+    if inspect.isawaitable(url):
+        url = await url
 
     return {"type": "image_url", "image_url": {"url": url}}
 
@@ -549,7 +567,7 @@ def _set_input_messages(span, messages):
                 "role": "assistant",
                 "parts": parts,
             })
-    _set_span_attribute(span, GenAIAttributes.GEN_AI_INPUT_MESSAGES, json.dumps(attr_messages))
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_INPUT_MESSAGES, json_dumps(attr_messages))
 
 def _set_completions(span, choices):
     _set_output_messages(span, choices)
@@ -609,7 +627,7 @@ def _set_output_messages(span, choices):
             entry["content_filter_results"] = content_filter_results
         messages.append(entry)
 
-    _set_span_attribute(span, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json.dumps(messages))
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json_dumps(messages))
 
 @dont_throw
 def _set_streaming_token_metrics(
@@ -1065,6 +1083,9 @@ def _parse_tool_calls(
     """
     if tool_calls is None:
         return tool_calls
+    if isinstance(tool_calls, Iterator):
+        # Reading a one-shot iterable here would empty it before the SDK sends it.
+        return None
 
     result = []
 

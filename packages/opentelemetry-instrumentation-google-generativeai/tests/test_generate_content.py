@@ -1,3 +1,4 @@
+import asyncio
 import json
 from unittest.mock import MagicMock
 
@@ -11,6 +12,8 @@ from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+
+from .request_config_cases import REQUEST_CONFIG_CASES
 
 
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
@@ -33,11 +36,10 @@ def test_client_spans(exporter, genai_client):
 
     assert len(spans) > 0, "No spans were recorded"
 
-    span = next(
-        (s for s in spans if s.name.startswith("generate_content ")),
-        None,
-    )
-    assert span is not None, "generate_content span not found"
+    # The exporter is session-scoped, so take the span this test produced.
+    gen_spans = [s for s in spans if s.name.startswith("generate_content ")]
+    assert gen_spans, "generate_content span not found"
+    span = gen_spans[-1]
 
     assert span.kind == SpanKind.CLIENT
     assert span.status.status_code == StatusCode.OK
@@ -78,9 +80,14 @@ def test_client_spans(exporter, genai_client):
     assert isinstance(finish_reasons, (list, tuple))
     assert len(finish_reasons) > 0
 
-    assert attrs[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] > 0
-    assert attrs[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] > 0
-    assert attrs[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] > 0
+    # The cassette reports 877 candidate tokens and 1058 thinking tokens.
+    assert attrs[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 877 + 1058
+    assert attrs[SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS] == 1058
+    assert (
+        attrs[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS]
+        + attrs[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
+        == attrs[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS]
+    )
 
 
 @pytest.mark.vcr
@@ -153,6 +160,18 @@ def test_generate_metrics(metrics_test_context, genai_client, exporter):
     # Both input & output tokens must exist
     assert {"input", "output"}.issubset(token_points_by_type.keys())
 
+    # The cassette reports 711 candidate tokens and 1096 thinking tokens.
+    # The meter provider is shared by the session, so the output data point
+    # sums every generate_content span recorded so far.
+    gen_spans = [
+        s for s in exporter.get_finished_spans()
+        if s.name.startswith("generate_content ")
+    ]
+    assert gen_spans[-1].attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 711 + 1096
+    assert token_points_by_type["output"].sum == sum(
+        s.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] for s in gen_spans
+    )
+
     for token_type, dp in token_points_by_type.items():
         assert dp.count >= 1
         assert dp.sum >= 0
@@ -162,6 +181,74 @@ def test_generate_metrics(metrics_test_context, genai_client, exporter):
         assert GenAIAttributes.GEN_AI_OPERATION_NAME in dp.attributes
         assert GenAIAttributes.GEN_AI_REQUEST_MODEL in dp.attributes
         assert GenAIAttributes.GEN_AI_RESPONSE_MODEL in dp.attributes
+
+
+_DICT_CONFIG = {
+    "temperature": 0.3,
+    "top_p": 0.9,
+    "top_k": 40,
+    "max_output_tokens": 300,
+    "seed": 7,
+    "stop_sequences": ["END"],
+    "system_instruction": "Answer in one short sentence.",
+    "tools": [
+        {
+            "function_declarations": [
+                {
+                    "name": "get_weather",
+                    "description": "Get the current weather for a city.",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {"city": {"type": "STRING"}},
+                        "required": ["city"],
+                    },
+                }
+            ]
+        }
+    ],
+}
+
+
+def _generate(genai_client, call, config):
+    kwargs = {"model": "gemini-3.5-flash-lite", "contents": "What is AI?", "config": config}
+    models, aio_models = genai_client.models, genai_client.aio.models
+
+    async def consume_async_stream():
+        async for _ in await aio_models.generate_content_stream(**kwargs):
+            pass
+
+    if call == "sync":
+        models.generate_content(**kwargs)
+    elif call == "sync_stream":
+        for _ in models.generate_content_stream(**kwargs):
+            pass
+    elif call == "async":
+        asyncio.run(aio_models.generate_content(**kwargs))
+    else:
+        asyncio.run(consume_async_stream())
+
+
+@pytest.mark.vcr
+@pytest.mark.parametrize("call", ["sync", "sync_stream", "async", "async_stream"])
+def test_client_records_request_attributes_from_dict_config(exporter, genai_client, call):
+    exporter.clear()
+
+    _generate(genai_client, call, dict(_DICT_CONFIG))
+
+    spans = [s for s in exporter.get_finished_spans() if s.name.startswith("generate_content ")]
+    assert len(spans) == 1
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_K] == 40.0
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 300
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_SEED] == 7
+    assert list(attrs[GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES]) == ["END"]
+    assert json.loads(attrs[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS]) == [
+        {"type": "text", "content": "Answer in one short sentence."}
+    ]
+    tools = json.loads(attrs[GenAIAttributes.GEN_AI_TOOL_DEFINITIONS])
+    assert tools[0]["function_declarations"][0]["name"] == "get_weather"
 
 
 def test_set_model_request_attributes_reads_system_instruction_from_config(monkeypatch):
@@ -186,6 +273,23 @@ def test_set_model_request_attributes_reads_system_instruction_from_config(monke
     parts = json.loads(sys_attr_calls[0][1])
     assert parts[0]["type"] == "text"
     assert parts[0]["content"] == "Reply in one sentence."
+
+
+@pytest.mark.parametrize("config, check", REQUEST_CONFIG_CASES)
+def test_handle_request_reads_request_params_from_config(
+    monkeypatch, config, check
+):
+    from opentelemetry.instrumentation.google_generativeai import (
+        _handle_request,
+        span_utils as su,
+    )
+
+    monkeypatch.setattr(su, "should_send_prompts", lambda: True)
+
+    span = MagicMock()
+    span.is_recording.return_value = True
+    _handle_request(span, (), {"contents": "hi", "config": config}, "gemini-pro", None)
+    check({c[0][0]: c[0][1] for c in span.set_attribute.call_args_list})
 
 
 def test_set_model_response_attributes_emits_cache_read_tokens():
@@ -230,3 +334,41 @@ def test_set_model_response_attributes_no_cache_read_tokens_when_absent():
 
     set_attr_keys = [c[0][0] for c in span.set_attribute.call_args_list]
     assert SpanAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS not in set_attr_keys
+
+
+@pytest.mark.parametrize(
+    "candidates, thoughts, expected_output",
+    [(2, None, 2), (None, 300, 300)],
+)
+def test_set_model_response_attributes_missing_token_counts(
+    candidates, thoughts, expected_output
+):
+    from google.genai import types
+    from opentelemetry.instrumentation.google_generativeai import span_utils as su
+
+    span = MagicMock()
+    span.is_recording.return_value = True
+    token_histogram = MagicMock()
+    response = types.GenerateContentResponse(
+        usage_metadata=types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=10,
+            candidates_token_count=candidates,
+            thoughts_token_count=thoughts,
+        )
+    )
+
+    su.set_model_response_attributes(
+        span, response, "gemini-2.5-flash", token_histogram=token_histogram
+    )
+
+    set_attr_calls = {c[0][0]: c[0][1] for c in span.set_attribute.call_args_list}
+    assert set_attr_calls[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == expected_output
+    if thoughts is None:
+        assert SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS not in set_attr_calls
+    else:
+        assert set_attr_calls[SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS] == thoughts
+    recorded = {
+        c.kwargs["attributes"][GenAIAttributes.GEN_AI_TOKEN_TYPE]: c.args[0]
+        for c in token_histogram.record.call_args_list
+    }
+    assert recorded["output"] == expected_output

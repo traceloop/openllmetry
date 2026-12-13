@@ -1,0 +1,80 @@
+interactions:
+- request:
+    body: '{"contents": [{"parts": [{"text": "What is AI?"}], "role": "user"}], "systemInstruction":
+      {"parts": [{"text": "Answer in one short sentence."}], "role": "user"}, "tools":
+      [{"functionDeclarations": [{"description": "Get the current weather for a city.",
+      "name": "get_weather", "parameters": {"properties": {"city": {"type": "STRING"}},
+      "required": ["city"], "type": "OBJECT"}}]}], "generationConfig": {"temperature":
+      0.3, "topP": 0.9, "topK": 40.0, "maxOutputTokens": 300, "stopSequences": ["END"],
+      "seed": 7}}'
+    headers:
+      accept:
+      - '*/*'
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '509'
+      content-type:
+      - application/json
+      host:
+      - generativelanguage.googleapis.com
+      user-agent:
+      - google-genai-sdk/1.73.1 gl-python/3.11.15
+      x-goog-api-client:
+      - google-genai-sdk/1.73.1 gl-python/3.11.15
+    method: POST
+    uri: https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse
+  response:
+    body:
+      string: "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"AI,\"}],\"role\":
+        \"model\"},\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 57,\"candidatesTokenCount\":
+        2,\"totalTokenCount\": 59,\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\":
+        57}],\"serviceTier\": \"standard\"},\"modelVersion\": \"gemini-3.5-flash-lite\",\"responseId\":
+        \"V7EXa-raHPW3kdUPnsSy-Ac\"}\r\n\r\ndata: {\"candidates\": [{\"content\":
+        {\"parts\": [{\"text\": \" or Artificial Intelligence, is the simulation of
+        human intelligence in machines programmed to think,\"}],\"role\": \"model\"},\"index\":
+        0}],\"usageMetadata\": {\"promptTokenCount\": 57,\"candidatesTokenCount\":
+        18,\"totalTokenCount\": 75,\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\":
+        57}],\"serviceTier\": \"standard\"},\"modelVersion\": \"gemini-3.5-flash-lite\",\"responseId\":
+        \"V7EXa-raHPW3kdUPnsSy-Ac\"}\r\n\r\ndata: {\"candidates\": [{\"content\":
+        {\"parts\": [{\"text\": \" learn, and solve problems like humans.\"}],\"role\":
+        \"model\"},\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 57,\"candidatesTokenCount\":
+        26,\"totalTokenCount\": 83,\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\":
+        57}],\"serviceTier\": \"standard\"},\"modelVersion\": \"gemini-3.5-flash-lite\",\"responseId\":
+        \"V7EXa-raHPW3kdUPnsSy-Ac\"}\r\n\r\ndata: {\"candidates\": [{\"content\":
+        {\"parts\": [{\"text\": \"\",\"thoughtSignature\": \"EqQBCqEBAVjVB3vNzU+BJF/c6TEYzCoPJRBOIJ/pcnm14rg8ArKMRHnanL1arO+kNjqi4Yh6zcm1PzG/pQb7QvOMVhyH0og+SvOQbD4xRMwJZ/kDgqklZIk7DZJvPZhNUqCe3Its7l/NylK7i037I5EkolNirQvfTumCXjCyooj0X1CacnnZ+1Q5A4cg4t6IJuRrZcMotLm25e2BoIJOsG3eBY9HiRE=\"}],\"role\":
+        \"model\"},\"finishReason\": \"STOP\",\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\":
+        57,\"candidatesTokenCount\": 26,\"totalTokenCount\": 83,\"promptTokensDetails\":
+        [{\"modality\": \"TEXT\",\"tokenCount\": 57}],\"serviceTier\": \"standard\"},\"modelVersion\":
+        \"gemini-3.5-flash-lite\",\"responseId\": \"V7EXa-raHPW3kdUPnsSy-Ac\"}\r\n\r\n"
+    headers:
+      alt-svc:
+      - h3=":443"; ma=2592000,h3-29=":443"; ma=2592000
+      content-disposition:
+      - attachment
+      content-type:
+      - text/event-stream
+      date:
+      - Tue, 08 Dec 2026 07:27:20 GMT
+      server:
+      - scaffolding on HTTPServer2
+      server-timing:
+      - gfet4t7; dur=597
+      transfer-encoding:
+      - chunked
+      vary:
+      - Origin
+      - X-Origin
+      - Referer
+      x-content-type-options:
+      - nosniff
+      x-frame-options:
+      - SAMEORIGIN
+      x-xss-protection:
+      - '0'
+    status:
+      code: 200
+      message: OK
+version: 1
