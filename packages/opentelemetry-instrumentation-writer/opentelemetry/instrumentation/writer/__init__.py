@@ -12,6 +12,7 @@ from opentelemetry.instrumentation.utils import (_SUPPRESS_INSTRUMENTATION_KEY,
 from opentelemetry.metrics import Histogram, Meter, get_meter
 from opentelemetry.semconv._incubating.metrics import \
     gen_ai_metrics as GenAIMetrics
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, Meters, SpanAttributes)
 from opentelemetry.trace import SpanKind, get_tracer
@@ -30,7 +31,7 @@ from opentelemetry.instrumentation.writer.span_utils import (
     set_input_attributes, set_model_input_attributes,
     set_model_response_attributes, set_response_attributes)
 from opentelemetry.instrumentation.writer.utils import (
-    enhance_list_size, error_metrics_attributes,
+    dont_throw, enhance_list_size, error_metrics_attributes,
     initialize_accumulated_response, initialize_choice, initialize_tool_call,
     request_type_by_method, response_attributes, should_emit_events)
 from opentelemetry.instrumentation.writer.version import __version__
@@ -71,6 +72,21 @@ WRAPPED_AMETHODS = [
 
 def is_streaming_response(response):
     return isinstance(response, (Stream, AsyncStream))
+
+
+@dont_throw
+def _set_span_error(span, exception):
+    """Record the failure on the span: exception event, error.type and ERROR status."""
+    span.set_attribute(ERROR_TYPE, type(exception).__name__)
+    span.record_exception(exception, escaped=True)
+    if span.is_recording():
+        span.set_status(Status(StatusCode.ERROR))
+
+
+@dont_throw
+def _end_span(span):
+    """End the span without letting a misbehaving SpanProcessor mask the provider error."""
+    span.end()
 
 
 def _update_accumulated_response(accumulated_response, chunk):
@@ -373,10 +389,8 @@ def _wrap(
             duration = end_time - start_time
             duration_histogram.record(duration, attributes=error_metrics_attributes(ex))
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.ERROR))
-
-        span.end()
+        _set_span_error(span, ex)
+        _end_span(span)
         raise
 
     if is_streaming_response(response):
@@ -474,10 +488,8 @@ async def _awrap(
             duration = end_time - start_time
             duration_histogram.record(duration, attributes=error_metrics_attributes(ex))
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.ERROR))
-
-        span.end()
+        _set_span_error(span, ex)
+        _end_span(span)
         raise
 
     if is_streaming_response(response):
