@@ -1,0 +1,73 @@
+interactions:
+- request:
+    body: '{"contents": [{"parts": [{"text": "What is AI?"}], "role": "user"}], "systemInstruction":
+      {"parts": [{"text": "Answer in one short sentence."}], "role": "user"}, "tools":
+      [{"functionDeclarations": [{"description": "Get the current weather for a city.",
+      "name": "get_weather", "parameters": {"properties": {"city": {"type": "STRING"}},
+      "required": ["city"], "type": "OBJECT"}}]}], "generationConfig": {"temperature":
+      0.3, "topP": 0.9, "topK": 40.0, "maxOutputTokens": 300, "stopSequences": ["END"],
+      "seed": 7}}'
+    headers:
+      accept:
+      - '*/*'
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '509'
+      content-type:
+      - application/json
+      host:
+      - generativelanguage.googleapis.com
+      user-agent:
+      - google-genai-sdk/1.73.1 gl-python/3.11.15
+      x-goog-api-client:
+      - google-genai-sdk/1.73.1 gl-python/3.11.15
+    method: POST
+    uri: https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent
+  response:
+    body:
+      string: !!binary |
+        H4sIAAAAAAAC/2VS0XKiMBR99ysyvGo7VrZVO7MPqGipVK1QK93ZhxQuEA0JJsG2dPrvG3Rt6S4P
+        TLjn5Nx7D+e9gZARYhaRCCuQxjX6pSsIvR/eFcaZAqY0cCrpYo6F+uIen/faWVMUvFaXDMtpIS6Q
+        JRSJSUgwRY4WpJQkwEJoISKRSgFJkhUUK8IZ4jFKiwwzRGpE/YEyHKaEgUS54InAWQYRUlxfJ2zb
+        QhSwYC2kV0GS0z1UrGcKmUSUbOEoKc+N1j9jprxIUuWRhGFVCKhGtnf3g+HOHlirzWpg7t2nPpiz
+        dfQ0nayelRs0p6W9vphNOkE/82zszLHAj+609B/K8JHTwE1eu83sbngbRNbE80resxQ3x8vU9r3E
+        fYn73avh9Haf9Xs7YJ2u4+XsrdfEz+3Hm9liNLKVBGuz47nnZMUUynGUpy9329ubFZ9sBtt0zfqz
+        UXFvdmWzefE0N4NiuQlLd7jbzZZeGG+TfRksA8u5EXrv9phA7A+GC9+yHjr5xZvJ+U+jZsHH5/n3
+        lzOG4PTgRMYjoCf6x4lgxIQRmS4BS84qmufPF5/GGoRF8KrL7capwUHaKCRO4A4U1knDn3ky9G/K
+        cuXzLbAhLw5Ju+wexWrB/IZ3rv7iiitMv0E9s/WfrBzppoTWA1vLst4RU6LeqkV8e+3XEqL1v011
+        MqJR88uQIPYkBJ+AqCSk0jNjEVWuHRw7mrgCIcnRrQQy7d+ZeX55FlMs0zPdHQ5dDQEy50yCE1XE
+        lbDX+LKcj4OruNPji3bX3fywAqPx0fgD2iq2ULcDAAA=
+    headers:
+      alt-svc:
+      - h3=":443"; ma=2592000,h3-29=":443"; ma=2592000
+      content-encoding:
+      - gzip
+      content-type:
+      - application/json; charset=UTF-8
+      date:
+      - Tue, 08 Dec 2026 07:27:19 GMT
+      server:
+      - scaffolding on HTTPServer2
+      server-timing:
+      - gfet4t7; dur=801
+      transfer-encoding:
+      - chunked
+      vary:
+      - Origin
+      - X-Origin
+      - Referer
+      x-content-type-options:
+      - nosniff
+      x-frame-options:
+      - SAMEORIGIN
+      x-gemini-service-tier:
+      - standard
+      x-xss-protection:
+      - '0'
+    status:
+      code: 200
+      message: OK
+version: 1
