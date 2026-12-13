@@ -143,7 +143,8 @@ def set_tools_attributes(span, tools):
 def _get_output_type(response_format):
     if isinstance(response_format, dict):
         return _RESPONSE_FORMAT_OUTPUT_TYPES.get(str(response_format.get("type")))
-    if isinstance(response_format, type) and issubclass(response_format, pydantic.BaseModel):
+    if isinstance(response_format, type):
+        # parse(): a class (pydantic model or pydantic dataclass) always means a JSON schema
         return GenAIAttributes.GenAiOutputTypeValues.JSON.value
     return None
 

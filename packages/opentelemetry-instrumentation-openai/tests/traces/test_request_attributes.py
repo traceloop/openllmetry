@@ -5,6 +5,7 @@ import json
 import httpx
 import openai
 import pytest
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -74,6 +75,25 @@ CHAT_CASES = [
 ]
 
 
+
+
+# parse() also accepts a pydantic dataclass, which is not a pydantic.BaseModel subclass.
+@pydantic_dataclass
+class DataclassFormat:
+    answer: str
+
+PARSE_RESPONSE = {
+    **CHAT_RESPONSE,
+    "choices": [
+        {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": '{"answer": "a"}'},
+        }
+    ],
+}
+
+
 def _response(status, body):
     return lambda request: httpx.Response(status, json=body)
 
@@ -136,6 +156,25 @@ async def test_async_chat_request_seed_stop_output_type(
     span = span_exporter.get_finished_spans()[-1]
     assert span.name == "openai.chat"
     _assert_request_attributes(span, seed, stop_sequences, output_type)
+
+
+def test_parse_pydantic_dataclass_output_type(instrument_legacy, span_exporter):
+    _client(_response(200, PARSE_RESPONSE)).chat.completions.parse(
+        model="gpt-4o-mini", messages=MESSAGES, response_format=DataclassFormat
+    )
+
+    span = span_exporter.get_finished_spans()[-1]
+    assert span.attributes.get(GenAIAttributes.GEN_AI_OUTPUT_TYPE) == "json"
+
+
+@pytest.mark.asyncio
+async def test_async_parse_pydantic_dataclass_output_type(instrument_legacy, span_exporter):
+    await _async_client(_response(200, PARSE_RESPONSE)).chat.completions.parse(
+        model="gpt-4o-mini", messages=MESSAGES, response_format=DataclassFormat
+    )
+
+    span = span_exporter.get_finished_spans()[-1]
+    assert span.attributes.get(GenAIAttributes.GEN_AI_OUTPUT_TYPE) == "json"
 
 
 def test_chat_streaming_request_seed_stop_output_type(instrument_legacy, span_exporter):
