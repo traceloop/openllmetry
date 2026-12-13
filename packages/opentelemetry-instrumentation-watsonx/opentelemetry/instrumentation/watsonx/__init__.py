@@ -29,6 +29,7 @@ from opentelemetry.metrics import Counter, Histogram, get_meter
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     LLMRequestTypeValues,
@@ -108,6 +109,16 @@ def _set_span_attribute(span, name, value):
         if value != "":
             span.set_attribute(name, value)
     return
+
+
+@dont_throw
+def _set_error_attributes(span, exception):
+    """Mark the span as failed: `error.type`, `exception` event and ERROR status."""
+    if not span.is_recording():
+        return
+    span.set_attribute(ERROR_TYPE, exception.__class__.__name__)
+    span.record_exception(exception)
+    span.set_status(Status(StatusCode.ERROR, str(exception)))
 
 
 def _set_api_attributes(span):
@@ -386,17 +397,22 @@ def _build_and_set_stream_response(
     stream_stop_reason = ""
     stream_generated_token_count = 0
     stream_input_token_count = 0
-    for item in response:
-        stream_model_id = item["model_id"]
-        stream_generated_text += item["results"][0]["generated_text"]
-        stream_input_token_count += item["results"][0]["input_token_count"]
-        stream_generated_token_count = item["results"][0]["generated_token_count"]
-        stream_stop_reason = item["results"][0]["stop_reason"]
+    try:
+        for item in response:
+            stream_model_id = item["model_id"]
+            stream_generated_text += item["results"][0]["generated_text"]
+            stream_input_token_count += item["results"][0]["input_token_count"]
+            stream_generated_token_count = item["results"][0]["generated_token_count"]
+            stream_stop_reason = item["results"][0]["stop_reason"]
 
-        if raw_flag:
-            yield item
-        else:
-            yield item["results"][0]["generated_text"]
+            if raw_flag:
+                yield item
+            else:
+                yield item["results"][0]["generated_text"]
+    except Exception as e:
+        _set_error_attributes(span, e)
+        span.end()
+        raise
 
     shared_attributes = _metric_shared_attributes(
         response_model=stream_model_id, is_streaming=True
@@ -605,8 +621,10 @@ def _wrap(
         if exception_counter:
             exception_counter.add(1, attributes=attributes)
 
-        raise e
+        _set_error_attributes(span, e)
+        span.end()
 
+        raise
     if "generate" in name:
         if isinstance(response, types.GeneratorType):
             return _build_and_set_stream_response(

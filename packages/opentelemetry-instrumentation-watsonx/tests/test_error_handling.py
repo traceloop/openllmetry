@@ -1,0 +1,169 @@
+"""Error-path tests for the watsonx instrumentation.
+
+A failing ``generate`` / ``generate_text_stream`` call must still export a span
+with ``ERROR`` status, an ``exception`` event and the ``error.type`` attribute,
+and the original exception must propagate unchanged.
+
+The watsonx SDKs are not part of the locked test dependencies (``install`` runs
+``uv sync --all-groups`` and the SDKs only live in the ``instruments`` extra),
+so these tests stub the module paths the instrumentor wraps instead of
+installing ``ibm-watsonx-ai`` / ``ibm-watson-machine-learning``.
+"""
+
+import sys
+import types
+
+import pytest
+from opentelemetry.instrumentation.watsonx import WatsonxInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace.status import StatusCode
+
+ERROR_MESSAGE = "Request failed: invalid apikey"
+
+
+def _raising_model_inference():
+    class ModelInference:
+        """Stub of the watsonx SDK model client."""
+
+        model_id = "google/flan-ul2"
+        params = {}
+        stream_fails_mid_iteration = False
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def generate(self, *args, **kwargs):
+            raise RuntimeError(ERROR_MESSAGE)
+
+        def generate_text_stream(self, *args, **kwargs):
+            if not self.stream_fails_mid_iteration:
+                raise RuntimeError(ERROR_MESSAGE)
+            return self._failing_chunks()
+
+        def _failing_chunks(self):
+            yield {
+                "model_id": self.model_id,
+                "results": [
+                    {
+                        "generated_text": "Hel",
+                        "input_token_count": 3,
+                        "generated_token_count": 1,
+                        "stop_reason": None,
+                    }
+                ],
+            }
+            raise RuntimeError(ERROR_MESSAGE)
+
+        def get_details(self, *args, **kwargs):
+            raise RuntimeError(ERROR_MESSAGE)
+
+    return ModelInference
+
+
+def _stub_module(name, **attributes):
+    module = types.ModuleType(name)
+    for key, value in attributes.items():
+        setattr(module, key, value)
+    return module
+
+
+@pytest.fixture
+def raising_model_inference(monkeypatch):
+    # One class per wrapped module path: sharing a class would double-wrap it.
+    model_inference = _raising_model_inference()
+    legacy_model_inference = _raising_model_inference()
+
+    modern_foundation_models = _stub_module(
+        "ibm_watsonx_ai.foundation_models", ModelInference=model_inference
+    )
+    legacy_inference = _stub_module(
+        "ibm_watson_machine_learning.foundation_models.inference",
+        ModelInference=legacy_model_inference,
+    )
+    legacy_foundation_models = _stub_module(
+        "ibm_watson_machine_learning.foundation_models",
+        inference=legacy_inference,
+    )
+
+    modules = {
+        "ibm_watsonx_ai": _stub_module(
+            "ibm_watsonx_ai", foundation_models=modern_foundation_models
+        ),
+        "ibm_watsonx_ai.foundation_models": modern_foundation_models,
+        "ibm_watson_machine_learning": _stub_module(
+            "ibm_watson_machine_learning",
+            foundation_models=legacy_foundation_models,
+        ),
+        "ibm_watson_machine_learning.foundation_models": legacy_foundation_models,
+        "ibm_watson_machine_learning.foundation_models.inference": legacy_inference,
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    return model_inference
+
+
+@pytest.fixture
+def exporter(raising_model_inference, monkeypatch):
+    # The SDKs are stubbed above, so skip the instrumentation dependency gate.
+    monkeypatch.setattr(
+        WatsonxInstrumentor, "instrumentation_dependencies", lambda self: ()
+    )
+
+    span_exporter = InMemorySpanExporter()
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(SimpleSpanProcessor(span_exporter))
+
+    instrumentor = WatsonxInstrumentor()
+    instrumentor.instrument(tracer_provider=tracer_provider)
+    try:
+        yield span_exporter
+    finally:
+        instrumentor.uninstrument()
+
+
+def _error_span(span_exporter, name):
+    spans = [span for span in span_exporter.get_finished_spans() if span.name == name]
+    assert len(spans) == 1, f"expected one finished {name} span, got {len(spans)}"
+    return spans[0]
+
+
+def _assert_error_span(span):
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.attributes.get("error.type") == "RuntimeError"
+    events = [event for event in span.events if event.name == "exception"]
+    assert len(events) == 1
+    assert ERROR_MESSAGE in events[0].attributes["exception.message"]
+
+
+def test_generate_error_sets_span_status(exporter, raising_model_inference):
+    with pytest.raises(RuntimeError, match=ERROR_MESSAGE):
+        raising_model_inference().generate("Tell me a joke")
+
+    _assert_error_span(_error_span(exporter, "watsonx.generate"))
+
+
+def test_generate_text_stream_error_sets_span_status(exporter, raising_model_inference):
+    with pytest.raises(RuntimeError, match=ERROR_MESSAGE):
+        raising_model_inference().generate_text_stream("Tell me a joke")
+
+    _assert_error_span(_error_span(exporter, "watsonx.generate_text_stream"))
+
+
+def test_generate_text_stream_failure_during_iteration_sets_span_status(
+    exporter, raising_model_inference
+):
+    raising_model_inference.stream_fails_mid_iteration = True
+    stream = raising_model_inference().generate_text_stream("Tell me a joke")
+
+    # The wrapper forces `raw_response=True` on the SDK call but keeps yielding
+    # generated text to the caller, so the first chunk is the text itself.
+    assert next(iter(stream)) == "Hel"
+
+    with pytest.raises(RuntimeError, match=ERROR_MESSAGE):
+        for _ in stream:
+            pass
+
+    _assert_error_span(_error_span(exporter, "watsonx.generate_text_stream"))
