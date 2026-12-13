@@ -1,16 +1,18 @@
 import json
 import time
 import uuid
+from contextlib import contextmanager
 
 import httpx
 import openai
 import pytest
+from opentelemetry import context as context_api
 from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai import Meters
+from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, Meters
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel
 
@@ -334,11 +336,15 @@ async def test_async_background_stream_polled_here_records_duration(
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns(), stream=True)
 
 
-def _assert_raw_untraced(response, points, span_exporter):
-    assert response.status_code == 200
+def _assert_untraced(points, span_exporter):
     assert span_exporter.get_finished_spans() == ()
     assert Meters.LLM_OPERATION_DURATION not in points
     assert Meters.LLM_TOKEN_USAGE not in points
+
+
+def _assert_raw_untraced(response, points, span_exporter):
+    assert response.status_code == 200
+    _assert_untraced(points, span_exporter)
 
 
 def _assert_parse_failure_reported(reported):
@@ -416,3 +422,107 @@ async def test_async_cancel_of_finished_response_records_returned_usage(
     await client.responses.cancel(response_id)
 
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns())
+
+
+@contextmanager
+def _language_model_suppressed():
+    token = context_api.attach(context_api.set_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, True))
+    try:
+        yield
+    finally:
+        context_api.detach(token)
+
+
+@pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
+def test_responses_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points, method, args, kwargs
+):
+    with _language_model_suppressed():
+        response = getattr(_client(_respond).responses, method)(*args, **kwargs)
+
+    assert response.output_text == '{"name":"Alice","age":30}'
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, args, kwargs", _RAW_CALLS)
+async def test_async_responses_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points, method, args, kwargs
+):
+    with _language_model_suppressed():
+        response = await getattr(_async_client(_respond).responses, method)(*args, **kwargs)
+
+    assert response.output_text == '{"name":"Alice","age":30}'
+    _assert_untraced(metric_points(), span_exporter)
+
+
+def test_responses_stream_language_model_suppression_emits_nothing(instrument_legacy, span_exporter, metric_points):
+    _, respond = _background_stream()
+    with _language_model_suppressed():
+        stream = _client(respond).responses.create(model="gpt-4.1-nano", input="hello", stream=True)
+        assert type(stream) is openai.Stream
+        assert [event.type for event in stream] == ["response.created"]
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_responses_stream_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points
+):
+    _, respond = _background_stream()
+    with _language_model_suppressed():
+        stream = await _async_client(respond).responses.create(model="gpt-4.1-nano", input="hello", stream=True)
+        assert type(stream) is openai.AsyncStream
+        assert [event.type async for event in stream] == ["response.created"]
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+def test_responses_error_under_language_model_suppression_propagates(instrument_legacy, span_exporter, metric_points):
+    with _language_model_suppressed(), pytest.raises(openai.APIConnectionError):
+        _client(_fail).responses.create(model="gpt-4.1-nano", input="hello")
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_responses_error_under_language_model_suppression_propagates(
+    instrument_legacy, span_exporter, metric_points
+):
+    with _language_model_suppressed(), pytest.raises(openai.APIConnectionError):
+        await _async_client(_fail).responses.create(model="gpt-4.1-nano", input="hello")
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+def _assert_retrieve_span_only(points, span_exporter):
+    # The retrieve holds no state for an id created under the key, so it traces like an untracked id.
+    assert len(span_exporter.get_finished_spans()) == 1
+    assert not points.get(Meters.LLM_OPERATION_DURATION)
+    assert not points.get(Meters.LLM_TOKEN_USAGE)
+
+
+def test_suppressed_background_create_then_retrieve_records_no_duration(
+    instrument_legacy, span_exporter, metric_points
+):
+    response_id, respond = _background("queued", "completed")
+    client = _client(respond)
+    with _language_model_suppressed():
+        client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    client.responses.retrieve(response_id)
+
+    _assert_retrieve_span_only(metric_points(), span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_suppressed_background_create_then_retrieve_records_no_duration(
+    instrument_legacy, span_exporter, metric_points
+):
+    response_id, respond = _background("queued", "completed")
+    client = _async_client(respond)
+    with _language_model_suppressed():
+        await client.responses.create(model="gpt-4.1-nano", input="hello", background=True)
+    await client.responses.retrieve(response_id)
+
+    _assert_retrieve_span_only(metric_points(), span_exporter)
