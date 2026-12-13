@@ -1420,6 +1420,7 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
 
         # Clean up tracking dictionaries
         self._otel_spans.clear()
+        self._span_start_times.clear()
         self._span_contexts.clear()
         self._root_spans.clear()
         self._reverse_handoffs_dict.clear()

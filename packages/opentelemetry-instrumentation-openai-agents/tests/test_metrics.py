@@ -161,3 +161,17 @@ def test_processor_records_error_type_on_failed_duration():
     dur_points = metrics[Meters.LLM_OPERATION_DURATION]
     assert len(dur_points) == 1
     assert dur_points[0].attributes["error.type"] == "RateLimitError"
+
+
+def test_processor_shutdown_clears_span_start_times():
+    tracer_provider = TracerProvider()
+    tracer = tracer_provider.get_tracer(__name__)
+    processor = OpenTelemetryTracingProcessor(tracer)
+
+    span_data = GenerationSpanData(model="gpt-4o-mini")
+    sdk_span = _FakeSpan("trace-metrics-shutdown", span_data)
+    processor.on_span_start(sdk_span)
+    assert sdk_span in processor._span_start_times
+
+    processor.shutdown()
+    assert processor._span_start_times == {}
