@@ -524,6 +524,7 @@ def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_con
         assert dict(log.log_record.body) == expected_content
 
 
+@pytest.mark.vcr
 def test_parsed_completion_exception(
     instrument_legacy, span_exporter, openai_client
 ):
@@ -559,6 +560,7 @@ def test_parsed_completion_exception(
     assert span.attributes.get("error.type") == "AuthenticationError"
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_async_parsed_completion_exception(
     instrument_legacy, span_exporter, async_openai_client

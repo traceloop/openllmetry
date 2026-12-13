@@ -1470,6 +1470,7 @@ def test_chat_with_service_tier(instrument_legacy, span_exporter, openai_client)
     assert span.attributes["openai.response.service_tier"] == "priority"
 
 
+@pytest.mark.vcr
 def test_chat_exception(instrument_legacy, span_exporter, openai_client):
     openai_client.api_key = "invalid"
     with pytest.raises(Exception):
@@ -1508,6 +1509,7 @@ def test_chat_exception(instrument_legacy, span_exporter, openai_client):
     assert "invalid_api_key" in event.attributes["exception.stacktrace"]
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_chat_async_exception(instrument_legacy, span_exporter, async_openai_client):
     async_openai_client.api_key = "invalid"

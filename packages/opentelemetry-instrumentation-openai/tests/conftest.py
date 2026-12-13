@@ -24,6 +24,8 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from .vcr_filters import FILTERED_REQUEST_HEADERS, scrub_response_headers
+
 pytest_plugins = []
 
 
@@ -197,11 +199,8 @@ def clear_exporter(span_exporter):
 
 @pytest.fixture(scope="module")
 def vcr_config():
-    return {"filter_headers": [
-        "authorization",
-        "api-key",
-        "openai-organization",
-        "openai-project",
-        "set-cookie",
-        "x-request-id",
-    ]}
+    return {
+        "filter_headers": FILTERED_REQUEST_HEADERS,
+        "before_record_response": scrub_response_headers,
+        "decode_compressed_response": True,
+    }

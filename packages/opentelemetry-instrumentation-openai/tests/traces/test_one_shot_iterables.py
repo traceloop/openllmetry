@@ -2,12 +2,13 @@
 
 import json
 
-import httpx
 import openai
 import pytest
 
 from opentelemetry.instrumentation.openai.utils import TRACELOOP_TRACE_CONTENT
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
+
+from ..vcr_filters import FILTERED_REQUEST_HEADERS, scrub_response_headers
 
 MESSAGES = [
     {"role": "system", "content": "be brief"},
@@ -21,45 +22,7 @@ TOOLS = [
     }
 ]
 
-CHAT_RESPONSE = {
-    "id": "chatcmpl-one-shot",
-    "object": "chat.completion",
-    "created": 1,
-    "model": "gpt-4o-mini",
-    "choices": [
-        {
-            "index": 0,
-            "finish_reason": "stop",
-            "message": {"role": "assistant", "content": "ok"},
-        }
-    ],
-    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-}
-
-STREAM_BODY = (
-    "".join(
-        f"data: {json.dumps(chunk)}\n\n"
-        for chunk in [
-            {
-                "id": "chatcmpl-one-shot",
-                "object": "chat.completion.chunk",
-                "created": 1,
-                "model": "gpt-4o-mini",
-                "choices": [
-                    {"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": None}
-                ],
-            },
-            {
-                "id": "chatcmpl-one-shot",
-                "object": "chat.completion.chunk",
-                "created": 1,
-                "model": "gpt-4o-mini",
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-            },
-        ]
-    )
-    + "data: [DONE]\n\n"
-).encode("utf-8")
+pytestmark = pytest.mark.vcr
 
 ONE_SHOT = [
     pytest.param(lambda items: (item for item in items), id="generator"),
@@ -67,37 +30,45 @@ ONE_SHOT = [
 ]
 
 
+# Every request body the client sends, as the API receives it. vcrpy runs
+# before_record_request on each outgoing request in replay as well as in
+# record mode, so this reads what was sent, not what the cassette holds.
+_SENT_BODIES = []
+
+
+def _capture_body(request):
+    # vcrpy may filter one request more than once; the tests only read the last body.
+    if request.body:
+        _SENT_BODIES.append(json.loads(request.body))
+    return request
+
+
+@pytest.fixture(scope="module")
+def vcr_config():
+    return {
+        "filter_headers": FILTERED_REQUEST_HEADERS,
+        "before_record_request": _capture_body,
+        "before_record_response": scrub_response_headers,
+        "decode_compressed_response": True,
+        "ignore_hosts": ["openaipublic.blob.core.windows.net"],
+    }
+
+
 @pytest.fixture
 def received():
-    return []
-
-
-def _handler(received):
-    def handler(request):
-        body = json.loads(request.content)
-        received.append(body)
-        if body.get("stream"):
-            return httpx.Response(200, content=STREAM_BODY, headers={"content-type": "text/event-stream"})
-        return httpx.Response(200, json=CHAT_RESPONSE)
-
-    return handler
+    _SENT_BODIES.clear()
+    yield _SENT_BODIES
+    _SENT_BODIES.clear()
 
 
 @pytest.fixture
-def client(received):
-    # No network and no API key: only the outgoing request body is under test.
-    return openai.OpenAI(
-        api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(_handler(received))),
-    )
+def client(openai_client):
+    return openai_client
 
 
 @pytest.fixture
-def async_client(received):
-    return openai.AsyncOpenAI(
-        api_key="test-key",
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(_handler(received))),
-    )
+def async_client(async_openai_client):
+    return async_openai_client
 
 
 def _input_messages(span_exporter):
