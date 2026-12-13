@@ -42,6 +42,15 @@ def isolated_tracer_wrapper():
     TracerWrapper.set_disabled(saved_disabled)
 
 
+def test_init_does_not_mutate_resource_attributes(isolated_tracer_wrapper):
+    from unittest.mock import MagicMock
+
+    attrs = {"team": "core"}
+    with patch("traceloop.sdk.TracerWrapper"):
+        Traceloop.init(app_name="svc", exporter=MagicMock(), resource_attributes=attrs)
+    assert attrs == {"team": "core"}
+
+
 @pytest.fixture
 def openai_client():
     return OpenAI()
