@@ -8,6 +8,8 @@ the provider's exception must still reach the caller unchanged.
 needed.
 """
 
+import logging
+
 import httpx
 import pytest
 from cohere import AsyncClient, Client
@@ -146,3 +148,34 @@ def exporter_and_client(instrument_legacy, span_exporter):
 def exporter_and_async_client(instrument_legacy, span_exporter):
     yield span_exporter, _async_client()
 
+
+def test_dont_throw_survives_a_failing_exception_logger(monkeypatch):
+    """`Config.exception_logger` is user code: a raise from it must stay swallowed."""
+    from opentelemetry.instrumentation.cohere.config import Config
+
+    def raise_from_hook(exc):
+        raise ValueError("exception logger failed")
+
+    monkeypatch.setattr(Config, "exception_logger", raise_from_hook)
+
+    @cohere_instr.dont_throw
+    def traced_but_failing():
+        raise RuntimeError("instrumentation failed")
+
+    traced_but_failing()
+
+
+def test_dont_throw_withholds_exception_text_from_the_log_when_capture_is_off(
+    monkeypatch, caplog
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "False")
+
+    @cohere_instr.dont_throw
+    def traced_but_failing():
+        raise RuntimeError(ERROR_TEXT)
+
+    with caplog.at_level(logging.DEBUG):
+        traced_but_failing()
+
+    # The traceback would quote the provider's error text back into the log.
+    assert ERROR_TEXT not in caplog.text
