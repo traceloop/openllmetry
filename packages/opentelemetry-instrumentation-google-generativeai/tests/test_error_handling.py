@@ -28,10 +28,17 @@ from opentelemetry.trace import StatusCode
 class _RaisingSpanProcessor:
     """A SpanProcessor whose ``on_end`` blows up, as user processors can."""
 
+    def __init__(self):
+        self.calls = 0
+
     def on_start(self, span, parent_context=None):
         pass
 
+    def _on_ending(self, span):
+        pass
+
     def on_end(self, span):
+        self.calls += 1
         raise RuntimeError("span processor failed")
 
     def shutdown(self):
@@ -138,10 +145,13 @@ def test_async_failure_hides_content_when_disabled(monkeypatch):
     "call", [_call_wrapped, _call_wrapped_async], ids=["sync", "async"]
 )
 def test_original_exception_survives_a_failing_span_processor(call):
-    tracer, _ = _tracer(_RaisingSpanProcessor())
+    raising = _RaisingSpanProcessor()
+    tracer, _ = _tracer(raising)
 
     with pytest.raises(ValueError, match="provider said no"):
         call(tracer, ValueError("provider said no"))
+
+    assert raising.calls == 1
 
 
 def test_error_path_ends_the_span(monkeypatch):
@@ -155,13 +165,16 @@ def test_error_path_ends_the_span(monkeypatch):
     assert len(ended) == 1
 
 
+
+
 def test_end_span_swallows_processor_failures():
-    _, exporter = _tracer(_RaisingSpanProcessor())
-    tracer = TracerProvider().get_tracer("test")
+    raising = _RaisingSpanProcessor()
+    tracer, _ = _tracer(raising)
     span = tracer.start_span("direct")
 
     _end_span(span)
 
+    assert raising.calls == 1
     assert not span.is_recording()
 
 
