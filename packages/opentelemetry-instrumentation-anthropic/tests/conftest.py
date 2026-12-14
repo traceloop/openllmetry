@@ -179,4 +179,5 @@ def vcr_config():
     return {
         "filter_headers": ["x-api-key", "cookie", "x-stainless-agent"],
         "before_record_response": _scrub_response_headers,
+        "decode_compressed_response": True,
     }
