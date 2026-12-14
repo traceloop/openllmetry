@@ -569,17 +569,23 @@ class McpInstrumentor(BaseInstrumentor):
 
         try:
             if method == "tools/call":
-                # For tool calls, extract the actual result content
+                # For tool calls, extract the actual result content: one block
+                # stays a scalar, several become a list in their original order.
                 output = {}
                 if hasattr(result, "content") and result.content:
-                    if len(result.content) > 0:
-                        content_item = result.content[0]
+                    items = []
+                    for content_item in result.content:
                         if hasattr(content_item, "text"):
-                            output["result"] = content_item.text
+                            items.append(content_item.text)
+                        elif hasattr(content_item, "model_dump"):
+                            # Nested models (EmbeddedResource) and URLs
+                            # (ResourceLink) are not JSON-serializable via __dict__.
+                            items.append(content_item.model_dump(mode="json"))
                         elif hasattr(content_item, "__dict__"):
-                            output["result"] = content_item.__dict__
+                            items.append(content_item.__dict__)
                         else:
-                            output["result"] = str(content_item)
+                            items.append(str(content_item))
+                    output["result"] = items[0] if len(items) == 1 else items
 
                 # Check if this is an error response
                 if hasattr(result, "isError") and result.isError:
