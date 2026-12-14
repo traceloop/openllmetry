@@ -43,8 +43,6 @@ def strip_sentinels(kwargs):
     a sentinel passed as tools fails iteration. Only the dict that telemetry
     reads is filtered; the wrapped call still gets the original kwargs.
     """
-    if not _SENTINEL_TYPES:
-        return kwargs
     return {k: v for k, v in kwargs.items() if not isinstance(v, _SENTINEL_TYPES)}
 
 
