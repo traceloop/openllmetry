@@ -3,16 +3,18 @@ import json
 import os
 import time
 import uuid
+from contextlib import contextmanager
 
 import httpx
 import openai
 import pytest
+from opentelemetry import context as context_api
 from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai import Meters
+from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, Meters
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel
 
@@ -443,11 +445,15 @@ async def test_async_background_stream_polled_here_records_duration(
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns(), response, stream=True)
 
 
-def _assert_raw_untraced(response, points, span_exporter):
-    assert response.status_code == 200
+def _assert_untraced(points, span_exporter):
     assert span_exporter.get_finished_spans() == ()
     assert Meters.LLM_OPERATION_DURATION not in points
     assert Meters.LLM_TOKEN_USAGE not in points
+
+
+def _assert_raw_untraced(response, points, span_exporter):
+    assert response.status_code == 200
+    _assert_untraced(points, span_exporter)
 
 
 def _assert_parse_failure_reported(reported):
@@ -532,3 +538,161 @@ async def test_async_cancel_of_finished_response_records_returned_usage(
     response = await client.responses.cancel(response_id)
 
     _assert_success_metrics(metric_points(), span_exporter, time.time_ns(), response)
+
+
+@contextmanager
+def _language_model_suppressed():
+    token = context_api.attach(context_api.set_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, True))
+    try:
+        yield
+    finally:
+        context_api.detach(token)
+
+
+@pytest.mark.vcr
+def test_create_under_language_model_suppression_emits_nothing(instrument_legacy, span_exporter, metric_points):
+    with _language_model_suppressed():
+        response = _client().responses.create(model=MODEL, input="hello", max_output_tokens=16)
+
+    assert response.output_text
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+async def test_async_create_under_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points
+):
+    with _language_model_suppressed():
+        response = await _async_client().responses.create(model=MODEL, input="hello", max_output_tokens=16)
+
+    assert response.output_text
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+def test_parse_under_language_model_suppression_emits_nothing(instrument_legacy, span_exporter, metric_points):
+    with _language_model_suppressed():
+        response = _client().responses.parse(model=MODEL, input="Alice is 30", text_format=Person)
+
+    assert response.output_parsed == Person(name="Alice", age=30)
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+async def test_async_parse_under_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points
+):
+    with _language_model_suppressed():
+        response = await _async_client().responses.parse(model=MODEL, input="Alice is 30", text_format=Person)
+
+    assert response.output_parsed == Person(name="Alice", age=30)
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+def test_stream_under_language_model_suppression_emits_nothing(instrument_legacy, span_exporter, metric_points):
+    with _language_model_suppressed():
+        stream = _client().responses.create(model=MODEL, input="hello", stream=True, max_output_tokens=16)
+        assert type(stream) is openai.Stream
+        events = [event.type for event in stream]
+
+    assert events[0] == "response.created"
+    assert events[-1] == "response.completed"
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+async def test_async_stream_under_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points
+):
+    with _language_model_suppressed():
+        stream = await _async_client().responses.create(model=MODEL, input="hello", stream=True, max_output_tokens=16)
+        assert type(stream) is openai.AsyncStream
+        events = [event.type async for event in stream]
+
+    assert events[0] == "response.created"
+    assert events[-1] == "response.completed"
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+def test_poll_under_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points, poll_interval
+):
+    client = _client()
+    created = client.responses.create(model=MODEL, input="hello", background=True, max_output_tokens=16)  # tracked
+    with _language_model_suppressed():
+        assert _poll(client, created.id, poll_interval).status == "completed"
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+async def test_async_poll_under_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points, poll_interval
+):
+    client = _async_client()
+    created = await client.responses.create(model=MODEL, input="hello", background=True, max_output_tokens=16)
+    with _language_model_suppressed():
+        assert (await _async_poll(client, created.id, poll_interval)).status == "completed"
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+def test_cancel_under_language_model_suppression_emits_nothing(instrument_legacy, span_exporter, metric_points):
+    client = _client()
+    created = client.responses.create(model=MODEL, background=True, **_LONG_ANSWER)  # tracked
+    with _language_model_suppressed():
+        assert client.responses.cancel(created.id).status == "cancelled"
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+async def test_async_cancel_under_language_model_suppression_emits_nothing(
+    instrument_legacy, span_exporter, metric_points
+):
+    client = _async_client()
+    created = await client.responses.create(model=MODEL, background=True, **_LONG_ANSWER)
+    with _language_model_suppressed():
+        assert (await client.responses.cancel(created.id)).status == "cancelled"
+
+    _assert_untraced(metric_points(), span_exporter)
+
+
+def _assert_retrieve_span_only(points, span_exporter):
+    # The retrieve holds no state for an id created under the key, so it traces like an untracked id.
+    assert len(span_exporter.get_finished_spans()) == 1
+    assert not points.get(Meters.LLM_OPERATION_DURATION)
+    assert not points.get(Meters.LLM_TOKEN_USAGE)
+
+
+@pytest.mark.vcr
+def test_suppressed_background_create_then_poll_records_no_duration(
+    instrument_legacy, span_exporter, metric_points, poll_interval
+):
+    client = _client()
+    with _language_model_suppressed():
+        created = client.responses.create(model=MODEL, input="hello", background=True, max_output_tokens=16)
+    assert _poll(client, created.id, poll_interval).status == "completed"
+
+    _assert_retrieve_span_only(metric_points(), span_exporter)
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+async def test_async_suppressed_background_create_then_poll_records_no_duration(
+    instrument_legacy, span_exporter, metric_points, poll_interval
+):
+    client = _async_client()
+    with _language_model_suppressed():
+        created = await client.responses.create(model=MODEL, input="hello", background=True, max_output_tokens=16)
+    assert (await _async_poll(client, created.id, poll_interval)).status == "completed"
+
+    _assert_retrieve_span_only(metric_points(), span_exporter)
