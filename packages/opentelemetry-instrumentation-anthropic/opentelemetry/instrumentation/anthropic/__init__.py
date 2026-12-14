@@ -62,6 +62,8 @@ logger = logging.getLogger(__name__)
 
 _instruments = ("anthropic >= 0.3.11",)
 
+_instrumented = False
+
 WRAPPED_METHODS = [
     {
         "package": "anthropic.resources.completions",
@@ -454,6 +456,26 @@ def _with_chat_telemetry_wrapper(func):
     return _with_chat_telemetry
 
 
+def _while_instrumented(wrapper):
+    """Pass calls straight through once uninstrumented.
+
+    The SDK caches with_raw_response / with_streaming_response accessors on each
+    resource, and they keep the bound wrapper they were built with, which
+    unwrapping the class does not reach.
+
+    Such an accessor keeps that old wrapper after instrument() runs again, so if
+    instrument() is given a different tracer or meter provider, calls through an
+    accessor cached before uninstrument() still report to the old providers.
+    """
+
+    def gate(wrapped, instance, args, kwargs):
+        if not _instrumented:
+            return wrapped(*args, **kwargs)
+        return wrapper(wrapped, instance, args, kwargs)
+
+    return gate
+
+
 def _create_metrics(meter: Meter):
     token_histogram = meter.create_histogram(
         name=Meters.LLM_TOKEN_USAGE,
@@ -834,6 +856,8 @@ class AnthropicInstrumentor(BaseInstrumentor):
         return _instruments
 
     def _instrument(self, **kwargs):
+        global _instrumented
+        _instrumented = True
         tracer_provider = kwargs.get("tracer_provider")
         tracer = get_tracer(__name__, __version__, tracer_provider)
 
@@ -874,14 +898,16 @@ class AnthropicInstrumentor(BaseInstrumentor):
                 wrap_function_wrapper(
                     wrap_package,
                     f"{wrap_object}.{wrap_method}",
-                    _wrap(
-                        tracer,
-                        token_histogram,
-                        choice_counter,
-                        duration_histogram,
-                        exception_counter,
-                        event_logger,
-                        wrapped_method,
+                    _while_instrumented(
+                        _wrap(
+                            tracer,
+                            token_histogram,
+                            choice_counter,
+                            duration_histogram,
+                            exception_counter,
+                            event_logger,
+                            wrapped_method,
+                        )
                     ),
                 )
                 logger.debug(
@@ -901,20 +927,24 @@ class AnthropicInstrumentor(BaseInstrumentor):
                 wrap_function_wrapper(
                     wrap_package,
                     f"{wrap_object}.{wrap_method}",
-                    _awrap(
-                        tracer,
-                        token_histogram,
-                        choice_counter,
-                        duration_histogram,
-                        exception_counter,
-                        event_logger,
-                        wrapped_method,
+                    _while_instrumented(
+                        _awrap(
+                            tracer,
+                            token_histogram,
+                            choice_counter,
+                            duration_histogram,
+                            exception_counter,
+                            event_logger,
+                            wrapped_method,
+                        )
                     ),
                 )
             except Exception:
                 pass  # that's ok, we don't want to fail if some methods do not exist
 
     def _uninstrument(self, **kwargs):
+        global _instrumented
+        _instrumented = False
         for wrapped_method in WRAPPED_METHODS:
             wrap_package = wrapped_method.get("package")
             wrap_object = wrapped_method.get("object")
