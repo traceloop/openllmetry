@@ -16,7 +16,10 @@ from opentelemetry.semconv._incubating.attributes import (
     openai_attributes as OpenAIAttributes,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv_ai import (
+    SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
+    SpanAttributes,
+)
 from opentelemetry.trace import SpanKind, Span, StatusCode, Tracer
 from typing_extensions import NotRequired
 from wrapt import ObjectProxy
@@ -36,7 +39,6 @@ from opentelemetry.instrumentation.openai.shared.config import Config
 
 from opentelemetry.instrumentation.openai.utils import (
     _with_responses_telemetry_wrapper,
-    _with_tracer_wrapper,
     dont_throw,
     json_dumps,
     should_send_prompts,
@@ -199,6 +201,13 @@ class TracedData(pydantic.BaseModel):
 
     # Trace context - to maintain trace continuity across async operations
     trace_context: Any = pydantic.Field(default=None)
+
+    # True only when this process created the response. One first seen by a retrieve(), e.g. another worker's,
+    # is not ours to record metrics for. False by default, so a path that forgets to set it can't double count.
+    started_here: bool = pydantic.Field(default=False)
+
+    # Whether the create streamed, so a retrieve() that finishes a background stream keeps its stream label
+    is_streaming: bool = pydantic.Field(default=False)
 
     class Config:
         arbitrary_types_allowed = True
@@ -435,7 +444,7 @@ def _set_responses_json_messages(traced_response: TracedData, span: Span):
                     "parts": [{
                         "type": "tool_call",
                         "name": block_dict.get("name"),
-                        "id": block_dict.get("id") or block_dict.get("call_id"),
+                        "id": block_dict.get("call_id") or block_dict.get("id"),
                         "arguments": _parse_arguments(block_dict.get("arguments")),
                     }],
                 })
@@ -464,7 +473,8 @@ def _set_responses_json_messages(traced_response: TracedData, span: Span):
                 parts.append({
                     "type": "tool_call",
                     "name": block_dict.get("name"),
-                    "id": block_dict.get("id"),
+                    # call_id, not the item id: function_call_output refers to the call by call_id
+                    "id": block_dict.get("call_id") or block_dict.get("id"),
                     "arguments": _parse_arguments(block_dict.get("arguments")),
                 })
             elif block_type == "reasoning":
@@ -584,9 +594,11 @@ def _record_metrics(
 @dont_throw
 @_with_responses_telemetry_wrapper
 def responses_get_or_create_wrapper(
-    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    ):
         return wrapped(*args, **kwargs)
     start_time = time.time_ns()
 
@@ -612,6 +624,7 @@ def responses_get_or_create_wrapper(
                 start_time=start_time,
                 request_kwargs=non_sentinel_kwargs,
                 tracer=tracer,
+                started_here=not is_poll,
             )
     except Exception as e:
         response_id = non_sentinel_kwargs.get("response_id")
@@ -676,15 +689,17 @@ def responses_get_or_create_wrapper(
         if traced_data:
             set_data_attributes(traced_data, span)
         span.end()
-        _record_metrics(
-            token_histogram,
-            duration_histogram,
-            instance,
-            start_time,
-            non_sentinel_kwargs.get("model"),
-            is_streaming=bool(non_sentinel_kwargs.get("stream")),
-            error_type=e.__class__.__name__,
-        )
+        # A failed retrieve() poll is not the operation; it is counted once it reaches a terminal status.
+        if not is_poll:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                start_time,
+                non_sentinel_kwargs.get("model"),
+                is_streaming=bool(non_sentinel_kwargs.get("stream")),
+                error_type=e.__class__.__name__,
+            )
         raise
     try:
         parsed_response = parse_response(response)
@@ -731,7 +746,8 @@ def responses_get_or_create_wrapper(
             tools=merged_tools,
             output_blocks={block.id: block for block in parsed_response.output}
             | existing_data.get("output_blocks", {}),
-            usage=existing_data.get("usage", parsed_response.usage),
+            # A queued background create stores usage=None, so take the polled usage then.
+            usage=existing_data.get("usage") or parsed_response.usage,
             output_text=existing_data.get("output_text", parsed_response_output_text),
             request_model=existing_data.get("request_model", non_sentinel_kwargs.get("model")),
             response_model=existing_data.get("response_model", parsed_response.model),
@@ -756,6 +772,8 @@ def responses_get_or_create_wrapper(
             ),
             # Capture trace context to maintain continuity across async operations
             trace_context=existing_data.get("trace_context", context_api.get_current()),
+            started_here=existing_data.get("started_here", not is_poll),
+            is_streaming=existing_data.get("is_streaming", False),
         )
     except Exception:
         return response
@@ -772,14 +790,16 @@ def responses_get_or_create_wrapper(
         _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
         set_data_attributes(traced_data, span)
         span.end()
-        _record_metrics(
-            token_histogram,
-            duration_histogram,
-            instance,
-            int(traced_data.start_time),
-            traced_data.response_model,
-            traced_data.usage,
-        )
+        if traced_data.started_here:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(traced_data.start_time),
+                traced_data.response_model,
+                traced_data.usage,
+                is_streaming=traced_data.is_streaming,
+            )
 
     return response
 
@@ -787,9 +807,11 @@ def responses_get_or_create_wrapper(
 @dont_throw
 @_with_responses_telemetry_wrapper
 async def async_responses_get_or_create_wrapper(
-    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    ):
         return await wrapped(*args, **kwargs)
     start_time = time.time_ns()
 
@@ -815,6 +837,7 @@ async def async_responses_get_or_create_wrapper(
                 start_time=start_time,
                 request_kwargs=non_sentinel_kwargs,
                 tracer=tracer,
+                started_here=not is_poll,
             )
     except Exception as e:
         response_id = non_sentinel_kwargs.get("response_id")
@@ -875,15 +898,17 @@ async def async_responses_get_or_create_wrapper(
         if traced_data:
             set_data_attributes(traced_data, span)
         span.end()
-        _record_metrics(
-            token_histogram,
-            duration_histogram,
-            instance,
-            start_time,
-            non_sentinel_kwargs.get("model"),
-            is_streaming=bool(non_sentinel_kwargs.get("stream")),
-            error_type=e.__class__.__name__,
-        )
+        # A failed retrieve() poll is not the operation; it is counted once it reaches a terminal status.
+        if not is_poll:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                start_time,
+                non_sentinel_kwargs.get("model"),
+                is_streaming=bool(non_sentinel_kwargs.get("stream")),
+                error_type=e.__class__.__name__,
+            )
         raise
     try:
         parsed_response = await async_parse_response(response)
@@ -932,7 +957,8 @@ async def async_responses_get_or_create_wrapper(
             tools=merged_tools,
             output_blocks={block.id: block for block in parsed_response.output}
             | existing_data.get("output_blocks", {}),
-            usage=existing_data.get("usage", parsed_response.usage),
+            # A queued background create stores usage=None, so take the polled usage then.
+            usage=existing_data.get("usage") or parsed_response.usage,
             output_text=existing_data.get("output_text", parsed_response_output_text),
             request_model=existing_data.get("request_model", non_sentinel_kwargs.get("model")),
             response_model=existing_data.get("response_model", parsed_response.model),
@@ -957,6 +983,8 @@ async def async_responses_get_or_create_wrapper(
             ),
             # Capture trace context to maintain continuity across async operations
             trace_context=existing_data.get("trace_context", context_api.get_current()),
+            started_here=existing_data.get("started_here", not is_poll),
+            is_streaming=existing_data.get("is_streaming", False),
         )
     except Exception:
         return response
@@ -973,22 +1001,29 @@ async def async_responses_get_or_create_wrapper(
         _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
         set_data_attributes(traced_data, span)
         span.end()
-        _record_metrics(
-            token_histogram,
-            duration_histogram,
-            instance,
-            int(traced_data.start_time),
-            traced_data.response_model,
-            traced_data.usage,
-        )
+        if traced_data.started_here:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(traced_data.start_time),
+                traced_data.response_model,
+                traced_data.usage,
+                is_streaming=traced_data.is_streaming,
+            )
 
     return response
 
 
 @dont_throw
-@_with_tracer_wrapper
-def responses_cancel_wrapper(tracer: Tracer, wrapped, instance, args, kwargs):
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+@_with_responses_telemetry_wrapper
+def responses_cancel_wrapper(
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
+):
+    # is_poll is unused: a cancel always ends the operation.
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    ):
         return wrapped(*args, **kwargs)
 
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
@@ -1016,15 +1051,29 @@ def responses_cancel_wrapper(tracer: Tracer, wrapped, instance, args, kwargs):
         span.record_exception(Exception("Response cancelled"))
         set_data_attributes(existing_data, span)
         span.end()
+        if existing_data.started_here:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(existing_data.start_time),
+                existing_data.response_model or parsed_response.model,
+                # The response may have finished just before the cancel, so take the usage it returned
+                existing_data.usage or parsed_response.usage,
+                is_streaming=existing_data.is_streaming,
+            )
     return response
 
 
 @dont_throw
-@_with_tracer_wrapper
+@_with_responses_telemetry_wrapper
 async def async_responses_cancel_wrapper(
-    tracer: Tracer, wrapped, instance, args, kwargs
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
 ):
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    # is_poll is unused: a cancel always ends the operation.
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    ):
         return await wrapped(*args, **kwargs)
 
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
@@ -1052,6 +1101,17 @@ async def async_responses_cancel_wrapper(
         span.record_exception(Exception("Response cancelled"))
         set_data_attributes(existing_data, span)
         span.end()
+        if existing_data.started_here:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(existing_data.start_time),
+                existing_data.response_model or parsed_response.model,
+                # The response may have finished just before the cancel, so take the usage it returned
+                existing_data.usage or parsed_response.usage,
+                is_streaming=existing_data.is_streaming,
+            )
     return response
 
 
@@ -1072,6 +1132,7 @@ class ResponseStream(ObjectProxy):
         request_kwargs=None,
         tracer=None,
         traced_data=None,
+        started_here=False,
     ):
         super().__init__(response)
         self._span = span
@@ -1099,6 +1160,8 @@ class ResponseStream(ObjectProxy):
             response_reasoning_effort=None,
             request_service_tier=self._request_kwargs.get("service_tier"),
             response_service_tier=None,
+            started_here=started_here,
+            is_streaming=True,
         )
 
         self._complete_response_data = None

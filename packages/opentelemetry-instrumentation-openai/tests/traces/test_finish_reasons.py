@@ -397,6 +397,7 @@ class TestFinishReasonOmission:
             _set_output_messages,
         )
 
+        # Mocked: the API always sets finish_reason on a finished choice, so no recording returns all None.
         span = MagicMock()
         span.is_recording.return_value = True
 

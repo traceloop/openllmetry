@@ -107,6 +107,23 @@ class _Caller:
 
         return asyncio.run(call())
 
+    def chat_stream(self, **kwargs):
+        """`chat.completions.create(stream=True)`, read to the end. Returns the chunks."""
+        return self._read_stream(self.client.chat.completions.create, kwargs)
+
+    def completion_stream(self, **kwargs):
+        """`completions.create(stream=True)`, read to the end. Returns the chunks."""
+        return self._read_stream(self.client.completions.create, kwargs)
+
+    def _read_stream(self, create, kwargs):
+        if not self.is_async:
+            return list(create(stream=True, **kwargs))
+
+        async def call():
+            return [chunk async for chunk in await create(stream=True, **kwargs)]
+
+        return asyncio.run(call())
+
     def _run(self, result):
         return asyncio.run(result) if self.is_async else result
 
@@ -117,6 +134,16 @@ class _Caller:
             return f"together.abstract.api_requestor.APIRequestor.{method}"
         client = "AsyncAPIClient" if self.is_async else "SyncAPIClient"
         return f"together._base_client.{client}.request"
+
+
+def include_usage():
+    """Request arguments that make Together send usage on a stream's last chunk.
+    together 1.x passes unknown keyword arguments through to the API; 2.x/3.x
+    takes them in `extra_body`."""
+    stream_options = {"include_usage": True}
+    if TOGETHER_MAJOR < 2:
+        return {"stream_options": stream_options}
+    return {"extra_body": {"stream_options": stream_options}}
 
 
 @pytest.fixture(params=["sync", "async"])

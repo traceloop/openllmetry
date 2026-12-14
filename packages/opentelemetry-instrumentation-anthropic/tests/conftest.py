@@ -153,20 +153,23 @@ def environment():
         os.environ["ANTHROPIC_API_KEY"] = "test_api_key"
 
 
-_SCRUBBED_RESPONSE_HEADERS = {
+_FILTERED_RESPONSE_HEADERS = {
     "anthropic-organization-id",
     "anthropic-workspace-id",
     "request-id",
+    "traceresponse",
+    "server-timing",
     "cf-ray",
     "set-cookie",
-    "traceresponse",
+    "x-envoy-upstream-service-time",
 }
 
 
 def _scrub_response_headers(response):
-    headers = response.get("headers", {})
+    # vcrpy's filter_headers only applies to requests.
+    headers = response.get("headers") or {}
     for name in list(headers):
-        if name.lower() in _SCRUBBED_RESPONSE_HEADERS:
+        if name.lower() in _FILTERED_RESPONSE_HEADERS:
             del headers[name]
     return response
 

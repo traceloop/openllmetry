@@ -1,0 +1,274 @@
+interactions:
+- request:
+    body: '{"model":"openai/gpt-oss-120b","prompt":"Tell me a joke about OpenTelemetry.","max_tokens":100,"stream":true,"stream_options":{"include_usage":true}}'
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '149'
+      content-type:
+      - application/json
+      host:
+      - api.together.ai
+      user-agent:
+      - Together/Python 3.4.0
+      x-stainless-async:
+      - 'false'
+      x-stainless-lang:
+      - python
+      x-stainless-package-version:
+      - 3.4.0
+      x-stainless-read-timeout:
+      - '60'
+      x-stainless-retry-count:
+      - '0'
+    method: POST
+    uri: https://api.together.ai/v1/completions
+  response:
+    body:
+      string: 'data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"\n\n","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"Sure","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"!","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        Here''s","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        a","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        joke","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        about","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        Open","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"Telemetry","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":":\n\n","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"Why","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        did","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        the","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        Open","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"Telemetry","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        user","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        get","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        a","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        job","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        at","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        a","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        bakery","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"?\n\n","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"Because","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        they","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        were","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        really","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        good","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        at","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        observing","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        (","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"and","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        measuring","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":")","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        the","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        dough","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"!\n\n","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"I","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        hope","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        that","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        made","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        you","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        smile","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"!","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"\n\n","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"Here","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        is","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        a","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        reply","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":":","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"
+        \n\n","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"That","index":0,"finish_reason":null}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[{"text":"","index":0,"finish_reason":"stop"}],"model":"openai/gpt-oss-120b","system_fingerprint":"default"}
+
+
+        data: {"id":"eaadbf7e342f45bfb854296979e5eecb-aws_ew1","object":"text_completion","created":1796069189,"choices":[],"model":"openai/gpt-oss-120b","system_fingerprint":"default","usage":{"prompt_tokens":8,"completion_tokens":53,"total_tokens":61,"prompt_tokens_details":{"cached_tokens":0}}}
+
+
+        data: [DONE]
+
+
+        '
+    headers:
+      access-control-allow-origin:
+      - '*'
+      access-control-expose-headers:
+      - '*'
+      alt-svc:
+      - h3=":443"; ma=86400
+      cache-control:
+      - no-cache
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      content-type:
+      - text/event-stream
+      date:
+      - Mon, 30 Nov 2026 20:06:29 GMT
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=2592000; includeSubDomains
+      transfer-encoding:
+      - chunked
+      vary:
+      - origin, access-control-request-method, access-control-request-headers, origin,
+        access-control-request-method, access-control-request-headers
+      x-api-received:
+      - '2026-11-30T20:06:29.539Z'
+      x-content-type-options:
+      - nosniff
+      x-together-path-policy-mode:
+      - enforce
+      x-together-path-policy-source:
+      - eu-west-1
+      x-together-path-policy-version:
+      - '248'
+      x-together-routing:
+      - de2
+    status:
+      code: 200
+      message: OK
+version: 1
