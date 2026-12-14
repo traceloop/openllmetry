@@ -3,7 +3,7 @@ import sys
 import warnings
 from pathlib import Path
 
-from typing import Callable, List, Optional, Set, Union
+from typing import Any, Callable, List, Optional, Set, Union
 from colorama import Fore
 from opentelemetry.sdk.trace import SpanProcessor, ReadableSpan
 from opentelemetry.sdk.trace.sampling import Sampler
@@ -65,7 +65,7 @@ class Traceloop:
         sampler: Optional[Sampler] = None,
         traceloop_sync_enabled: bool = False,
         should_enrich_metrics: bool = True,
-        resource_attributes: dict = {},
+        resource_attributes: Optional[Dict[str, Any]] = None,
         instruments: Optional[Set[Instruments]] = None,
         block_instruments: Optional[Set[Instruments]] = None,
         image_uploader: Optional[ImageUploader] = None,
@@ -201,7 +201,7 @@ class Traceloop:
         print(Fore.RESET)
 
         # Tracer init
-        resource_attributes.update({SERVICE_NAME: app_name})
+        resource_attributes = {**(resource_attributes or {}), SERVICE_NAME: app_name}
         TracerWrapper.set_static_params(
             resource_attributes, enable_content_tracing, api_endpoint, headers
         )
