@@ -10,6 +10,30 @@ from opentelemetry.instrumentation.voyageai.config import Config
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
 
+def _log_swallowed_failure(logger, func_name, exc):
+    """Report a swallowed instrumentation failure without leaking content.
+
+    The traceback can quote the request back, so it only travels when content
+    capture is enabled. ``Config.exception_logger`` is user code and is guarded:
+    a raise from it must not escape ``dont_throw``.
+    """
+    if should_send_prompts():
+        logger.debug(
+            "OpenLLMetry failed to trace in %s, error: %s",
+            func_name,
+            traceback.format_exc(),
+        )
+    else:
+        logger.debug(
+            "OpenLLMetry failed to trace in %s (%s)", func_name, type(exc).__name__
+        )
+    if Config.exception_logger:
+        try:
+            Config.exception_logger(exc)
+        except Exception:
+            logger.debug("OpenLLMetry exception logger failed in %s", func_name)
+
+
 def dont_throw(func):
     """
     A decorator that wraps the passed in function and logs exceptions instead of throwing them.
@@ -24,13 +48,7 @@ def dont_throw(func):
         try:
             return func(*args, **kwargs)
         except Exception as e:
-            logger.debug(
-                "OpenLLMetry failed to trace in %s, error: %s",
-                func.__name__,
-                traceback.format_exc(),
-            )
-            if Config.exception_logger:
-                Config.exception_logger(e)
+            _log_swallowed_failure(logger, func.__name__, e)
 
     return wrapper
 
