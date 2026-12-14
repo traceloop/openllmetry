@@ -6,6 +6,36 @@ from opentelemetry.instrumentation.bedrock.utils import (
 from wrapt import ObjectProxy
 
 
+def _accumulate_converse_event(body, event):
+    for key in event:
+        if key == "contentBlockDelta":
+            delta = event.get(key).get("delta", {})
+            if "toolUse" in delta:
+                # Merge delta input into the last tool block (created by contentBlockStart)
+                tool_blocks = body.setdefault("tool_blocks", [])
+                if tool_blocks:
+                    tool_blocks[-1]["input"] += delta["toolUse"].get("input", "")
+                else:
+                    tool_blocks.append(delta["toolUse"])
+            elif "text" in delta:
+                if "outputText" in body:
+                    body["outputText"] += delta["text"]
+                else:
+                    body["outputText"] = delta["text"]
+        elif key == "contentBlockStart":
+            tool_use = event.get(key).get("start", {}).get("toolUse")
+            if tool_use:
+                body.setdefault("tool_blocks", []).append({**tool_use, "input": ""})
+        elif key == "contentBlockStop":
+            continue
+        elif key in body:
+            body[key] += event.get(key)
+        elif key == "messageStop":
+            body["stop_reason"] = event.get(key).get("stopReason")
+        else:
+            body[key] = event.get(key)
+
+
 class AsyncStreamingWrapper(ObjectProxy):
     """Async counterpart of StreamingWrapper for aioboto3's EventStream."""
 
@@ -76,35 +106,7 @@ class AsyncStreamingWrapper(ObjectProxy):
             )
 
     def _accumulate_events(self, event):
-        for key in event:
-            if key == "contentBlockDelta":
-                delta = event.get(key).get("delta", {})
-                if "toolUse" in delta:
-                    # Merge delta input into the last tool block (created by contentBlockStart)
-                    tool_blocks = self._accumulating_body.setdefault("tool_blocks", [])
-                    if tool_blocks:
-                        tool_blocks[-1]["input"] += delta["toolUse"].get("input", "")
-                    else:
-                        tool_blocks.append(delta["toolUse"])
-                elif "text" in delta:
-                    if "outputText" in self._accumulating_body:
-                        self._accumulating_body["outputText"] += delta["text"]
-                    else:
-                        self._accumulating_body["outputText"] = delta["text"]
-            elif key == "contentBlockStart":
-                tool_use = event.get(key).get("start", {}).get("toolUse")
-                if tool_use:
-                    self._accumulating_body.setdefault("tool_blocks", []).append(
-                        {**tool_use, "input": ""}
-                    )
-            elif key in self._accumulating_body:
-                self._accumulating_body[key] += event.get(key)
-            elif key == "messageStop":
-                self._accumulating_body["stop_reason"] = event.get(key).get(
-                    "stopReason"
-                )
-            else:
-                self._accumulating_body[key] = event.get(key)
+        _accumulate_converse_event(self._accumulating_body, event)
 
 
 class StreamingWrapper(ObjectProxy):
@@ -175,32 +177,4 @@ class StreamingWrapper(ObjectProxy):
             )
 
     def _accumulate_events(self, event):
-        for key in event:
-            if key == "contentBlockDelta":
-                delta = event.get(key).get("delta", {})
-                if "toolUse" in delta:
-                    # Merge delta input into the last tool block (created by contentBlockStart)
-                    tool_blocks = self._accumulating_body.setdefault("tool_blocks", [])
-                    if tool_blocks:
-                        tool_blocks[-1]["input"] += delta["toolUse"].get("input", "")
-                    else:
-                        tool_blocks.append(delta["toolUse"])
-                elif "text" in delta:
-                    if "outputText" in self._accumulating_body:
-                        self._accumulating_body["outputText"] += delta["text"]
-                    else:
-                        self._accumulating_body["outputText"] = delta["text"]
-            elif key == "contentBlockStart":
-                tool_use = event.get(key).get("start", {}).get("toolUse")
-                if tool_use:
-                    self._accumulating_body.setdefault("tool_blocks", []).append(
-                        {**tool_use, "input": ""}
-                    )
-            elif key in self._accumulating_body:
-                self._accumulating_body[key] += event.get(key)
-            elif key == "messageStop":
-                self._accumulating_body["stop_reason"] = event.get(key).get(
-                    "stopReason"
-                )
-            else:
-                self._accumulating_body[key] = event.get(key)
+        _accumulate_converse_event(self._accumulating_body, event)

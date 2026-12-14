@@ -4,6 +4,7 @@ import logging
 from unittest.mock import MagicMock
 
 import pytest
+from opentelemetry.instrumentation.bedrock.config import Config
 from opentelemetry.instrumentation.bedrock.streaming_wrapper import StreamingWrapper
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -17,7 +18,7 @@ from opentelemetry.semconv_ai import SpanAttributes
 from tests.traces import assert_message_in_logs
 
 
-def test_nova_invoke_stream_tool_arguments_are_not_logged_with_content_disabled(
+def test_streaming_wrapper_does_not_log_accumulated_body(
     monkeypatch, caplog
 ):
     monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
@@ -37,6 +38,36 @@ def test_nova_invoke_stream_tool_arguments_are_not_logged_with_content_disabled(
 
     assert bodies[0]["tool_blocks"][0]["input"] == tool_input
     assert tool_input not in caplog.text
+
+
+def test_streaming_wrapper_skips_content_block_stop_without_error(monkeypatch):
+    exceptions = []
+    monkeypatch.setattr(Config, "exception_logger", exceptions.append)
+    events = [
+        {"contentBlockDelta": {"delta": {"text": "Hello"}, "contentBlockIndex": 0}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {
+            "contentBlockStart": {
+                "start": {"toolUse": {"name": "get_weather", "toolUseId": "tooluse_1"}},
+                "contentBlockIndex": 1,
+            }
+        },
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"city": "Paris"}'}}, "contentBlockIndex": 1}},
+        {"contentBlockStop": {"contentBlockIndex": 1}},
+        {"messageStop": {"stopReason": "tool_use"}},
+    ]
+    chunks = [{"chunk": {"bytes": json.dumps(event).encode()}} for event in events]
+    stream = MagicMock()
+    stream.__iter__.return_value = iter(chunks)
+    bodies = []
+
+    assert list(StreamingWrapper(stream, bodies.append)) == chunks
+
+    assert exceptions == []
+    assert "contentBlockStop" not in bodies[0]
+    assert bodies[0]["outputText"] == "Hello"
+    assert bodies[0]["tool_blocks"][0]["input"] == '{"city": "Paris"}'
+    assert bodies[0]["stop_reason"] == "tool_use"
 
 
 @pytest.mark.vcr
