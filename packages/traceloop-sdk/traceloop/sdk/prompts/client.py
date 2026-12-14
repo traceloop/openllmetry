@@ -1,3 +1,4 @@
+import copy
 from typing import Optional
 from jinja2 import Environment, meta
 from traceloop.sdk.prompts.model import Prompt, PromptVersion, TemplateEngine
@@ -74,7 +75,9 @@ class PromptRegistryClient:
 
         params_dict = {"messages": self.render_messages(prompt_version, **variables)}
         params_dict.update(
-            (k, v) for k, v in iter(prompt_version.llm_config) if v not in [None, []]
+            (k, copy.deepcopy(v))
+            for k, v in iter(prompt_version.llm_config)
+            if v not in [None, []]
         )
         # By default, OpenAI will set tool_choice to "auto"
         # if tools not provided and there is tool_choice set it throws an error

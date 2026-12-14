@@ -249,13 +249,17 @@ def test_render_prompt_does_not_mutate_registry_tool_choice():
     version = data["prompts"][0]["versions"][0]
     version["llm_config"]["tools"] = []
     version["llm_config"]["tool_choice"] = "auto"
+    version["llm_config"]["stop"] = ["END"]
 
     client = PromptRegistryClient()
     client._registry.load(prompts_json=data)
 
     params = client.render_prompt("joke_generator", variables={"style": "pirate"})
     assert "tool_choice" not in params
-    assert client._registry.get_prompt_by_key("joke_generator").versions[0].llm_config.tool_choice == "auto"
+    params["stop"].append("EXTRA")
+    stored_config = client._registry.get_prompt_by_key("joke_generator").versions[0].llm_config
+    assert stored_config.tool_choice == "auto"
+    assert stored_config.stop == ["END"]
 
 
 @pytest.mark.vcr
