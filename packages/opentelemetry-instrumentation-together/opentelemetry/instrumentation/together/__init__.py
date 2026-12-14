@@ -23,6 +23,10 @@ from opentelemetry.instrumentation.together.span_utils import (
     set_output_attributes,
     set_tool_definitions_attributes,
 )
+from opentelemetry.instrumentation.together.streaming import (
+    StreamTelemetry,
+    wrap_stream,
+)
 from opentelemetry.instrumentation.together.utils import (
     TOGETHER_PROVIDER,
     dont_throw,
@@ -268,13 +272,16 @@ def _record_token_usage(telemetry, to_wrap, kwargs, server, response):
 
 
 @dont_throw
-def _record_choices(telemetry, to_wrap, kwargs, server, response):
+def _record_choices(telemetry, to_wrap, kwargs, server, response, completed):
     if telemetry.choice_counter is None:
         return
     attributes = _metric_attributes(to_wrap, kwargs, server, response)
     for choice in response.get("choices") or []:
         choice_attributes = dict(attributes)
         finish_reason = map_finish_reason(choice.get("finish_reason"))
+        if not finish_reason and not completed:
+            # A streamed choice the app stopped reading before it finished.
+            continue
         if finish_reason:
             choice_attributes[SpanAttributes.GEN_AI_RESPONSE_FINISH_REASON] = finish_reason
         telemetry.choice_counter.add(1, attributes=choice_attributes)
@@ -312,35 +319,73 @@ def _use_span(span):
 
 
 @dont_throw
-def _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error):
+def _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error, response=None):
     """Telemetry only: the caller re-raises `error` itself, so a failure here (e.g. a
-    span processor raising in `on_end`) never replaces the provider's exception."""
+    span processor raising in `on_end`) never replaces the provider's exception.
+    `response` is what a stream's chunks carried before it failed (a dict), if any:
+    its response attributes (id, model, ...) are kept on the span."""
     try:
-        _record_duration(telemetry, to_wrap, kwargs, server, start_time, error=error)
+        _record_duration(telemetry, to_wrap, kwargs, server, start_time, response=response, error=error)
         span.set_attribute(ERROR_TYPE, error_type(error))
         span.record_exception(error)
         span.set_status(Status(StatusCode.ERROR, str(error)))
+        if response is not None:
+            set_model_response_attributes(span, response)
     finally:
         span.end()
 
 
 @dont_throw
-def _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed):
+def _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed, completed=True):
     """`parsed` is the response model to read telemetry from: `response` itself, or
-    what a `with_raw_response` wrapper parsed to. The span status stays Unset: the
-    trace API spec has instrumentation set it only on errors."""
+    what a `with_raw_response` wrapper parsed to, or the response a stream's chunks
+    were collected into (already a dict). `completed` is False for a stream the app
+    stopped reading early: its unfinished choices are not counted. The span status
+    stays Unset: the trace API spec has instrumentation set it only on errors."""
     try:
-        # Streaming responses are not instrumented yet: the span only covers the
-        # request, and there is no complete response to read attributes or usage from.
-        if response is not None and not kwargs.get("stream"):
+        if response is not None:
             response_dict = _response_as_dict(parsed)
             _record_duration(telemetry, to_wrap, kwargs, server, start_time, response=response_dict)
             if response_dict:
                 _record_token_usage(telemetry, to_wrap, kwargs, server, response_dict)
-                _record_choices(telemetry, to_wrap, kwargs, server, response_dict)
+                _record_choices(telemetry, to_wrap, kwargs, server, response_dict, completed)
                 _handle_response(span, telemetry.event_logger, to_wrap.get("request_type"), response_dict)
     finally:
         span.end()
+
+
+def _is_stream(response, kwargs, is_async):
+    """Whether `response` is a stream to instrument: what `create(stream=True)`
+    returns, a together 2.x/3.x `Stream` / `AsyncStream` or a together 1.x
+    generator / async generator. Raw and streaming-response wrappers
+    (`with_raw_response` / `with_streaming_response`) are APIResponse objects, so
+    they are left alone, as their non-streaming counterparts are."""
+    if not kwargs.get("stream") or _raw_response_mode(kwargs):
+        return False
+    return hasattr(response, "__anext__" if is_async else "__next__")
+
+
+@dont_throw
+def _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response, is_async):
+    """`response` wrapped so the span ends when the stream is done, with the
+    response collected from its chunks or with the error that stopped it; or None
+    to end the span now (not a stream, or the wrapping failed). The span is made
+    current while it ends, so events carry its trace context."""
+    if not _is_stream(response, kwargs, is_async):
+        return None
+
+    def end_with_response(collected, completed):
+        with _use_span(span):
+            _end_span_with_response(
+                telemetry, to_wrap, kwargs, server, start_time, span, collected, collected, completed
+            )
+
+    def end_with_error(error, collected):
+        with _use_span(span):
+            _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, error, collected)
+
+    stream_telemetry = StreamTelemetry(to_wrap.get("request_type"), end_with_response, end_with_error)
+    return wrap_stream(response, stream_telemetry, is_async)
 
 
 @_with_telemetry_wrapper
@@ -365,6 +410,16 @@ def _wrap(telemetry, to_wrap, wrapped, instance, args, kwargs):
         except BaseException as e:
             _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, e)
             raise
+
+        stream = _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response, is_async=False)
+        if stream is not None:
+            return stream
+        if kwargs.get("stream"):
+            # A stream left unwrapped (`with_raw_response` / `with_streaming_response`,
+            # or the wrapping failed) is read after `create` returns: the span covers
+            # the request only, with no response to record metrics from.
+            _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, None, None)
+            return response
 
         parsed = _parse_raw_response(response) if _should_parse_raw_response(response, kwargs) else response
         _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed)
@@ -394,6 +449,16 @@ async def _awrap(telemetry, to_wrap, wrapped, instance, args, kwargs):
             # BaseException so the span also ends on asyncio cancellation.
             _end_span_with_error(telemetry, to_wrap, kwargs, server, start_time, span, e)
             raise
+
+        stream = _wrap_stream(telemetry, to_wrap, kwargs, server, start_time, span, response, is_async=True)
+        if stream is not None:
+            return stream
+        if kwargs.get("stream"):
+            # A stream left unwrapped (`with_raw_response` / `with_streaming_response`,
+            # or the wrapping failed) is read after `create` returns: the span covers
+            # the request only, with no response to record metrics from.
+            _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, None, None)
+            return response
 
         parsed = await _aparse_raw_response(response) if _should_parse_raw_response(response, kwargs) else response
         _end_span_with_response(telemetry, to_wrap, kwargs, server, start_time, span, response, parsed)

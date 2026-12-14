@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -7,13 +9,13 @@ import pytest
 from pydantic import BaseModel
 
 from openai import AsyncOpenAI, OpenAI
+from opentelemetry import context as context_api
+from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
 from opentelemetry.instrumentation.openai.v1 import responses_wrappers
 from opentelemetry.instrumentation.openai.v1.responses_wrappers import (
-    ResponseStream,
     async_responses_get_or_create_wrapper,
     get_tools_from_kwargs,
-    responses_cancel_wrapper,
     responses_get_or_create_wrapper,
 )
 from opentelemetry.sdk.trace import TracerProvider
@@ -171,6 +173,16 @@ def test_responses_tool_calls(
         span.attributes["gen_ai.response.id"]
         == "resp_685ff8928dc4819aac45e085ba66838101c537ddeff5c2a2"
     )
+
+    # The tool call id is the function call's call_id, which the function_call_output
+    # sent back to the model refers to, not the output item's id (fc_...).
+    tool_calls = [
+        part for part in get_output_messages(span)[0]["parts"] if part["type"] == "tool_call"
+    ]
+    assert [part["id"] for part in tool_calls] == [
+        "call_tYDv1bhtioyX33juEGDY4D6H",
+        "call_lC079UhGnLJngBlPQO0FS6sv",
+    ]
 
 
 @pytest.mark.vcr
@@ -535,7 +547,7 @@ def test_response_stream_init_with_none_tools():
         ResponseStream,
     )
 
-    # Create a mock response object
+    # Can't be recorded: only the constructor runs, so no response, span or tracer is ever used.
     mock_response = MagicMock()
 
     # Create a mock span
@@ -812,6 +824,7 @@ def test_response_stream_init_with_not_given_reasoning():
         ResponseStream,
     )
 
+    # Can't be recorded: only the constructor runs, so no response, span or tracer is ever used.
     mock_response = MagicMock()
     mock_span = MagicMock()
     mock_tracer = MagicMock()
@@ -857,6 +870,7 @@ def test_response_stream_init_with_omit_reasoning():
         ResponseStream,
     )
 
+    # Can't be recorded: only the constructor runs, so no response, span or tracer is ever used.
     mock_response = MagicMock()
     mock_span = MagicMock()
     mock_tracer = MagicMock()
@@ -882,94 +896,133 @@ def test_response_stream_init_with_omit_reasoning():
     assert stream._traced_data.request_reasoning_summary is None
 
 
-def test_parse_response_unwraps_legacy_api_response():
+_MODEL = "gpt-4.1-mini"
+_PENDING = ("queued", "in_progress")
+
+
+@pytest.fixture
+def poll_interval(vcr):
+    # Only a live call has to wait for a background response; a replayed cassette doesn't.
+    # vcr is None under --disable-recording, where the calls go to the live API.
+    return 3 if vcr is None or not vcr.write_protected else 0
+
+
+def _poll_until_done(client, response_id, poll_interval):
+    for _ in range(10):
+        time.sleep(poll_interval)
+        response = client.responses.retrieve(response_id)
+        if response.status not in _PENDING:
+            return response
+    raise AssertionError(f"{response_id} still {response.status}")
+
+
+async def _async_poll_until_done(client, response_id, poll_interval):
+    for _ in range(10):
+        await asyncio.sleep(poll_interval)
+        response = await client.responses.retrieve(response_id)
+        if response.status not in _PENDING:
+            return response
+    raise AssertionError(f"{response_id} still {response.status}")
+
+
+@contextlib.contextmanager
+def _uninstrumented():
+    """Calls made here stand in for another process that shares the response, unseen by this one."""
+    token = context_api.attach(context_api.set_value(_SUPPRESS_INSTRUMENTATION_KEY, True))
+    try:
+        yield
+    finally:
+        context_api.detach(token)
+
+
+@pytest.mark.vcr
+def test_parse_response_unwraps_legacy_api_response(openai_client: OpenAI):
     """Regression test for https://github.com/traceloop/openllmetry/issues/4058:
     parse_response must unwrap LegacyAPIResponse (what with_raw_response currently
     returns for the Responses API) so downstream code can access .id without crashing."""
-    from unittest.mock import MagicMock
     from openai._legacy_response import LegacyAPIResponse
+    from openai.types.responses import Response
     from opentelemetry.instrumentation.openai.v1.responses_wrappers import parse_response
 
-    inner = MagicMock()
-    inner.id = "resp_123"
-
-    wrapper = MagicMock(spec=LegacyAPIResponse)
-    wrapper.parse.return_value = inner
+    wrapper = openai_client.responses.with_raw_response.create(
+        model=_MODEL, input="Say hi.", max_output_tokens=16
+    )
+    assert isinstance(wrapper, LegacyAPIResponse)
 
     result = parse_response(wrapper)
 
-    wrapper.parse.assert_called_once()
-    assert result is inner
-    assert result.id == "resp_123"
+    assert isinstance(result, Response)
+    assert result is wrapper.parse()
+    assert result.id.startswith("resp_")
 
 
-def test_parse_response_unwraps_api_response():
+@pytest.mark.vcr
+def test_parse_response_unwraps_api_response(openai_client: OpenAI):
     """parse_response must also unwrap APIResponse/AsyncAPIResponse in case
     the OpenAI SDK changes with_raw_response to return the non-legacy variants."""
-    from unittest.mock import MagicMock
     from openai._response import APIResponse
+    from openai.types.responses import Response
     from opentelemetry.instrumentation.openai.v1.responses_wrappers import parse_response
 
-    inner = MagicMock()
-    inner.id = "resp_456"
+    # with_streaming_response is what returns the non-legacy APIResponse today.
+    with openai_client.responses.with_streaming_response.create(
+        model=_MODEL, input="Say hi.", max_output_tokens=16
+    ) as wrapper:
+        assert isinstance(wrapper, APIResponse)
 
-    wrapper = MagicMock(spec=APIResponse)
-    wrapper.parse.return_value = inner
+        result = parse_response(wrapper)
 
-    result = parse_response(wrapper)
-
-    wrapper.parse.assert_called_once()
-    assert result is inner
-    assert result.id == "resp_456"
+        assert isinstance(result, Response)
+        assert result is wrapper.parse()
+        assert result.id.startswith("resp_")
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
-async def test_async_parse_response_unwraps_async_api_response():
+async def test_async_parse_response_unwraps_async_api_response(async_openai_client: AsyncOpenAI):
     """async_parse_response must unwrap AsyncAPIResponse using await."""
-    from unittest.mock import AsyncMock, MagicMock
     from openai._response import AsyncAPIResponse
+    from openai.types.responses import Response
     from opentelemetry.instrumentation.openai.v1.responses_wrappers import async_parse_response
 
-    inner = MagicMock()
-    inner.id = "resp_789"
+    async with async_openai_client.responses.with_streaming_response.create(
+        model=_MODEL, input="Say hi.", max_output_tokens=16
+    ) as wrapper:
+        assert isinstance(wrapper, AsyncAPIResponse)
 
-    wrapper = MagicMock(spec=AsyncAPIResponse)
-    wrapper.parse = AsyncMock(return_value=inner)
+        result = await async_parse_response(wrapper)
 
-    result = await async_parse_response(wrapper)
-
-    wrapper.parse.assert_awaited_once()
-    assert result is inner
-    assert result.id == "resp_789"
+        assert isinstance(result, Response)
+        assert result is await wrapper.parse()
+        assert result.id.startswith("resp_")
 
 
-def test_parse_response_passes_through_plain_response():
+@pytest.mark.vcr
+def test_parse_response_passes_through_plain_response(openai_client: OpenAI):
     """parse_response should return a plain Response object unchanged."""
-    from unittest.mock import MagicMock
     from opentelemetry.instrumentation.openai.v1.responses_wrappers import parse_response
 
-    plain = MagicMock()
-    plain.id = "resp_456"
+    plain = openai_client.responses.create(model=_MODEL, input="Say hi.", max_output_tokens=16)
 
     result = parse_response(plain)
 
     assert result is plain
 
 
-_RESPONSES_SSE_BODY = (
-    b'event: response.created\n'
-    b'data: {"type":"response.created","response":{"id":"resp_123","object":"response",'
-    b'"created_at":0,"status":"in_progress","model":"gpt-4.1-nano","output":[]}}\n\n'
-    b'event: response.completed\n'
-    b'data: {"type":"response.completed","response":{"id":"resp_123","object":"response",'
-    b'"created_at":0,"status":"completed","model":"gpt-4.1-nano","output":[],'
-    b'"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n\n'
-)
+def _assert_raw_stream_untraced(events, span_exporter):
+    # Every event the server sent reached the caller, in order.
+    assert [event.sequence_number for event in events] == list(range(len(events)))
+    assert events[0].type == "response.created"
+    assert events[-1].type == "response.completed"
+    # Untraced: there's no `.id` available to key a trace off of at the point the
+    # stream is handed back, so this call is skipped rather than crashing.
+    assert span_exporter.get_finished_spans() == ()
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_async_responses_with_raw_response_streaming_does_not_crash(
-    instrument_legacy, span_exporter: InMemorySpanExporter
+    instrument_legacy, span_exporter: InMemorySpanExporter, async_openai_client: AsyncOpenAI
 ):
     """Regression test for https://github.com/traceloop/openllmetry/issues/4476:
     client.responses.with_raw_response.create(stream=True, ...) (what
@@ -977,72 +1030,39 @@ async def test_async_responses_with_raw_response_streaming_does_not_crash(
     not crash. `.with_raw_response.create()` returns a LegacyAPIResponse whose
     `.parse()` yields the `AsyncStream` itself rather than a parsed `Response`, so
     `async_parse_response()` can't recover an `.id` to build a trace from."""
-    import httpx
-    from openai import AsyncOpenAI
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream", "x-ms-served-model": "gpt-4.1-nano"},
-            content=_RESPONSES_SSE_BODY,
-        )
-
-    client = AsyncOpenAI(
-        api_key="test-key",
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-    )
-
-    raw = await client.responses.with_raw_response.create(
-        model="gpt-4.1-nano",
+    raw = await async_openai_client.responses.with_raw_response.create(
+        model=_MODEL,
         input="What is the capital of France?",
         stream=True,
     )
     # The raw-response contract (what agent-framework-openai relies on: reading a
     # response header before consuming the stream) must survive instrumentation.
-    assert raw.headers["x-ms-served-model"] == "gpt-4.1-nano"
+    assert raw.headers["openai-version"] == "2020-10-01"
 
     stream = raw.parse()
     events = [event async for event in stream]
 
-    assert len(events) == 2
-    # Untraced: there's no `.id` available to key a trace off of at the point the
-    # stream is handed back, so this call is skipped rather than crashing.
-    assert span_exporter.get_finished_spans() == ()
+    _assert_raw_stream_untraced(events, span_exporter)
 
 
+@pytest.mark.vcr
 def test_responses_with_raw_response_streaming_does_not_crash(
-    instrument_legacy, span_exporter: InMemorySpanExporter
+    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """Sync counterpart of test_async_responses_with_raw_response_streaming_does_not_crash."""
-    import httpx
-    from openai import OpenAI
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream", "x-ms-served-model": "gpt-4.1-nano"},
-            content=_RESPONSES_SSE_BODY,
-        )
-
-    client = OpenAI(
-        api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-
-    raw = client.responses.with_raw_response.create(
-        model="gpt-4.1-nano",
+    raw = openai_client.responses.with_raw_response.create(
+        model=_MODEL,
         input="What is the capital of France?",
         stream=True,
     )
     # The raw-response contract (what agent-framework-openai relies on: reading a
     # response header before consuming the stream) must survive instrumentation.
-    assert raw.headers["x-ms-served-model"] == "gpt-4.1-nano"
+    assert raw.headers["openai-version"] == "2020-10-01"
 
     stream = raw.parse()
     events = list(stream)
 
-    assert len(events) == 2
-    assert span_exporter.get_finished_spans() == ()
+    _assert_raw_stream_untraced(events, span_exporter)
 
 
 @pytest.fixture
@@ -1055,158 +1075,77 @@ def clean_responses_registry():
     responses_wrappers._completed_response_ids.clear()
 
 
-def _make_fake_response(
-    response_id="resp_test_1",
-    status="completed",
-    model="gpt-4.1-nano-2025-04-14",
-    output_text="A fake reply.",
-):
-    """Minimal stand-in for an OpenAI `Response`.
-
-    A SimpleNamespace rather than a MagicMock: MagicMock invents every attribute that is read
-    (e.g. usage.input_tokens_details), which fails TracedData validation; the wrapper swallows
-    that and returns early, so a test could pass without exercising anything. usage=None and
-    output=[] likewise keep the real SDK types out of TracedData.
-    """
-    return types.SimpleNamespace(
-        id=response_id,
-        status=status,
-        model=model,
-        usage=None,
-        output=[],
-        output_text=output_text,
-        service_tier=None,
-        incomplete_details=None,
-    )
-
-
+@pytest.mark.vcr
 def test_completed_sync_response_is_removed_from_responses_dict(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """Regression test for https://github.com/traceloop/openllmetry/issues/4473:
     a completed response must be removed from the global `responses` dict once its span is emitted.
     """
-    tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id="resp_sync_completed")
+    response = openai_client.responses.create(model=_MODEL, input="Say hi.", max_output_tokens=16)
 
-    def wrapped(*args, **kwargs):
-        return fake_response
-
-    responses_get_or_create_wrapper(tracer)(
-        wrapped, None, (), {"model": "gpt-4.1-nano", "input": "hi"}
-    )
-
+    assert response.status == "completed"
     assert len(span_exporter.get_finished_spans()) == 1
-    assert "resp_sync_completed" not in responses_wrappers.responses
+    assert response.id not in responses_wrappers.responses
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_completed_async_response_is_removed_from_responses_dict(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
+    async_openai_client: AsyncOpenAI,
 ):
     """Async counterpart of test_completed_sync_response_is_removed_from_responses_dict (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id="resp_async_completed")
+    response = await async_openai_client.responses.create(model=_MODEL, input="Say hi.", max_output_tokens=16)
 
-    async def wrapped(*args, **kwargs):
-        return fake_response
-
-    await async_responses_get_or_create_wrapper(tracer)(
-        wrapped, None, (), {"model": "gpt-4.1-nano", "input": "hi"}
-    )
-
+    assert response.status == "completed"
     assert len(span_exporter.get_finished_spans()) == 1
-    assert "resp_async_completed" not in responses_wrappers.responses
+    assert response.id not in responses_wrappers.responses
     assert len(responses_wrappers.responses) == 0
 
 
-class _FakeSyncChunkStream:
-    """Minimal stand-in for the raw SDK stream that ResponseStream wraps."""
-    def __init__(self, chunks):
-        self._iter = iter(chunks)
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        return next(self._iter)
-
-
+@pytest.mark.vcr
 def test_completed_streaming_response_is_removed_from_responses_dict(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """A completed stream must not leave an entry in `responses` (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id="resp_stream_completed")
-    chunks = [
-        types.SimpleNamespace(type="response.output_text.delta", delta="Hello"),
-        types.SimpleNamespace(type="response.completed", response=fake_response),
-    ]
-    span = tracer.start_span("openai.response")
+    events = list(openai_client.responses.create(model=_MODEL, input="Say hi.", stream=True))
 
-    stream = ResponseStream(
-        span=span,
-        response=_FakeSyncChunkStream(chunks),
-        start_time=0,
-        request_kwargs={"model": "gpt-4.1-nano", "input": "hi"},
-        tracer=tracer,
-    )
-
-    list(stream)
-
+    assert events[-1].type == "response.completed"
+    assert any(event.type == "response.output_text.delta" for event in events)
     assert len(span_exporter.get_finished_spans()) == 1
-    assert "resp_stream_completed" not in responses_wrappers.responses
+    assert events[-1].response.id not in responses_wrappers.responses
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 def test_duplicate_retrieve_after_completion_does_not_emit_second_span(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """retrieve() on an already-completed, cleaned-up response must not emit a second span
     rebuilt without the original input, tools and trace context (#4473).
     """
-    tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id="resp_dup_retrieve")
+    response = openai_client.responses.create(model=_MODEL, input="Say hi.", max_output_tokens=16)
+    retrieved = openai_client.responses.retrieve(response.id)
 
-    def wrapped(*args, **kwargs):
-        return fake_response
-
-    responses_get_or_create_wrapper(tracer)(
-        wrapped, None, (), {"model": "gpt-4.1-nano", "input": "hi"}
-    )
-    responses_get_or_create_wrapper(tracer)(
-        wrapped, None, (), {"response_id": "resp_dup_retrieve"}
-    )
-
+    assert retrieved.status == "completed"
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1, "a duplicate retrieve on a completed response must not emit a second span"
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_async_duplicate_retrieve_after_completion_does_not_emit_second_span(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
+    async_openai_client: AsyncOpenAI,
 ):
     """Async counterpart of test_duplicate_retrieve_after_completion_does_not_emit_second_span (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id="resp_async_dup_retrieve")
+    response = await async_openai_client.responses.create(model=_MODEL, input="Say hi.", max_output_tokens=16)
+    retrieved = await async_openai_client.responses.retrieve(response.id)
 
-    async def wrapped(*args, **kwargs):
-        return fake_response
-
-    await async_responses_get_or_create_wrapper(tracer)(
-        wrapped, None, (), {"model": "gpt-4.1-nano", "input": "hi"}
-    )
-    await async_responses_get_or_create_wrapper(tracer)(
-        wrapped, None, (), {"response_id": "resp_async_dup_retrieve"}
-    )
-
+    assert retrieved.status == "completed"
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
 
@@ -1227,48 +1166,37 @@ def test_completed_response_cache_is_bounded(clean_responses_registry, monkeypat
     assert responses_wrappers._was_response_already_completed("resp_4")
 
 
+@pytest.mark.vcr
 def test_retrieve_after_completed_stream_does_not_emit_second_span(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """retrieve() after a completed stream must not emit a duplicate span (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id="resp_stream_then_retrieve")
-    chunks = [types.SimpleNamespace(type="response.completed", response=fake_response)]
-    stream = ResponseStream(
-        span=tracer.start_span("openai.response"),
-        response=_FakeSyncChunkStream(chunks),
-        start_time=0,
-        request_kwargs={"model": "gpt-4.1-nano", "input": "hi"},
-        tracer=tracer,
-    )
-    list(stream)
+    events = list(openai_client.responses.create(model=_MODEL, input="Say hi.", stream=True))
+    assert events[-1].type == "response.completed"
 
-    responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: fake_response, None, (), {"response_id": "resp_stream_then_retrieve"}
-    )
+    retrieved = openai_client.responses.retrieve(events[-1].response.id)
 
+    assert retrieved.status == "completed"
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 def test_polled_response_emits_one_span_with_original_input_then_is_removed(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI,
+    poll_interval,
 ):
     """Polling in_progress -> completed emits one span with the create() input, then drops the entry (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    in_progress = _make_fake_response(response_id="resp_polled", status="in_progress")
-    completed = _make_fake_response(response_id="resp_polled", status="completed")
-
-    responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: in_progress, None, (), {"model": "gpt-4.1-nano", "input": "original question"}
+    created = openai_client.responses.create(
+        model=_MODEL, input="original question: name one color.", background=True, max_output_tokens=16
     )
+    assert created.status in _PENDING
+    assert span_exporter.get_finished_spans() == ()
     between_create_and_retrieve = time.time_ns()
-    responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: completed, None, (), {"response_id": "resp_polled"}
-    )
 
+    completed = _poll_until_done(openai_client, created.id, poll_interval)
+
+    assert completed.status == "completed"
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
     assert "original question" in spans[0].attributes["gen_ai.input.messages"]
@@ -1276,62 +1204,64 @@ def test_polled_response_emits_one_span_with_original_input_then_is_removed(
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 def test_many_completed_turns_leave_responses_dict_empty(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """Repeated completed turns, as in a chat workload, must not accumulate entries in `responses` (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
     turns = 100
 
     for i in range(turns):
-        fake_response = _make_fake_response(response_id=f"resp_turn_{i}")
-        responses_get_or_create_wrapper(tracer)(
-            lambda *a, _r=fake_response, **kw: _r, None, (), {"model": "gpt-4.1-nano", "input": f"turn {i}"}
+        response = openai_client.responses.create(
+            model=_MODEL, input=f"turn {i}: reply with one word.", max_output_tokens=16
         )
+        assert response.status == "completed"
         assert len(responses_wrappers.responses) == 0
 
     assert len(span_exporter.get_finished_spans()) == turns
 
 
+@pytest.mark.vcr
 def test_retrieve_after_interrupted_stream_keeps_original_input(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI,
+    poll_interval,
 ):
     """A background stream left before completing must not block the later completed
     retrieve() span, and keeps its entry so that span still has the original input (#4473).
     """
-    tracer = tracer_provider.get_tracer(__name__)
-    in_progress = _make_fake_response(response_id="resp_bg_interrupted", status="in_progress")
-    completed = _make_fake_response(response_id="resp_bg_interrupted", status="completed")
-    stream = ResponseStream(
-        span=tracer.start_span("openai.response"),
-        response=_FakeSyncChunkStream(
-            [types.SimpleNamespace(type="response.in_progress", response=in_progress)]
-        ),
-        start_time=0,
-        request_kwargs={"model": "gpt-4.1-nano", "input": "original question", "background": True},
-        tracer=tracer,
-    )
-    list(stream)
+    with openai_client.responses.create(
+        model=_MODEL, input="original question: name one color.", background=True, stream=True,
+        max_output_tokens=16,
+    ) as stream:
+        for first in stream:
+            break
+    assert first.type == "response.created"
+    assert first.response.status in _PENDING
+    assert len(span_exporter.get_finished_spans()) == 1
+    assert first.response.id in responses_wrappers.responses
 
-    responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: completed, None, (), {"response_id": "resp_bg_interrupted"}
-    )
+    completed = _poll_until_done(openai_client, first.response.id, poll_interval)
 
+    assert completed.status == "completed"
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 2, "the completed retrieve() must emit its own span after the stream span"
     assert "original question" in spans[-1].attributes["gen_ai.input.messages"]
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 def test_concurrent_completed_retrieves_emit_one_span(
-    clean_responses_registry,
-    monkeypatch, span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, monkeypatch, span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI, poll_interval,
 ):
     """Two threads completing the same response at once must emit only one span (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id="resp_concurrent")
+    created = openai_client.responses.create(
+        model=_MODEL, input="Say hi.", background=True, max_output_tokens=16
+    )
+    assert created.status in _PENDING
+    # Let the response finish on the server, unpolled, so both retrieves below are the first to see it done.
+    time.sleep(poll_interval * 3)
+
     both_emitting = threading.Barrier(2)
     original_set_data_attributes = responses_wrappers.set_data_attributes
 
@@ -1344,10 +1274,10 @@ def test_concurrent_completed_retrieves_emit_one_span(
 
     monkeypatch.setattr(responses_wrappers, "set_data_attributes", set_data_attributes_waiting_for_other_thread)
 
+    retrieved = []
+
     def retrieve():
-        responses_get_or_create_wrapper(tracer)(
-            lambda *a, **kw: fake_response, None, (), {"model": "gpt-4.1-nano", "input": "hi"}
-        )
+        retrieved.append(openai_client.responses.retrieve(created.id))
 
     threads = [threading.Thread(target=retrieve) for _ in range(2)]
     for t in threads:
@@ -1355,22 +1285,22 @@ def test_concurrent_completed_retrieves_emit_one_span(
     for t in threads:
         t.join()
 
+    assert [r.status for r in retrieved] == ["completed", "completed"]
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 def test_delayed_in_progress_poll_does_not_restore_entry_after_completion(
-    clean_responses_registry,
-    monkeypatch, span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, monkeypatch, span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI, poll_interval,
 ):
     """A slow in_progress poll that read the entry before another poll completed and
     removed it must not write its stale data back afterwards (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    in_progress = _make_fake_response(response_id="resp_delayed_poll", status="in_progress")
-    completed = _make_fake_response(response_id="resp_delayed_poll", status="completed")
-    responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: in_progress, None, (), {"model": "gpt-4.1-nano", "input": "hi"}
+    created = openai_client.responses.create(
+        model=_MODEL, input="Say hi.", background=True, max_output_tokens=16
     )
+    assert created.status in _PENDING
 
     delayed_read_entry = threading.Event()
     completion_done = threading.Event()
@@ -1380,40 +1310,117 @@ def test_delayed_in_progress_poll_does_not_restore_entry_after_completion(
         # Runs after the wrapper has read `responses` and before it writes back.
         if threading.current_thread().name == "delayed-poll":
             delayed_read_entry.set()
-            completion_done.wait(timeout=2)
+            completion_done.wait(timeout=60)
         return original_get_tools_from_kwargs(kwargs)
 
     monkeypatch.setattr(responses_wrappers, "get_tools_from_kwargs", get_tools_pausing_delayed_poll)
 
+    delayed = []
     delayed_poll = threading.Thread(
         name="delayed-poll",
-        target=lambda: responses_get_or_create_wrapper(tracer)(
-            lambda *a, **kw: in_progress, None, (), {"response_id": "resp_delayed_poll"}
-        ),
+        target=lambda: delayed.append(openai_client.responses.retrieve(created.id)),
     )
     delayed_poll.start()
-    assert delayed_read_entry.wait(timeout=2)
-    responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: completed, None, (), {"response_id": "resp_delayed_poll"}
-    )
+    assert delayed_read_entry.wait(timeout=60)
+    completed = _poll_until_done(openai_client, created.id, poll_interval)
     completion_done.set()
-    delayed_poll.join(timeout=2)
+    delayed_poll.join(timeout=60)
 
+    assert [r.status for r in delayed] in (["queued"], ["in_progress"])
+    assert completed.status == "completed"
     assert len(span_exporter.get_finished_spans()) == 1
-    assert "resp_delayed_poll" not in responses_wrappers.responses, "stale in_progress data was restored"
+    assert created.id not in responses_wrappers.responses, "stale in_progress data was restored"
 
 
-@pytest.mark.parametrize("status", ["incomplete", "failed", "cancelled"])
+def _make_terminal_response(client, status, poll_interval):
+    if status == "incomplete":
+        return client.responses.create(
+            model=_MODEL, input="Write a long story about the sea.", max_output_tokens=16
+        )
+    # cancelled: another process cancels the background response this one created, then this one polls it.
+    created = client.responses.create(
+        model=_MODEL, input="Write a long story about the sea.", background=True, max_output_tokens=1024
+    )
+    assert created.status in _PENDING
+    with _uninstrumented():
+        client.responses.cancel(created.id)
+    return _poll_until_done(client, created.id, poll_interval)
+
+
+async def _async_make_terminal_response(client, status, poll_interval):
+    if status == "incomplete":
+        return await client.responses.create(
+            model=_MODEL, input="Write a long story about the sea.", max_output_tokens=16
+        )
+    created = await client.responses.create(
+        model=_MODEL, input="Write a long story about the sea.", background=True, max_output_tokens=1024
+    )
+    assert created.status in _PENDING
+    with _uninstrumented():
+        await client.responses.cancel(created.id)
+    return await _async_poll_until_done(client, created.id, poll_interval)
+
+
+@pytest.mark.vcr
+@pytest.mark.parametrize("status", ["incomplete", "cancelled"])
 def test_terminal_sync_response_is_removed_and_emits_span(
-    status, clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    status, clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI, poll_interval,
 ):
     """incomplete, failed and cancelled are terminal too: the entry is freed and a span emitted (#4473)."""
+    response = _make_terminal_response(openai_client, status, poll_interval)
+
+    assert response.status == status
+    assert len(span_exporter.get_finished_spans()) == 1
+    assert len(responses_wrappers.responses) == 0
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["incomplete", "cancelled"])
+async def test_terminal_async_response_is_removed_and_emits_span(
+    status, clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
+    async_openai_client: AsyncOpenAI, poll_interval,
+):
+    """Async counterpart of test_terminal_sync_response_is_removed_and_emits_span (#4473)."""
+    response = await _async_make_terminal_response(async_openai_client, status, poll_interval)
+
+    assert response.status == status
+    assert len(span_exporter.get_finished_spans()) == 1
+    assert len(responses_wrappers.responses) == 0
+
+
+def _make_failed_response(response_id):
+    """Minimal stand-in for an OpenAI `Response` that finished with status "failed".
+
+    Can't be recorded because the API can't be made to fail a response on request.
+    A SimpleNamespace rather than a MagicMock: MagicMock invents every attribute that is read
+    (e.g. usage.input_tokens_details), which fails TracedData validation; the wrapper swallows
+    that and returns early, so a test could pass without exercising anything. usage=None and
+    output=[] likewise keep the real SDK types out of TracedData.
+    """
+    return types.SimpleNamespace(
+        id=response_id,
+        status="failed",
+        model="gpt-4.1-mini-2025-04-14",
+        usage=None,
+        output=[],
+        output_text="",
+        service_tier=None,
+        incomplete_details=None,
+    )
+
+
+def test_failed_sync_response_is_removed_and_emits_span(
+    clean_responses_registry,
+    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+):
+    """failed is terminal too: the entry is freed and a span emitted (#4473)."""
     tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id=f"resp_sync_{status}", status=status)
+    failed_response = _make_failed_response("resp_sync_failed")
 
     responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: fake_response, None, (), {"model": "gpt-4.1-nano", "input": "hi"}
+        lambda *a, **kw: failed_response, None, (), {"model": _MODEL, "input": "hi"}
     )
 
     assert len(span_exporter.get_finished_spans()) == 1
@@ -1421,97 +1428,107 @@ def test_terminal_sync_response_is_removed_and_emits_span(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["incomplete", "failed", "cancelled"])
-async def test_terminal_async_response_is_removed_and_emits_span(
-    status, clean_responses_registry,
+async def test_failed_async_response_is_removed_and_emits_span(
+    clean_responses_registry,
     span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
 ):
-    """Async counterpart of test_terminal_sync_response_is_removed_and_emits_span (#4473)."""
+    """Async counterpart of test_failed_sync_response_is_removed_and_emits_span (#4473)."""
     tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id=f"resp_async_{status}", status=status)
+    failed_response = _make_failed_response("resp_async_failed")
 
     async def wrapped(*args, **kwargs):
-        return fake_response
+        return failed_response
 
     await async_responses_get_or_create_wrapper(tracer)(
-        wrapped, None, (), {"model": "gpt-4.1-nano", "input": "hi"}
+        wrapped, None, (), {"model": _MODEL, "input": "hi"}
     )
 
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 def test_incomplete_streaming_response_is_removed_from_responses_dict(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """A stream ending in response.incomplete must not leave an entry in `responses` (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    fake_response = _make_fake_response(response_id="resp_stream_incomplete", status="incomplete")
-    chunks = [
-        types.SimpleNamespace(type="response.output_text.delta", delta="Hello"),
-        types.SimpleNamespace(type="response.incomplete", response=fake_response),
-    ]
+    events = list(openai_client.responses.create(
+        model=_MODEL, input="Write a long story about the sea.", max_output_tokens=16, stream=True
+    ))
 
-    stream = ResponseStream(
-        span=tracer.start_span("openai.response"),
-        response=_FakeSyncChunkStream(chunks),
-        start_time=0,
-        request_kwargs={"model": "gpt-4.1-nano", "input": "hi"},
-        tracer=tracer,
-    )
-    list(stream)
-
+    assert events[-1].type == "response.incomplete"
+    assert any(event.type == "response.output_text.delta" for event in events)
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 def test_retrieve_after_cancel_does_not_restore_entry_or_emit_second_span(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """cancel() emits the span and frees the entry; a later retrieve() returning cancelled
     must not write the entry back or emit a second span (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    in_progress = _make_fake_response(response_id="resp_cancel", status="in_progress")
-    cancelled = _make_fake_response(response_id="resp_cancel", status="cancelled")
+    created = openai_client.responses.create(
+        model=_MODEL, input="Write a long story about the sea.", background=True, max_output_tokens=1024
+    )
+    assert created.status in _PENDING
+    cancelled = openai_client.responses.cancel(created.id)
+    assert cancelled.status == "cancelled"
 
-    responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: in_progress, None, (), {"model": "gpt-4.1-nano", "input": "hi", "background": True}
-    )
-    responses_cancel_wrapper(tracer)(
-        lambda *a, **kw: cancelled, None, (), {"response_id": "resp_cancel"}
-    )
-    responses_get_or_create_wrapper(tracer)(
-        lambda *a, **kw: cancelled, None, (), {"response_id": "resp_cancel"}
-    )
+    retrieved = openai_client.responses.retrieve(created.id)
 
+    assert retrieved.status == "cancelled"
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
 
 
+@pytest.mark.vcr
 def test_non_background_stream_left_early_is_removed_from_responses_dict(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """Leaving a non-background stream early must not keep its in_progress entry: only
     background=True responses can be retrieved later to merge the original request (#4473)."""
-    tracer = tracer_provider.get_tracer(__name__)
-    in_progress = _make_fake_response(response_id="resp_stream_left_early", status="in_progress")
-    chunks = [
-        types.SimpleNamespace(type="response.created", response=in_progress),
-        types.SimpleNamespace(type="response.output_text.delta", delta="Hello"),
-    ]
-
-    with ResponseStream(
-        span=tracer.start_span("openai.response"),
-        response=_FakeSyncChunkStream(chunks),
-        start_time=0,
-        request_kwargs={"model": "gpt-4.1-nano", "input": "hi"},
-        tracer=tracer,
-    ) as stream:
-        for _ in stream:
+    with openai_client.responses.create(model=_MODEL, input="Say hi.", stream=True) as stream:
+        for first in stream:
             break
 
+    assert first.type == "response.created"
+    assert first.response.status == "in_progress"
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
+
+
+def test_responses_input_tool_call_id_matches_tool_call_response():
+    """A function_call replayed in the input keeps the call_id that its function_call_output refers to."""
+    from opentelemetry.instrumentation.openai.v1.responses_wrappers import (
+        TracedData,
+        _set_responses_json_messages,
+    )
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    traced_data = TracedData(
+        start_time=time.time_ns(),
+        response_id="resp_1",
+        input=[
+            {"type": "message", "role": "user", "content": "What's the weather in London?"},
+            {
+                "type": "function_call",
+                "id": "fc_685ff89422ec819a977b2ea385bc9b6601c537ddeff5c2a2",
+                "call_id": "call_tYDv1bhtioyX33juEGDY4D6H",
+                "name": "get_weather",
+                "arguments": '{"location":"London"}',
+            },
+            {"type": "function_call_output", "call_id": "call_tYDv1bhtioyX33juEGDY4D6H", "output": "15C"},
+        ],
+    )
+
+    with provider.get_tracer(__name__).start_as_current_span("openai.response") as span:
+        _set_responses_json_messages(traced_data, span)
+
+    input_messages = get_input_messages(exporter.get_finished_spans()[0])
+    tool_call = input_messages[1]["parts"][0]
+    tool_call_response = input_messages[2]["parts"][0]
+    assert tool_call["id"] == tool_call_response["id"] == "call_tYDv1bhtioyX33juEGDY4D6H"

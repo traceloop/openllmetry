@@ -2840,3 +2840,67 @@ async def test_async_anthropic_stream_manager_error_mid_stream(
 
     assert exc_info.value is error
     _assert_stream_error_recorded(span_exporter, reader, error)
+
+
+# ---------------------------------------------------------------------------
+# A streamed turn can end with a stop_reason but no content blocks. Pre-filling
+# the assistant message with the whole answer makes the API return one: the
+# recorded stream has message_start, message_delta and message_stop only.
+# ---------------------------------------------------------------------------
+
+_EMPTY_CONTENT_MODEL = "claude-haiku-4-5"
+_EMPTY_CONTENT_MESSAGES = [
+    {"role": "user", "content": "Reply with only: OK"},
+    {"role": "assistant", "content": "OK"},
+]
+
+
+def _assert_empty_content_stream_span(span_exporter, events):
+    assert "message_delta" in events
+    assert not any(event.startswith("content_block") for event in events)
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == StatusCode.OK
+    assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop",)
+    assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in span.attributes
+
+
+@pytest.mark.vcr
+@pytest.mark.parametrize("use_stream_manager", [False, True], ids=["create", "stream_manager"])
+def test_stream_empty_content_records_finish_reasons(
+    instrument_legacy, anthropic_client, span_exporter, use_stream_manager
+):
+    if use_stream_manager:
+        with anthropic_client.messages.stream(
+            max_tokens=50, messages=_EMPTY_CONTENT_MESSAGES, model=_EMPTY_CONTENT_MODEL
+        ) as stream:
+            events = [event.type for event in stream]
+    else:
+        stream = anthropic_client.messages.create(
+            max_tokens=50, messages=_EMPTY_CONTENT_MESSAGES, model=_EMPTY_CONTENT_MODEL, stream=True
+        )
+        events = [event.type for event in stream]
+
+    _assert_empty_content_stream_span(span_exporter, events)
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_stream_manager", [False, True], ids=["create", "stream_manager"])
+async def test_async_stream_empty_content_records_finish_reasons(
+    instrument_legacy, async_anthropic_client, span_exporter, use_stream_manager
+):
+    if use_stream_manager:
+        async with async_anthropic_client.messages.stream(
+            max_tokens=50, messages=_EMPTY_CONTENT_MESSAGES, model=_EMPTY_CONTENT_MODEL
+        ) as stream:
+            events = [event.type async for event in stream]
+    else:
+        stream = await async_anthropic_client.messages.create(
+            max_tokens=50, messages=_EMPTY_CONTENT_MESSAGES, model=_EMPTY_CONTENT_MODEL, stream=True
+        )
+        events = [event.type async for event in stream]
+
+    _assert_empty_content_stream_span(span_exporter, events)

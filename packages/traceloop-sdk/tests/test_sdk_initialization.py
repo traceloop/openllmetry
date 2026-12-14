@@ -2,7 +2,8 @@ import json
 import os
 import warnings
 import pytest
-from unittest.mock import patch
+from types import MappingProxyType
+from unittest.mock import MagicMock, patch
 from openai import OpenAI
 from traceloop.sdk import Traceloop
 from traceloop.sdk.config import is_content_tracing_enabled
@@ -40,6 +41,26 @@ def isolated_tracer_wrapper():
     TracerWrapper.endpoint = saved_endpoint
     TracerWrapper.headers = saved_headers
     TracerWrapper.set_disabled(saved_disabled)
+
+
+def test_init_does_not_mutate_resource_attributes(isolated_tracer_wrapper):
+    attrs = {"team": "core"}
+    with patch("traceloop.sdk.TracerWrapper") as mock_wrapper:
+        Traceloop.init(app_name="svc", exporter=MagicMock(), resource_attributes=attrs)
+        Traceloop.init(
+            app_name="svc",
+            exporter=MagicMock(),
+            resource_attributes=MappingProxyType(attrs),
+        )
+        Traceloop.init(app_name="svc", exporter=MagicMock())
+    assert attrs == {"team": "core"}
+    assert mock_wrapper.set_static_params.call_args_list[0].args[0] == {
+        "team": "core",
+        "service.name": "svc",
+    }
+    assert mock_wrapper.set_static_params.call_args_list[2].args[0] == {
+        "service.name": "svc",
+    }
 
 
 @pytest.fixture
@@ -436,6 +457,80 @@ def test_trace_content_not_applied_when_tracing_disabled(
 
     # TRACELOOP_TRACING_ENABLED=false returns before the override is applied.
     assert os.environ["TRACELOOP_TRACE_CONTENT"] == "true"
+
+
+@pytest.fixture
+def tracing_disabled_env_init(isolated_tracer_wrapper, monkeypatch, capsys):
+    monkeypatch.setenv("TRACELOOP_TRACING_ENABLED", "false")
+    monkeypatch.delenv("TRACELOOP_SUPPRESS_WARNINGS", raising=False)
+    TracerWrapper.set_disabled(False)
+
+    Traceloop.init(exporter=InMemorySpanExporter(), disable_batch=True)
+
+    return capsys.readouterr().out
+
+
+def test_tracing_disabled_env_marks_tracer_disabled(tracing_disabled_env_init, capsys):
+    assert (
+        "Traceloop instrumentation is disabled via TRACELOOP_TRACING_ENABLED"
+        in tracing_disabled_env_init
+    )
+    assert not hasattr(TracerWrapper, "instance")
+    assert TracerWrapper.verify_initialized() is False
+    assert "Traceloop not initialized" not in capsys.readouterr().out
+
+
+def test_enabled_init_after_tracing_disabled_env_exports_spans(
+    tracing_disabled_env_init, monkeypatch
+):
+    monkeypatch.setenv("TRACELOOP_TRACING_ENABLED", "true")
+    exporter = InMemorySpanExporter()
+    Traceloop.init(exporter=exporter, disable_batch=True)
+
+    @workflow(name="hello-world")
+    def hello_world():
+        return "hello world!"
+
+    assert hello_world() == "hello world!"
+    assert [span.name for span in exporter.get_finished_spans()] == [
+        "hello-world.workflow"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tracing_disabled_env_decorators_are_silent_noop(
+    tracing_disabled_env_init, capsys
+):
+    @workflow(name="hello-world")
+    def hello_world():
+        return "hello world!"
+
+    @workflow(name="async-hello-world")
+    async def async_hello_world():
+        return "async hello world!"
+
+    @workflow(name="gen")
+    def gen():
+        yield from [1, 2]
+
+    @workflow(name="async-gen")
+    async def async_gen():
+        for item in [3, 4]:
+            yield item
+
+    @workflow(name="failing")
+    def failing():
+        raise ValueError("user error")
+
+    assert hello_world() == "hello world!"
+    assert await async_hello_world() == "async hello world!"
+    assert list(gen()) == [1, 2]
+    assert [item async for item in async_gen()] == [3, 4]
+    with pytest.raises(ValueError, match="user error"):
+        failing()
+
+    assert "Traceloop not initialized" not in capsys.readouterr().out
+    assert not hasattr(TracerWrapper, "instance")
 
 
 def test_trace_content_last_explicit_call_wins(isolated_tracer_wrapper, monkeypatch):

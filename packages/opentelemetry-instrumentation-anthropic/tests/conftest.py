@@ -157,6 +157,7 @@ def environment():
 _FILTERED_REQUEST_HEADERS = [
     "x-api-key",
     "authorization",
+    "cookie",
     "x-stainless-agent",
     "x-stainless-arch",
     "x-stainless-os",
@@ -173,6 +174,7 @@ _FILTERED_RESPONSE_HEADERS = {
     "set-cookie",
     "traceparent",
     "traceresponse",
+    "server-timing",
     "x-envoy-upstream-service-time",
 }
 
