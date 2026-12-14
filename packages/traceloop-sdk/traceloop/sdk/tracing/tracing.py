@@ -611,6 +611,9 @@ def init_instrumentations(
         elif instrument == Instruments.REQUESTS:
             if init_requests_instrumentor():
                 instrument_set = True
+        elif instrument == Instruments.RUNPOD:
+            if init_runpod_instrumentor():
+                instrument_set = True
         elif instrument == Instruments.SAGEMAKER:
             if init_sagemaker_instrumentor(should_enrich_metrics, use_attributes):
                 instrument_set = True
@@ -1002,6 +1005,20 @@ def init_replicate_instrumentor():
             return True
     except Exception as e:
         logging.error(f"Error initializing Replicate instrumentor: {e}")
+    return False
+
+
+def init_runpod_instrumentor():
+    try:
+        if is_package_installed("runpod"):
+            from opentelemetry.instrumentation.runpod import RunPodInstrumentor
+
+            instrumentor = RunPodInstrumentor()
+            if not instrumentor.is_instrumented_by_opentelemetry:
+                instrumentor.instrument()
+            return True
+    except Exception as e:
+        logging.error(f"Error initializing RunPod instrumentor: {e}")
     return False
 
 
