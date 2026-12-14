@@ -606,10 +606,19 @@ def _wrap(
         if exception_counter:
             exception_counter.add(1, attributes=attributes)
 
-        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
-        span.record_exception(e)
-        span.set_status(Status(StatusCode.ERROR, str(e)))
-        span.end()
+        # Telemetry failures must not replace the provider's exception, and a
+        # failing annotation must not skip span cleanup. Guard the two steps
+        # separately, then re-raise the original error outside both guards.
+        try:
+            span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+            span.record_exception(e)
+            span.set_status(Status(StatusCode.ERROR, str(e)))
+        except Exception:
+            logger.debug("OpenLLMetry failed to annotate error span", exc_info=True)
+        try:
+            span.end()
+        except Exception:
+            logger.debug("OpenLLMetry failed to end error span", exc_info=True)
         raise e
 
     if "generate" in name:

@@ -10,7 +10,7 @@ trace was exported for the failed call.
 from unittest.mock import Mock
 
 import pytest
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace.status import StatusCode
@@ -90,3 +90,28 @@ def test_wrap_error_records_metrics_and_reraises(span_exporter):
     exception_counter.add.assert_called_once()
     assert exception_counter.add.call_args.kwargs["attributes"]["error.type"] == "RuntimeError"
     assert len(exporter.get_finished_spans()) == 1
+
+
+class _RaisingSpanProcessor(SpanProcessor):
+    """A processor whose on_end blows up, simulating a broken SDK hook."""
+
+    def on_start(self, span, parent_context=None):
+        pass
+
+    def on_end(self, span):
+        raise RuntimeError("span processor exploded")
+
+
+def test_wrap_does_not_replace_provider_error_when_span_end_fails(span_exporter):
+    """A failing SpanProcessor.on_end must not mask the original provider error."""
+    # Build a provider whose only processor raises on span end.
+    raising_provider = TracerProvider()
+    raising_provider.add_span_processor(_RaisingSpanProcessor())
+    raising_tracer = raising_provider.get_tracer(__name__)
+
+    def failing_call(*args, **kwargs):
+        raise ValueError("original provider failure")
+
+    # The provider error must propagate, not the span-processor error.
+    with pytest.raises(ValueError, match="original provider failure"):
+        _invoke_wrap(raising_tracer, failing_call)
