@@ -12,6 +12,7 @@ from opentelemetry.instrumentation.anthropic.span_utils import (
     set_streaming_response_attributes,
 )
 from opentelemetry.instrumentation.anthropic.utils import (
+    GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
     count_prompt_tokens_from_request,
     dont_throw,
     error_metrics_attributes,
@@ -101,6 +102,9 @@ def _set_token_usage(
 
     set_span_attribute(
         span, GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, cache_read_tokens
+    )
+    set_span_attribute(
+        span, GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS, cache_creation_tokens
     )
     set_span_attribute(
         span, GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS, cache_creation_tokens
