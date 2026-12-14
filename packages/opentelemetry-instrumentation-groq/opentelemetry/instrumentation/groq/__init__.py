@@ -307,7 +307,6 @@ def _create_stream_processor(
         span.set_status(Status(StatusCode.ERROR, str(e)))
         raise
     else:
-        set_streaming_response_identity(span, response_model, response_id)
         tool_calls = [accumulated_tool_calls[i] for i in sorted(accumulated_tool_calls)] or None
         _handle_streaming_response(
             span, accumulated_content, tool_calls, accumulated_finish_reasons, usage, event_logger
@@ -318,6 +317,8 @@ def _create_stream_processor(
         if span.is_recording():
             span.set_status(Status(StatusCode.OK))
     finally:
+        # Also runs on errors and early close (GeneratorExit), where the else branch does not.
+        set_streaming_response_identity(span, response_model, response_id)
         span.end()
 
 
@@ -361,7 +362,6 @@ async def _create_async_stream_processor(
         span.set_status(Status(StatusCode.ERROR, str(e)))
         raise
     else:
-        set_streaming_response_identity(span, response_model, response_id)
         tool_calls = [accumulated_tool_calls[i] for i in sorted(accumulated_tool_calls)] or None
         _handle_streaming_response(
             span, accumulated_content, tool_calls, accumulated_finish_reasons, usage, event_logger
@@ -372,6 +372,8 @@ async def _create_async_stream_processor(
         if span.is_recording():
             span.set_status(Status(StatusCode.OK))
     finally:
+        # Also runs on errors and early close (GeneratorExit), where the else branch does not.
+        set_streaming_response_identity(span, response_model, response_id)
         span.end()
 
 

@@ -66,3 +66,58 @@ def test_stream_without_server_model_leaves_response_model_unset(tracer_provider
     attrs = span_exporter.get_finished_spans()[0].attributes
     assert GenAIAttributes.GEN_AI_RESPONSE_MODEL not in attrs
     assert GenAIAttributes.GEN_AI_RESPONSE_ID not in attrs
+
+
+def _failing_chunks():
+    yield _chunk("Hel")
+    raise RuntimeError("stream broke")
+
+
+async def _afailing_chunks():
+    yield _chunk("Hel")
+    raise RuntimeError("stream broke")
+
+
+def _assert_identity(span_exporter):
+    attrs = span_exporter.get_finished_spans()[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "llama-3.3-70b-versatile"
+    assert attrs[GenAIAttributes.GEN_AI_RESPONSE_ID] == "chatcmpl-123"
+
+
+def test_sync_stream_closed_early_records_response_model_and_id(tracer_provider, span_exporter):
+    span = get_tracer(__name__, tracer_provider=tracer_provider).start_span("groq.chat")
+    stream = _create_stream_processor(iter(_chunks()), span, None, llm_model="llama-3.3-70b")
+    for _ in stream:
+        break
+    stream.close()  # a break alone leaves closing to the GC; raises GeneratorExit inside
+
+    _assert_identity(span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_stream_closed_early_records_response_model_and_id(tracer_provider, span_exporter):
+    span = get_tracer(__name__, tracer_provider=tracer_provider).start_span("groq.chat")
+    stream = _create_async_stream_processor(_aiter(_chunks()), span, None, llm_model="llama-3.3-70b")
+    async for _ in stream:
+        break
+    await stream.aclose()
+
+    _assert_identity(span_exporter)
+
+
+def test_sync_stream_that_raises_records_response_model_and_id(tracer_provider, span_exporter):
+    span = get_tracer(__name__, tracer_provider=tracer_provider).start_span("groq.chat")
+    with pytest.raises(RuntimeError):
+        list(_create_stream_processor(_failing_chunks(), span, None, llm_model="llama-3.3-70b"))
+
+    _assert_identity(span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_stream_that_raises_records_response_model_and_id(tracer_provider, span_exporter):
+    span = get_tracer(__name__, tracer_provider=tracer_provider).start_span("groq.chat")
+    with pytest.raises(RuntimeError):
+        async for _ in _create_async_stream_processor(_afailing_chunks(), span, None, llm_model="llama-3.3-70b"):
+            pass
+
+    _assert_identity(span_exporter)
