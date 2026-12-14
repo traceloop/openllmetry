@@ -7,6 +7,8 @@ on:
   push:
     branches:
       - "main"
+  merge_group:
+    types: [checks_requested]
 
 env:
   PIP_NO_CACHE_DIR: 1
@@ -27,6 +29,28 @@ jobs:
         uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6.1.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  cla-merge-queue:
+    name: CLA (merge queue)
+    runs-on: ubuntu-latest
+    # The required license/cla status is set by the CLA bot, which only reports on
+    # pull requests, never on the merge queue's gh-readonly-queue/* commits. Without
+    # this job, queued PRs would wait forever for it. Setting it here is safe: the
+    # ruleset requires license/cla on the PR itself, so a PR can only enter the
+    # queue after passing the real CLA check.
+    if: github.event_name == 'merge_group'
+    permissions:
+      statuses: write
+    steps:
+      - name: Report license/cla on the merge group commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+            -f state=success \
+            -f context=license/cla \
+            -f description="CLA was verified on the pull request before it entered the merge queue"
 
   lint:
     name: Lint
@@ -70,6 +94,12 @@ jobs:
           node-version: 22
 
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+        with:
+          # On merge_group, the default (true) diffs against HEAD^1, which is the
+          # previous queue entry when several PRs are queued, so changes from PRs
+          # ahead in the queue would not count as affected. With false, the base is
+          # the last commit on main with a successful push run, as on push to main.
+          use-previous-merge-group-commit: false
       - run: npm ci --cache ~/.npm --prefer-offline
       - name: Clean npm cache
         run: npm cache clean --force || true
@@ -121,6 +151,9 @@ jobs:
           node-version: 22
 
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+        with:
+          # See the comment in the Lint job.
+          use-previous-merge-group-commit: false
 
       - run: npm ci --cache ~/.npm --prefer-offline
       - name: Clean npm cache
@@ -188,6 +221,9 @@ jobs:
           node-version: 22
 
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+        with:
+          # See the comment in the Lint job.
+          use-previous-merge-group-commit: false
 
       - run: npm ci --cache ~/.npm --prefer-offline
       - name: Clean npm cache
