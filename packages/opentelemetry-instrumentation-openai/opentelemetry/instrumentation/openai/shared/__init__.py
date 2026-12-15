@@ -26,6 +26,11 @@ OPENAI_FINISH_REASON_MAP = {
     "tool_calls": "tool_call",
     "function_call": "tool_call",
 }
+_RESPONSE_FORMAT_OUTPUT_TYPES = {
+    "text": GenAIAttributes.GenAiOutputTypeValues.TEXT.value,
+    "json_object": GenAIAttributes.GenAiOutputTypeValues.JSON.value,
+    "json_schema": GenAIAttributes.GenAiOutputTypeValues.JSON.value,
+}
 
 _PYDANTIC_VERSION = version("pydantic")
 
@@ -135,6 +140,15 @@ def set_tools_attributes(span, tools):
     _set_tool_definitions_json(span, tool_defs)
 
 
+def _get_output_type(response_format):
+    if isinstance(response_format, dict):
+        return _RESPONSE_FORMAT_OUTPUT_TYPES.get(str(response_format.get("type")))
+    if isinstance(response_format, type):
+        # parse(): a class (pydantic model or pydantic dataclass) always means a JSON schema
+        return GenAIAttributes.GenAiOutputTypeValues.JSON.value
+    return None
+
+
 def _set_request_attributes(span, kwargs, instance=None):
     if not span.is_recording():
         return
@@ -175,7 +189,18 @@ def _set_request_attributes(span, kwargs, instance=None):
     _set_span_attribute(
         span, OpenAIAttributes.OPENAI_REQUEST_SERVICE_TIER, kwargs.get("service_tier")
     )
+    seed = kwargs.get("seed")
+    if isinstance(seed, int):
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_SEED, seed)
+    stop = kwargs.get("stop")
+    if isinstance(stop, str):
+        stop = [stop]
+    if isinstance(stop, (list, tuple)) and stop and all(isinstance(s, str) for s in stop):
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, tuple(stop))
     if response_format := kwargs.get("response_format"):
+        _set_span_attribute(
+            span, GenAIAttributes.GEN_AI_OUTPUT_TYPE, _get_output_type(response_format)
+        )
         # backward-compatible check for
         # openai.types.shared_params.response_format_json_schema.ResponseFormatJSONSchema
         if (
