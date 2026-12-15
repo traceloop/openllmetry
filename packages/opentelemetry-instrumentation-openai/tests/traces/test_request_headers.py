@@ -150,3 +150,61 @@ def test_chat_without_extra_headers_records_no_headers(instrument_legacy, span_e
 
     span = span_exporter.get_finished_spans()[-1]
     assert SpanAttributes.GEN_AI_HEADERS not in span.attributes
+
+
+# An allowed header name with a non-str value: the SDK sends bytes as is, so the value can't be
+# checked for an auth scheme and is redacted.
+BYTES_HEADERS = {"X-Request-Id": f"Bearer {SECRET}".encode(), "OpenAI-Beta": "assistants=v2"}
+
+
+def _assert_bytes_redacted(span_exporter, received):
+    span = span_exporter.get_finished_spans()[-1]
+    recorded = span.attributes[SpanAttributes.GEN_AI_HEADERS]
+
+    assert SECRET not in recorded
+    headers = ast.literal_eval(recorded)
+    assert headers["X-Request-Id"] == "[REDACTED]"
+    assert headers["OpenAI-Beta"] == "assistants=v2"
+
+    # The request itself still carries the original value.
+    assert received[-1].headers["x-request-id"] == f"Bearer {SECRET}"
+
+
+def test_chat_redacts_bytes_value_under_allowed_name(instrument_legacy, span_exporter, client, received):
+    client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        extra_headers=BYTES_HEADERS,
+    )
+
+    _assert_bytes_redacted(span_exporter, received)
+
+
+@pytest.mark.asyncio
+async def test_chat_redacts_bytes_value_under_allowed_name_async(
+    instrument_legacy, span_exporter, async_client, received
+):
+    await async_client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        extra_headers=BYTES_HEADERS,
+    )
+
+    _assert_bytes_redacted(span_exporter, received)
+
+
+def test_completion_redacts_bytes_value_under_allowed_name(instrument_legacy, span_exporter, client, received):
+    client.completions.create(model="gpt-3.5-turbo-instruct", prompt="hi", extra_headers=BYTES_HEADERS)
+
+    _assert_bytes_redacted(span_exporter, received)
+
+
+@pytest.mark.asyncio
+async def test_completion_redacts_bytes_value_under_allowed_name_async(
+    instrument_legacy, span_exporter, async_client, received
+):
+    await async_client.completions.create(
+        model="gpt-3.5-turbo-instruct", prompt="hi", extra_headers=BYTES_HEADERS
+    )
+
+    _assert_bytes_redacted(span_exporter, received)
