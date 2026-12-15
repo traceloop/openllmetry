@@ -6,6 +6,12 @@ import os
 
 from opentelemetry.trace import Tracer
 from opentelemetry.trace.status import Status, StatusCode
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
+    GEN_AI_OPERATION_NAME,
+    GEN_AI_TOOL_NAME,
+    GenAiOperationNameValues,
+)
+from opentelemetry.semconv._incubating.attributes.mcp_attributes import MCP_METHOD_NAME
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 from wrapt import register_post_import_hook, wrap_function_wrapper
 
@@ -150,6 +156,13 @@ class FastMCPInstrumentor:
                     SpanAttributes.TRACELOOP_SPAN_KIND, TraceloopSpanKindValues.TOOL.value
                 )
                 tool_span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_NAME, entity_name)
+                mcp_span.set_attribute(MCP_METHOD_NAME, "tools/call")
+                tool_span.set_attribute(MCP_METHOD_NAME, "tools/call")
+                tool_span.set_attribute(
+                    GEN_AI_OPERATION_NAME, GenAiOperationNameValues.EXECUTE_TOOL.value
+                )
+                if tool_key:
+                    tool_span.set_attribute(GEN_AI_TOOL_NAME, tool_key)
                 if server_name:
                     mcp_span.set_attribute(SpanAttributes.TRACELOOP_WORKFLOW_NAME, server_name)
                     tool_span.set_attribute(SpanAttributes.TRACELOOP_WORKFLOW_NAME, server_name)
