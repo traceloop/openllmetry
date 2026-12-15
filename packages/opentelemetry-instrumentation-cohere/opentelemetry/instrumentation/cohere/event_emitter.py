@@ -57,6 +57,10 @@ def emit_response_events(event_logger, llm_request_type: str, response):
     if not should_emit_events() or event_logger is None:
         return
 
+    if llm_request_type == LLMRequestTypeValues.EMBEDDING:
+        # An embedding has no message or finish reason, so a choice event would carry nothing.
+        return
+
     if llm_request_type == LLMRequestTypeValues.COMPLETION:
         for index, generation in enumerate(response.generations):
             emit_event(

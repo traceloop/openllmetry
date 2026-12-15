@@ -45,6 +45,18 @@ def test_embed_response_records_prompt_tokens():
 
     assert captured.get(SpanAttributes.LLM_USAGE_PROMPT_TOKENS) == 208
     assert captured.get(SpanAttributes.LLM_USAGE_TOTAL_TOKENS) == 208
+    assert SpanAttributes.LLM_USAGE_COMPLETION_TOKENS not in captured
+
+
+def test_rerank_response_sets_no_token_attributes():
+    """Rerank bills search_units only, so no token counter may be written, not even 0."""
+    span, captured = _recording_span()
+
+    set_span_response_attributes(span, _embed_response(search_units=1))
+
+    assert SpanAttributes.LLM_USAGE_PROMPT_TOKENS not in captured
+    assert SpanAttributes.LLM_USAGE_COMPLETION_TOKENS not in captured
+    assert SpanAttributes.LLM_USAGE_TOTAL_TOKENS not in captured
 
 
 def test_response_with_both_counters_still_records():
@@ -59,13 +71,11 @@ def test_response_with_both_counters_still_records():
     assert captured.get(SpanAttributes.LLM_USAGE_TOTAL_TOKENS) == 95
 
 
-def test_embed_response_emits_a_choice_event(logger_provider, log_exporter, monkeypatch):
-    """An EMBEDDING response must reach the exporter as a `gen_ai.choice` event.
+def test_embed_response_emits_no_choice_event(logger_provider, log_exporter, monkeypatch):
+    """An EMBEDDING response has no message or finish reason, so no `gen_ai.choice` is emitted.
 
-    The branch was written `elif a == CHAT or COMPLETION`, whose right operand is a truthy enum
-    member rather than a comparison, so every type that is not RERANK read `response.text`. The
-    object below raises if it is touched. With the branch fixed, the event carries a message without
-    a role, and `_emit_choice_event` must still emit it rather than raise KeyError.
+    The object below raises if any attribute is read, so the test also catches a branch that
+    reads `.text` off an embed response.
     """
     from opentelemetry.instrumentation.cohere.config import Config
     from opentelemetry.instrumentation.cohere.event_emitter import emit_response_events
@@ -86,10 +96,4 @@ def test_embed_response_emits_a_choice_event(logger_provider, log_exporter, monk
         EmbedResponseWithoutText(),
     )
 
-    logs = log_exporter.get_finished_logs()
-    assert [log.log_record.event_name for log in logs] == ["gen_ai.choice"]
-    assert dict(logs[0].log_record.body) == {
-        "index": 0,
-        "message": {},
-        "finish_reason": "unknown",
-    }
+    assert [log.log_record.event_name for log in log_exporter.get_finished_logs()] == []
