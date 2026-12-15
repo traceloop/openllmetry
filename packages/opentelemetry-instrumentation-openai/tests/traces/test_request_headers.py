@@ -1,0 +1,140 @@
+"""Regression tests for #4829: credential headers must not reach the span unredacted."""
+
+import ast
+
+import httpx
+import openai
+import pytest
+
+from opentelemetry.semconv_ai import SpanAttributes
+
+SECRET = "sk-secret-value"
+
+EXTRA_HEADERS = {
+    "Authorization": f"Bearer {SECRET}",
+    "api-key": SECRET,
+    "X-Api-Key": SECRET,
+    "Proxy-Authorization": f"Basic {SECRET}",
+    "Cookie": f"session={SECRET}",
+    "X-Gateway-Token": SECRET,
+    "X-Client-Secret": SECRET,
+    "X-Request-Source": "billing-batch",
+}
+
+REDACTED_NAMES = [name for name in EXTRA_HEADERS if name != "X-Request-Source"]
+
+CHAT_RESPONSE = {
+    "id": "chatcmpl-headers",
+    "object": "chat.completion",
+    "created": 1,
+    "model": "gpt-4o-mini",
+    "choices": [
+        {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "ok"},
+        }
+    ],
+    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+}
+
+COMPLETION_RESPONSE = {
+    "id": "cmpl-headers",
+    "object": "text_completion",
+    "created": 1,
+    "model": "gpt-3.5-turbo-instruct",
+    "choices": [{"index": 0, "finish_reason": "stop", "text": "ok", "logprobs": None}],
+    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+}
+
+
+@pytest.fixture
+def received():
+    return []
+
+
+def _handler(received):
+    def handler(request):
+        received.append(request)
+        if request.url.path.endswith("/chat/completions"):
+            return httpx.Response(200, json=CHAT_RESPONSE)
+        return httpx.Response(200, json=COMPLETION_RESPONSE)
+
+    return handler
+
+
+@pytest.fixture
+def client(received):
+    return openai.OpenAI(
+        api_key="test-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler(received))),
+    )
+
+
+@pytest.fixture
+def async_client(received):
+    return openai.AsyncOpenAI(
+        api_key="test-key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(_handler(received))),
+    )
+
+
+def _assert_redacted(span_exporter, received):
+    span = span_exporter.get_finished_spans()[-1]
+    recorded = span.attributes[SpanAttributes.GEN_AI_HEADERS]
+
+    assert SECRET not in recorded
+    headers = ast.literal_eval(recorded)
+    for name in REDACTED_NAMES:
+        assert headers[name] == "[REDACTED]"
+    assert headers["X-Request-Source"] == "billing-batch"
+
+    # Only the span is redacted: the request still carries the real credentials.
+    sent = received[-1].headers
+    assert sent["x-gateway-token"] == SECRET
+    assert sent["authorization"] == f"Bearer {SECRET}"
+
+
+def test_chat_redacts_credential_headers(instrument_legacy, span_exporter, client, received):
+    client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        extra_headers=EXTRA_HEADERS,
+    )
+
+    _assert_redacted(span_exporter, received)
+
+
+@pytest.mark.asyncio
+async def test_chat_redacts_credential_headers_async(instrument_legacy, span_exporter, async_client, received):
+    await async_client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        extra_headers=EXTRA_HEADERS,
+    )
+
+    _assert_redacted(span_exporter, received)
+
+
+def test_completion_redacts_credential_headers(instrument_legacy, span_exporter, client, received):
+    client.completions.create(model="gpt-3.5-turbo-instruct", prompt="hi", extra_headers=EXTRA_HEADERS)
+
+    _assert_redacted(span_exporter, received)
+
+
+@pytest.mark.asyncio
+async def test_completion_redacts_credential_headers_async(
+    instrument_legacy, span_exporter, async_client, received
+):
+    await async_client.completions.create(
+        model="gpt-3.5-turbo-instruct", prompt="hi", extra_headers=EXTRA_HEADERS
+    )
+
+    _assert_redacted(span_exporter, received)
+
+
+def test_chat_without_extra_headers_records_no_headers(instrument_legacy, span_exporter, client, received):
+    client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+
+    span = span_exporter.get_finished_spans()[-1]
+    assert SpanAttributes.GEN_AI_HEADERS not in span.attributes
