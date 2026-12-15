@@ -38,7 +38,7 @@
     "install": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "uv sync --group dev --group test --group together",
+        "command": "uv sync --all-groups",
         "cwd": "packages/opentelemetry-instrumentation-together"
       }
     },

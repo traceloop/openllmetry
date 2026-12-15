@@ -39,13 +39,9 @@ test = [
   "pytest-recording>=0.13.1,<0.14.0",
   "pytest-sugar==1.0.0",
   "pytest>=9.0.3,<10",
+  "together>=3.0.0,<4",
   "vcrpy>=8.0.0,<9",
 ]
-# One group per SDK lane (see tox.ini); `conflicts` below lets uv.lock hold all of them.
-together = ["together>=3.0.0,<4"]
-together2 = ["together>=2.0.0,<3"]
-together1 = ["together>=1.6.0,<2"]
-together1-min = ["together==1.2.0"]
 
 [build-system]
 requires = ["hatchling"]
@@ -77,7 +73,6 @@ exclude = [
 select = ["E", "F", "W"]
 
 [tool.uv]
-conflicts = [[{ group = "together" }, { group = "together2" }, { group = "together1" }, { group = "together1-min" }]]
 constraint-dependencies = ["urllib3>=2.8.0", "pip>=25.3"]
 # together pins filelock<4, but filelock security fixes ship only in 4.x (dev/test lock only).
 override-dependencies = ["filelock>=4.3.0"]
