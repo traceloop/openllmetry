@@ -40,6 +40,8 @@ npx nx graph
 
 Inside a package directory, run tools through uv: `uv run pytest tests/test_x.py -k name`, `uv run ruff check .`.
 
+Packages with a `tox.ini` (currently `opentelemetry-instrumentation-together`) run their `test` target through tox SDK lanes (`uvx --with tox-uv==1.39.3 tox==4.69.1 p`). Run one lane with `uvx --with tox-uv==1.39.3 tox==4.69.1 -e <lane> -- -k name`; for the plain inner loop use `uv run python -m pytest tests/test_x.py -k name`.
+
 **Ruff:** configured per package in `pyproject.toml` under `[tool.ruff]` (line length 120, `select = ["E", "F", "W"]`). Lint must pass before you push.
 
 ## Testing and VCR cassettes

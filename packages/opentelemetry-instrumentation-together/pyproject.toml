@@ -39,9 +39,9 @@ test = [
   "pytest-recording>=0.13.1,<0.14.0",
   "pytest-sugar==1.0.0",
   "pytest>=9.0.3,<10",
-  "together>=3.0.0,<4",
   "vcrpy>=8.0.0,<9",
 ]
+together = ["together==3.4.0"]
 
 [build-system]
 requires = ["hatchling"]

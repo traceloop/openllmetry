@@ -101,7 +101,6 @@ def _completion_text(choice):
 
 
 @pytest.mark.vcr
-@pytest.mark.smoke
 def test_together_chat_stream_legacy(instrument_legacy, caller, span_exporter, log_exporter, reader):
     chunks = caller.chat_stream(model=MODEL, messages=[{"role": "user", "content": PROMPT}], **include_usage())
     response = streamed(chunks)

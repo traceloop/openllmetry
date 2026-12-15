@@ -21,7 +21,6 @@ TEXT_COMPLETION = GenAIAttributes.GenAiOperationNameValues.TEXT_COMPLETION.value
 
 
 @pytest.mark.vcr
-@pytest.mark.smoke
 def test_together_completion_legacy(
     instrument_legacy, caller, span_exporter, log_exporter, reader
 ):
