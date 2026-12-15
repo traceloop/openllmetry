@@ -68,7 +68,8 @@ def _set_span_attribute(span, name, value):
 
 
 def _is_safe_header(name, value):
-    if not isinstance(name, str):
+    # Only a str value can be checked for an auth scheme; bytes or any other type is redacted.
+    if not isinstance(name, str) or not isinstance(value, str):
         return False
     lowered = name.lower()
     if lowered not in _SAFE_HEADER_NAMES and not lowered.startswith(_SAFE_HEADER_PREFIXES):
