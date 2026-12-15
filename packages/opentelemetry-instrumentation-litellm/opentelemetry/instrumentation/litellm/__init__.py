@@ -179,7 +179,7 @@ def _set_request_attributes(span, kwargs):
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_SEED, kwargs.get("seed"))
     stop = kwargs.get("stop")
-    if isinstance(stop, str) and stop:
+    if isinstance(stop, str):
         stop = [stop]
     _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, stop)
     _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_FREQUENCY_PENALTY, kwargs.get("frequency_penalty"))
