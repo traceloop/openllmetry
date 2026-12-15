@@ -18,10 +18,21 @@ EXTRA_HEADERS = {
     "Cookie": f"session={SECRET}",
     "X-Gateway-Token": SECRET,
     "X-Client-Secret": SECRET,
+    # Credential names a deny-list would have to anticipate.
+    "X-Amz-Signature": SECRET,
+    "X-JWT": SECRET,
+    "X-Credential": SECRET,
+    # A header whose name looks harmless still carries no value when it is not known to be safe.
     "X-Request-Source": "billing-batch",
+    # Known-safe headers keep their values...
+    "X-Request-Id": "req-123",
+    "OpenAI-Beta": "assistants=v2",
+    # ...unless the value is in an HTTP auth scheme.
+    "X-Client-Request-Id": f"Bearer {SECRET}",
 }
 
-REDACTED_NAMES = [name for name in EXTRA_HEADERS if name != "X-Request-Source"]
+KEPT = {"X-Request-Id": "req-123", "OpenAI-Beta": "assistants=v2"}
+REDACTED_NAMES = [name for name in EXTRA_HEADERS if name not in KEPT]
 
 CHAT_RESPONSE = {
     "id": "chatcmpl-headers",
@@ -87,7 +98,8 @@ def _assert_redacted(span_exporter, received):
     headers = ast.literal_eval(recorded)
     for name in REDACTED_NAMES:
         assert headers[name] == "[REDACTED]"
-    assert headers["X-Request-Source"] == "billing-batch"
+    for name, value in KEPT.items():
+        assert headers[name] == value
 
     # Only the span is redacted: the request still carries the real credentials.
     sent = received[-1].headers
