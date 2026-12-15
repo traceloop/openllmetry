@@ -208,3 +208,60 @@ async def test_completion_redacts_bytes_value_under_allowed_name_async(
     )
 
     _assert_bytes_redacted(span_exporter, received)
+
+
+# The SDK's own x-stainless- headers keep their values; a credential under that prefix does not.
+STAINLESS_HEADERS = {"X-Stainless-Lang": "python", "X-Stainless-Api-Key": SECRET}
+
+
+def _assert_stainless_credential_redacted(span_exporter, received):
+    span = span_exporter.get_finished_spans()[-1]
+    recorded = span.attributes[SpanAttributes.GEN_AI_HEADERS]
+
+    assert SECRET not in recorded
+    headers = ast.literal_eval(recorded)
+    assert headers["X-Stainless-Lang"] == "python"
+    assert headers["X-Stainless-Api-Key"] == "[REDACTED]"
+
+    # The request itself still carries the original value.
+    assert received[-1].headers["x-stainless-api-key"] == SECRET
+
+
+def test_chat_redacts_credential_under_stainless_prefix(instrument_legacy, span_exporter, client, received):
+    client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        extra_headers=STAINLESS_HEADERS,
+    )
+
+    _assert_stainless_credential_redacted(span_exporter, received)
+
+
+@pytest.mark.asyncio
+async def test_chat_redacts_credential_under_stainless_prefix_async(
+    instrument_legacy, span_exporter, async_client, received
+):
+    await async_client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        extra_headers=STAINLESS_HEADERS,
+    )
+
+    _assert_stainless_credential_redacted(span_exporter, received)
+
+
+def test_completion_redacts_credential_under_stainless_prefix(instrument_legacy, span_exporter, client, received):
+    client.completions.create(model="gpt-3.5-turbo-instruct", prompt="hi", extra_headers=STAINLESS_HEADERS)
+
+    _assert_stainless_credential_redacted(span_exporter, received)
+
+
+@pytest.mark.asyncio
+async def test_completion_redacts_credential_under_stainless_prefix_async(
+    instrument_legacy, span_exporter, async_client, received
+):
+    await async_client.completions.create(
+        model="gpt-3.5-turbo-instruct", prompt="hi", extra_headers=STAINLESS_HEADERS
+    )
+
+    _assert_stainless_credential_redacted(span_exporter, received)
