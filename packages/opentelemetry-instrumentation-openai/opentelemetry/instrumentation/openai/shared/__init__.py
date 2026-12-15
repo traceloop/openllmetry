@@ -31,9 +31,26 @@ OPENAI_FINISH_REASON_MAP = {
 
 _PYDANTIC_VERSION = version("pydantic")
 
-# Header names whose values are credentials, matched case-insensitively as substrings
-# (authorization, proxy-authorization, api-key, x-api-key, cookie, x-auth-token, ...).
-_SENSITIVE_HEADER_PARTS = ("auth", "cookie", "key", "password", "secret", "token")
+# Request headers whose values are recorded as sent. Every other header is recorded by name
+# with its value redacted, so a credential under a name nobody anticipated is never exported.
+_SAFE_HEADER_NAMES = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "content-type",
+        "openai-beta",
+        "traceparent",
+        "tracestate",
+        "user-agent",
+        "x-client-request-id",
+        "x-request-id",
+    }
+)
+# Headers the openai SDK adds about itself (x-stainless-lang, x-stainless-retry-count, ...).
+_SAFE_HEADER_PREFIXES = ("x-stainless-",)
+# A value in an HTTP auth scheme is a credential whatever the header is called.
+_CREDENTIAL_VALUE_PREFIXES = ("bearer ", "basic ")
 _REDACTED = "[REDACTED]"
 
 
@@ -50,16 +67,24 @@ def _set_span_attribute(span, name, value):
     span.set_attribute(name, value)
 
 
+def _is_safe_header(name, value):
+    if not isinstance(name, str):
+        return False
+    lowered = name.lower()
+    if lowered not in _SAFE_HEADER_NAMES and not lowered.startswith(_SAFE_HEADER_PREFIXES):
+        return False
+    return not (isinstance(value, str) and value.lstrip().lower().startswith(_CREDENTIAL_VALUE_PREFIXES))
+
+
 def _redact_headers(headers):
-    """Return a copy of request headers safe to record, with credential values replaced."""
+    """Return a copy of request headers safe to record.
+
+    All header names are kept. Values are kept only for headers known to carry no
+    credential; every other value is replaced with a placeholder.
+    """
     if not isinstance(headers, Mapping):
         return None
-    return {
-        name: _REDACTED
-        if isinstance(name, str) and any(part in name.lower() for part in _SENSITIVE_HEADER_PARTS)
-        else value
-        for name, value in headers.items()
-    }
+    return {name: value if _is_safe_header(name, value) else _REDACTED for name, value in headers.items()}
 
 
 def _set_client_attributes(span, instance):
