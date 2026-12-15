@@ -265,6 +265,10 @@ class Experiment:
                 error_msg = f"Task execution error: {str(e)}"
                 errors.append(error_msg)
                 if stop_on_error:
+                    # Stop the rows that are still running so they don't run evaluators after the error
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
                     break
 
         return results, errors
