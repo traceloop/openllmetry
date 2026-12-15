@@ -23,15 +23,15 @@ from together import AsyncTogether, Together
 
 from tests.sdk_lane import check_lane
 
-# The suite runs once per together major line (see the `test` target in
-# project.json). 1.x replays the v1 cassettes, recorded with the 1.x SDK. 2.x and
-# 3.x share the rewritten SDK, so both replay the v3 cassettes, recorded with 3.x.
-TOGETHER_MAJOR = int(version("together").split(".")[0])
+SDK_DISTRIBUTION = "together"
+
+# The suite runs once per together major line (see the lanes in tox.ini). 1.x replays
+# the v1 cassettes, recorded with the 1.x SDK. 2.x and 3.x share the rewritten SDK, so
+# both replay the v3 cassettes, recorded with 3.x.
+TOGETHER_MAJOR = int(version(SDK_DISTRIBUTION).split(".")[0])
 SDK_LINE = "v1" if TOGETHER_MAJOR < 2 else "v3"
 
 pytest_plugins = []
-
-SDK_DISTRIBUTION = "together"
 
 
 def pytest_configure(config):
