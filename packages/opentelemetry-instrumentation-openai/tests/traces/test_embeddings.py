@@ -600,6 +600,7 @@ async def test_async_embeddings_context_propagation_with_events_with_no_content(
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
+@pytest.mark.vcr
 def test_embeddings_exception(instrument_legacy, span_exporter, openai_client):
     openai_client.api_key = "invalid"
     with pytest.raises(Exception):
@@ -623,6 +624,7 @@ def test_embeddings_exception(instrument_legacy, span_exporter, openai_client):
     assert event.attributes["exception.message"].startswith("Error code: 401")
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_async_embeddings_exception(instrument_legacy, span_exporter, async_openai_client):
     async_openai_client.api_key = "invalid"
