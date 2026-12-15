@@ -186,7 +186,7 @@ def test_token_usage_metric_carries_token_type(instrument_legacy, metric_reader)
     ]
     token_types = {p.attributes.get(GenAIAttributes.GEN_AI_TOKEN_TYPE) for p in points}
     assert token_types == {"input", "output"}
-    assert all("gen_ai.usage.token_type" not in p.attributes for p in points)
+    assert all(SpanAttributes.GEN_AI_USAGE_TOKEN_TYPE not in p.attributes for p in points)
 
 
 def test_completion_no_content_when_disabled(instrument_legacy, span_exporter, monkeypatch):
