@@ -38,6 +38,7 @@ def _expected_output_parts(message):
 
 
 @pytest.mark.vcr
+@pytest.mark.smoke
 def test_together_chat_legacy(
     instrument_legacy, caller, span_exporter, log_exporter, reader
 ):

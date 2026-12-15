@@ -21,6 +21,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from together import AsyncTogether, Together
 
+from tests.sdk_lane import check_lane
+
 # The suite runs once per together major line (see the `test` target in
 # project.json). 1.x replays the v1 cassettes, recorded with the 1.x SDK. 2.x and
 # 3.x share the rewritten SDK, so both replay the v3 cassettes, recorded with 3.x.
@@ -28,6 +30,18 @@ TOGETHER_MAJOR = int(version("together").split(".")[0])
 SDK_LINE = "v1" if TOGETHER_MAJOR < 2 else "v3"
 
 pytest_plugins = []
+
+SDK_DISTRIBUTION = "together"
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "smoke: small set run by the *-min lanes")
+
+
+def pytest_sessionstart(session):
+    msg = check_lane(os.environ.get("EXPECTED_SDK_VERSION"), version(SDK_DISTRIBUTION))
+    if msg:
+        raise pytest.UsageError(msg)
 
 
 @pytest.fixture(scope="function", name="span_exporter")
