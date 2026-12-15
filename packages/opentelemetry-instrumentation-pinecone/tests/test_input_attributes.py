@@ -16,12 +16,11 @@ def _attrs(span):
 def test_upsert_attributes_from_kwargs():
     span = MagicMock()
     set_upsert_input_attributes(
-        span, {"vectors": [1, 2, 3], "namespace": "ns1", "batch_size": 100}, ()
+        span, {"vectors": [1, 2, 3], "namespace": "ns1"}, ()
     )
     attrs = _attrs(span)
     assert attrs[SpanAttributes.PINECONE_UPSERT_VECTORS_COUNT] == 3
     assert attrs[SpanAttributes.PINECONE_UPSERT_NAMESPACE] == "ns1"
-    assert attrs[SpanAttributes.PINECONE_UPSERT_BATCH_SIZE] == 100
 
 
 def test_upsert_vectors_from_positional_arg():

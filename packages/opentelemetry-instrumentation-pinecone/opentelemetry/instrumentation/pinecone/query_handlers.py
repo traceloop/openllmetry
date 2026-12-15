@@ -126,9 +126,6 @@ def set_upsert_input_attributes(span, kwargs, args):
     # Pinecone upsert kwargs (positional or keyword):
     # vectors: List[Vector],
     # namespace: Optional[str] = None,
-    # batch_size: Optional[int] = None,
-    # async_req: bool = False,
-    # show_progress: bool = True,
 
     vectors = kwargs.get("vectors")
     if vectors is None and args:
@@ -144,9 +141,6 @@ def set_upsert_input_attributes(span, kwargs, args):
             pass
     set_span_attribute(
         span, SpanAttributes.PINECONE_UPSERT_NAMESPACE, kwargs.get("namespace")
-    )
-    set_span_attribute(
-        span, SpanAttributes.PINECONE_UPSERT_BATCH_SIZE, kwargs.get("batch_size")
     )
 
 
