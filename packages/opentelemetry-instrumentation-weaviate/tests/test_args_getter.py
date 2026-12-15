@@ -45,11 +45,16 @@ def test_array_vector_is_recorded_as_list(span):
     class Vector:
         """Stands in for a numpy array without adding numpy to the test deps."""
 
+        def __bool__(self):
+            raise ValueError("The truth value of an array is ambiguous")
+
         def tolist(self):
             return [0.1, 0.2]
 
-    InstrumentorFactory.from_name("_DataCollection").instrument(
-        "insert", span, ({"title": "Dune"},), {"vector": Vector()}
+    InstrumentorFactory.from_name("_BatchCollection").instrument(
+        "add_object", span, ({"title": "Dune"},), {"uuid": "abc", "vector": Vector()}
     )
 
-    assert span.attributes["weaviate.collections.data.insert.vector"] == "[0.1, 0.2]"
+    prefix = "db.weaviate.collections.batch.add_object"
+    assert span.attributes[f"{prefix}.uuid"] == '"abc"'
+    assert span.attributes[f"{prefix}.vector"] == "[0.1, 0.2]"

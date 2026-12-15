@@ -93,7 +93,8 @@ class ArgsGetter:
         except IndexError:
             obj = self.kwargs.get(name)
 
-        if obj:
+        # numpy arrays raise on bool(), so don't truth-test them
+        if hasattr(obj, "tolist") or obj:
             try:
                 return json.dumps(obj, default=_json_default)
             except (TypeError, ValueError):
