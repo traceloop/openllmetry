@@ -82,6 +82,21 @@ def test_milvus_insert(exporter, collection, reader):
         assert all(dp.value == 1003 for dp in metric.data.data_points)
 
 
+def test_milvus_insert_single_row(exporter, collection):
+    row = {
+        "id": 1,
+        "vector": [random.uniform(-1, 1) for _ in range(5)],
+        "color": "red",
+        "tag": 1234,
+    }
+    milvus.insert(collection_name=collection, data=row)
+
+    spans = exporter.get_finished_spans()
+    span = next(span for span in spans if span.name == "milvus.insert")
+
+    assert span.attributes.get(SpanAttributes.MILVUS_INSERT_DATA_COUNT) == 1
+
+
 def test_milvus_upsert(exporter, collection, reader):
     insert_data(collection)
     modified_data = {
@@ -97,6 +112,7 @@ def test_milvus_upsert(exporter, collection, reader):
     assert span.attributes.get(SpanAttributes.VECTOR_DB_VENDOR) == "milvus"
     assert span.attributes.get(SpanAttributes.VECTOR_DB_OPERATION) == "upsert"
     assert span.attributes.get(SpanAttributes.MILVUS_UPSERT_COLLECTION_NAME) == "Colors"
+    assert span.attributes.get(SpanAttributes.MILVUS_UPSERT_DATA_COUNT) == 1
 
     metrics_data = reader.get_metrics_data()
     upsert_metrics = find_metrics_by_name(metrics_data, Meters.DB_USAGE_UPSERT_UNITS)
