@@ -376,6 +376,66 @@ class TestRunLocallyValidation:
         assert len(results) == 1
 
 
+def _experiment_with_failing_evaluator():
+    mock_http_client = Mock(spec=HTTPClient)
+    mock_http_client.base_url = "https://api.example.com"
+
+    mock_experiment_response = Mock()
+    mock_experiment_response.run.id = "run-123"
+    mock_experiment_response.experiment.id = "exp-456"
+
+    experiment = Experiment(mock_http_client, Mock(), "test-exp")
+    experiment._init_experiment = Mock(return_value=mock_experiment_response)
+    experiment._create_task = Mock(return_value=Mock(id="task-789"))
+    experiment._datasets.get_version_jsonl = Mock(
+        return_value='{"columns":{}}\n{"input": "test"}'
+    )
+    experiment._evaluator.run_experiment_evaluator = AsyncMock(
+        side_effect=RuntimeError("evaluator unavailable")
+    )
+    return experiment
+
+
+async def _echo_task(row):
+    return {"text": "hello"}
+
+
+class TestRunLocallyEvaluatorErrors:
+    """Tests for how _run_locally handles an evaluator that raises"""
+
+    @pytest.mark.anyio(backends=["asyncio"])
+    async def test_evaluator_failure_stops_with_stop_on_error(self):
+        experiment = _experiment_with_failing_evaluator()
+
+        results, errors = await experiment._run_locally(
+            task=_echo_task,
+            evaluators=["pii-detector"],
+            dataset_slug="test-dataset",
+            dataset_version="v1",
+            stop_on_error=True,
+        )
+
+        assert results == []
+        assert len(errors) == 1
+        assert "evaluator unavailable" in errors[0]
+
+    @pytest.mark.anyio(backends=["asyncio"])
+    async def test_evaluator_failure_is_recorded_without_stop_on_error(self):
+        experiment = _experiment_with_failing_evaluator()
+
+        results, errors = await experiment._run_locally(
+            task=_echo_task,
+            evaluators=["pii-detector"],
+            dataset_slug="test-dataset",
+            dataset_version="v1",
+            stop_on_error=False,
+        )
+
+        assert errors == []
+        assert len(results) == 1
+        assert results[0].evaluations == {"pii-detector": "Error: evaluator unavailable"}
+
+
 class TestGeneratedExperimentSlug:
     """The slug the SDK generates when the caller does not pass one."""
 
