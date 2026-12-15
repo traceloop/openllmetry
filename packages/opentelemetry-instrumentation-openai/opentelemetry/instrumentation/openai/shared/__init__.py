@@ -1,6 +1,8 @@
 import json
 import logging
 import types
+from collections.abc import Mapping
+
 import openai
 import pydantic
 from importlib.metadata import version
@@ -29,6 +31,11 @@ OPENAI_FINISH_REASON_MAP = {
 
 _PYDANTIC_VERSION = version("pydantic")
 
+# Header names whose values are credentials, matched case-insensitively as substrings
+# (authorization, proxy-authorization, api-key, x-api-key, cookie, x-auth-token, ...).
+_SENSITIVE_HEADER_PARTS = ("auth", "cookie", "key", "password", "secret", "token")
+_REDACTED = "[REDACTED]"
+
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +48,18 @@ def _set_span_attribute(span, name, value):
         return
 
     span.set_attribute(name, value)
+
+
+def _redact_headers(headers):
+    """Return a copy of request headers safe to record, with credential values replaced."""
+    if not isinstance(headers, Mapping):
+        return None
+    return {
+        name: _REDACTED
+        if isinstance(name, str) and any(part in name.lower() for part in _SENSITIVE_HEADER_PARTS)
+        else value
+        for name, value in headers.items()
+    }
 
 
 def _set_client_attributes(span, instance):
@@ -166,7 +185,7 @@ def _set_request_attributes(span, kwargs, instance=None):
         span, GenAIAttributes.GEN_AI_REQUEST_PRESENCE_PENALTY, kwargs.get("presence_penalty")
     )
     _set_span_attribute(span, SpanAttributes.GEN_AI_USER, kwargs.get("user"))
-    headers = kwargs.get("extra_headers") or kwargs.get("headers")
+    headers = _redact_headers(kwargs.get("extra_headers") or kwargs.get("headers"))
     if headers is not None:
         _set_span_attribute(span, SpanAttributes.GEN_AI_HEADERS, str(headers))
     _set_span_attribute(
