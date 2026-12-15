@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 from opentelemetry.instrumentation.anthropic import AnthropicInstrumentor
 
 ENV = "ANTHROPIC_OPEN_TELEMETRY"
@@ -53,4 +55,19 @@ def test_ownership_survives_a_second_construction(monkeypatch):
     monkeypatch.delenv(ENV, raising=False)
     AnthropicInstrumentor().instrument()
     AnthropicInstrumentor().uninstrument()
+    assert ENV not in os.environ
+
+
+class _FailingTracerProvider:
+    def get_tracer(self, *args, **kwargs):
+        raise RuntimeError("get_tracer failed")
+
+
+def test_failed_instrument_removes_the_default_it_wrote(monkeypatch):
+    """BaseInstrumentor only marks success after _instrument() returns, so uninstrument() can't clean up."""
+    monkeypatch.setenv(ENV, "true")
+    monkeypatch.delenv(ENV, raising=False)
+    instrumentor = AnthropicInstrumentor()
+    with pytest.raises(RuntimeError):
+        instrumentor.instrument(tracer_provider=_FailingTracerProvider())
     assert ENV not in os.environ
