@@ -5,8 +5,21 @@
   "scripts": {},
   "private": true,
   "devDependencies": {
-    "@nxlv/python": "^22.0.5",
-    "nx": "^20.8.1"
+    "@nx/devkit": "^24.1.1",
+    "@nxlv/python": "^22.2.2",
+    "nx": "^24.1.1"
+  },
+  "overrides": {
+    "axios": "^1.21.1",
+    "follow-redirects": "^1.16.3",
+    "smol-toml": "^1.9.1",
+    "nx": {
+      "brace-expansion": "^5.0.13"
+    },
+    "minimatch": "^11.0.10",
+    "uuid": "^11.1.1",
+    "glob": "^14.0.6",
+    "cross-spawn": "^7.1.1"
   },
   "workspaces": [
     "packages/*"

@@ -153,6 +153,45 @@ def environment():
         os.environ["ANTHROPIC_API_KEY"] = "test_api_key"
 
 
+# Request headers with credentials or details of the recording machine.
+_FILTERED_REQUEST_HEADERS = [
+    "x-api-key",
+    "authorization",
+    "cookie",
+    "x-stainless-agent",
+    "x-stainless-arch",
+    "x-stainless-os",
+    "x-stainless-runtime",
+    "x-stainless-runtime-version",
+]
+
+# Response headers with account, request and trace identifiers.
+_FILTERED_RESPONSE_HEADERS = {
+    "anthropic-organization-id",
+    "anthropic-workspace-id",
+    "request-id",
+    "cf-ray",
+    "set-cookie",
+    "traceparent",
+    "traceresponse",
+    "server-timing",
+    "x-envoy-upstream-service-time",
+}
+
+
+def _scrub_response_headers(response):
+    # vcrpy's filter_headers only applies to requests.
+    headers = response.get("headers") or {}
+    for name in list(headers):
+        if name.lower() in _FILTERED_RESPONSE_HEADERS:
+            del headers[name]
+    return response
+
+
 @pytest.fixture(scope="module")
 def vcr_config():
-    return {"filter_headers": ["x-api-key"]}
+    return {
+        "filter_headers": _FILTERED_REQUEST_HEADERS,
+        "before_record_response": _scrub_response_headers,
+        "decode_compressed_response": True,
+    }

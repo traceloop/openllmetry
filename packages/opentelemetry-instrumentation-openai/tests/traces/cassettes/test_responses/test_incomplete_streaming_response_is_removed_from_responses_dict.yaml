@@ -1,0 +1,208 @@
+interactions:
+- request:
+    body: '{"input":"Write a long story about the sea.","max_output_tokens":16,"model":"gpt-4.1-mini","stream":true}'
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '105'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      user-agent:
+      - OpenAI/Python 1.99.7
+      x-stainless-arch:
+      - arm64
+      x-stainless-async:
+      - 'false'
+      x-stainless-lang:
+      - python
+      x-stainless-os:
+      - MacOS
+      x-stainless-package-version:
+      - 1.99.7
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '0'
+      x-stainless-runtime:
+      - CPython
+      x-stainless-runtime-version:
+      - 3.11.15
+    method: POST
+    uri: https://api.openai.com/v1/responses
+  response:
+    body:
+      string: 'event: response.created
+
+        data: {"type":"response.created","response":{"id":"resp_025cab2dfdbe375b006b1e60e8b5e887d2bc7c98fd9f6e9f45","object":"response","created_at":1797153000,"status":"in_progress","access_programs":null,"background":false,"completed_at":null,"error":null,"frequency_penalty":0.0,"image":{"context_compression":"disabled"},"incomplete_details":null,"input_transformations":[],"instructions":null,"max_output_tokens":16,"max_tool_calls":null,"model":"gpt-4.1-mini-2025-04-14","moderation":null,"output":[],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":null,"prompt_cache_retention":"in_memory","reasoning":{"context":null,"effort":null,"summary":null},"safety_identifier":null,"service_tier":"auto","store":true,"temperature":1.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[],"top_logprobs":0,"top_p":1.0,"truncation":"disabled","usage":null,"user":null,"metadata":{}},"sequence_number":0}
+
+
+        event: response.in_progress
+
+        data: {"type":"response.in_progress","response":{"id":"resp_025cab2dfdbe375b006b1e60e8b5e887d2bc7c98fd9f6e9f45","object":"response","created_at":1797153000,"status":"in_progress","access_programs":null,"background":false,"completed_at":null,"error":null,"frequency_penalty":0.0,"image":{"context_compression":"disabled"},"incomplete_details":null,"input_transformations":[],"instructions":null,"max_output_tokens":16,"max_tool_calls":null,"model":"gpt-4.1-mini-2025-04-14","moderation":null,"output":[],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":null,"prompt_cache_retention":"in_memory","reasoning":{"context":null,"effort":null,"summary":null},"safety_identifier":null,"service_tier":"auto","store":true,"temperature":1.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[],"top_logprobs":0,"top_p":1.0,"truncation":"disabled","usage":null,"user":null,"metadata":{}},"sequence_number":1}
+
+
+        event: response.output_item.added
+
+        data: {"type":"response.output_item.added","item":{"id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","type":"message","status":"in_progress","content":[],"role":"assistant"},"output_index":0,"sequence_number":2}
+
+
+        event: response.content_part.added
+
+        data: {"type":"response.content_part.added","content_index":0,"item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","output_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""},"sequence_number":3}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":"Once","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"ZCWaTuNa436q","output_index":0,"sequence_number":4}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" upon","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"SX1Y2VxIs1m","output_index":0,"sequence_number":5}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" a","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"6ES1s3w1ib5lrZ","output_index":0,"sequence_number":6}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" time","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"KQrhAp25nzT","output_index":0,"sequence_number":7}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":",","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"p1aWqHlkPcfD5WZ","output_index":0,"sequence_number":8}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" in","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"Rd5kqlZ3eWwWO","output_index":0,"sequence_number":9}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" a","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"FdrNLKHWGpfrZ9","output_index":0,"sequence_number":10}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" small","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"5gxCo2kUUc","output_index":0,"sequence_number":11}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" coastal","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"BwXo9YxQ","output_index":0,"sequence_number":12}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" village","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"uc8ywiTC","output_index":0,"sequence_number":13}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" named","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"rhf3RoJQit","output_index":0,"sequence_number":14}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" L","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"z50XX8qAdjbIA9","output_index":0,"sequence_number":15}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":"yria","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"cdnoMurz3LS4","output_index":0,"sequence_number":16}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":",","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"9HgkAIJyjLtTOi0","output_index":0,"sequence_number":17}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" the","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"DgzVHKsv3jJR","output_index":0,"sequence_number":18}
+
+
+        event: response.output_text.delta
+
+        data: {"type":"response.output_text.delta","content_index":0,"delta":" sea","item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"obfuscation":"rA9xkcW8AQT7","output_index":0,"sequence_number":19}
+
+
+        event: response.output_text.done
+
+        data: {"type":"response.output_text.done","content_index":0,"item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","logprobs":[],"output_index":0,"sequence_number":20,"text":"Once
+        upon a time, in a small coastal village named Lyria, the sea"}
+
+
+        event: response.content_part.done
+
+        data: {"type":"response.content_part.done","content_index":0,"item_id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","output_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":"Once
+        upon a time, in a small coastal village named Lyria, the sea"},"sequence_number":21}
+
+
+        event: response.output_item.done
+
+        data: {"type":"response.output_item.done","item":{"id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","type":"message","status":"incomplete","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"Once
+        upon a time, in a small coastal village named Lyria, the sea"}],"role":"assistant"},"output_index":0,"sequence_number":22}
+
+
+        event: response.incomplete
+
+        data: {"type":"response.incomplete","response":{"id":"resp_025cab2dfdbe375b006b1e60e8b5e887d2bc7c98fd9f6e9f45","object":"response","created_at":1797153000,"status":"incomplete","access_programs":null,"background":false,"completed_at":null,"error":null,"frequency_penalty":0.0,"image":{"context_compression":"disabled"},"incomplete_details":{"reason":"max_output_tokens"},"input_transformations":[],"instructions":null,"max_output_tokens":16,"max_tool_calls":null,"model":"gpt-4.1-mini-2025-04-14","moderation":null,"output":[{"id":"msg_025cab2dfdbe375b006b1e60e8fffc87d28a98e1564890fa16","type":"message","status":"incomplete","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"Once
+        upon a time, in a small coastal village named Lyria, the sea"}],"role":"assistant"}],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":null,"prompt_cache_retention":"in_memory","reasoning":{"context":null,"effort":null,"summary":null},"safety_identifier":null,"service_tier":"default","store":true,"temperature":1.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[],"top_logprobs":0,"top_p":1.0,"truncation":"disabled","usage":{"input_tokens":15,"input_tokens_details":{"cache_write_tokens":0,"cache_write_tokens_details":{"ttl_12h_tokens":0,"ttl_30m_tokens":0},"cached_tokens":0},"output_tokens":16,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":31},"user":null,"metadata":{}},"sequence_number":23}
+
+
+        '
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason
+      - CF-Ray
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      content-type:
+      - text/event-stream; charset=utf-8
+      date:
+      - Sun, 13 Dec 2026 09:10:01 GMT
+      openai-processing-ms:
+      - '330'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      transfer-encoding:
+      - chunked
+      x-content-type-options:
+      - nosniff
+      x-ratelimit-limit-requests:
+      - '30000'
+      x-ratelimit-limit-tokens:
+      - '150000000'
+      x-ratelimit-remaining-requests:
+      - '29999'
+      x-ratelimit-remaining-tokens:
+      - '149999965'
+      x-ratelimit-reset-requests:
+      - 2ms
+      x-ratelimit-reset-tokens:
+      - 0s
+    status:
+      code: 200
+      message: OK
+version: 1

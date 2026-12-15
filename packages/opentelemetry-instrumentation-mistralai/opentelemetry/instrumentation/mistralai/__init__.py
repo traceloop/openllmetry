@@ -34,7 +34,7 @@ from opentelemetry.semconv_ai import (
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from wrapt import wrap_function_wrapper
+from wrapt import ObjectProxy, wrap_function_wrapper
 
 from mistralai.models import (
     ChatCompletionResponse,
@@ -87,15 +87,22 @@ def _set_input_attributes(span, llm_request_type, to_wrap, kwargs):
         if llm_request_type == LLMRequestTypeValues.CHAT:
             _set_span_attribute(span, f"{GenAIAttributes.GEN_AI_PROMPT}.0.role", "user")
             for index, message in enumerate(kwargs.get("messages")):
+                # Messages may be SDK models or plain dicts, which the client accepts too.
+                if isinstance(message, dict):
+                    content = message.get("content")
+                    role = message.get("role")
+                else:
+                    content = message.content
+                    role = message.role
                 _set_span_attribute(
                     span,
                     f"{GenAIAttributes.GEN_AI_PROMPT}.{index}.content",
-                    message.content,
+                    _content_as_str(content),
                 )
                 _set_span_attribute(
                     span,
                     f"{GenAIAttributes.GEN_AI_PROMPT}.{index}.role",
-                    message.role,
+                    role,
                 )
         else:
             input = kwargs.get("input") or kwargs.get("inputs")
@@ -131,6 +138,48 @@ def _set_model_input_attributes(span, to_wrap, kwargs):
         SpanAttributes.LLM_IS_STREAMING,
         to_wrap.get("streaming"),
     )
+    _set_span_attribute(
+        span, GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE, kwargs.get("temperature")
+    )
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, kwargs.get("top_p"))
+    _set_span_attribute(
+        span, GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS, kwargs.get("max_tokens")
+    )
+    _set_span_attribute(
+        span, GenAIAttributes.GEN_AI_REQUEST_SEED, kwargs.get("random_seed")
+    )
+    _set_span_attribute(
+        span,
+        GenAIAttributes.GEN_AI_REQUEST_PRESENCE_PENALTY,
+        kwargs.get("presence_penalty"),
+    )
+    _set_span_attribute(
+        span,
+        GenAIAttributes.GEN_AI_REQUEST_FREQUENCY_PENALTY,
+        kwargs.get("frequency_penalty"),
+    )
+    stop = kwargs.get("stop")
+    if isinstance(stop, str):
+        stop = [stop] if stop else None
+    if stop:
+        _set_span_attribute(
+            span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, tuple(stop)
+        )
+
+
+def _content_as_str(content):
+    # Reasoning models answer with a list of content chunks, which are SDK models
+    # rather than plain dicts, so they are dumped before being serialised.
+    if content is None or isinstance(content, str):
+        return content
+    return json.dumps(
+        [
+            chunk.model_dump(mode="json", exclude_none=True)
+            if hasattr(chunk, "model_dump")
+            else chunk
+            for chunk in content
+        ]
+    )
 
 
 @dont_throw
@@ -149,11 +198,7 @@ def _set_response_attributes(span, llm_request_type, response):
             _set_span_attribute(
                 span,
                 f"{prefix}.content",
-                (
-                    choice.message.content
-                    if isinstance(choice.message.content, str)
-                    else json.dumps(choice.message.content)
-                ),
+                _content_as_str(choice.message.content),
             )
             _set_span_attribute(
                 span,
@@ -173,6 +218,14 @@ def _set_model_response_attributes(span, llm_request_type, response):
         return
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, response.model)
+
+    finish_reasons = tuple(
+        choice.finish_reason for choice in response.choices if choice.finish_reason
+    )
+    if finish_reasons:
+        _set_span_attribute(
+            span, GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons
+        )
 
     if not response.usage:
         return
@@ -217,6 +270,54 @@ def _set_model_response_attributes(span, llm_request_type, response):
             )
 
 
+def _append_chunk(chunks, chunk):
+    # A delta that continues the trailing chunk of the same type extends it, so a
+    # streamed answer ends up with the same chunks as the non-streamed one.
+    last = chunks[-1] if chunks else None
+    if last is not None and last.get("type") == chunk.get("type"):
+        if chunk.get("type") == "text":
+            last["text"] = last.get("text", "") + chunk.get("text", "")
+            return
+        if chunk.get("type") == "thinking":
+            thoughts = last.setdefault("thinking", [])
+            for thought in chunk.get("thinking") or []:
+                if (
+                    thoughts
+                    and thoughts[-1].get("type") == "text"
+                    and thought.get("type") == "text"
+                ):
+                    thoughts[-1]["text"] = thoughts[-1].get("text", "") + thought.get(
+                        "text", ""
+                    )
+                else:
+                    thoughts.append(dict(thought))
+            return
+    chunks.append(dict(chunk))
+
+
+def _merge_delta_content(current, delta):
+    # Text deltas are joined as before. Reasoning models stream lists of chunks,
+    # which are collected as plain data so the whole answer can be serialised.
+    if not delta:
+        return current
+    if isinstance(delta, str):
+        if isinstance(current, list):
+            _append_chunk(current, {"type": "text", "text": delta})
+            return current
+        return (current or "") + delta
+    chunks = current if isinstance(current, list) else []
+    if isinstance(current, str) and current:
+        chunks = [{"type": "text", "text": current}]
+    for chunk in delta:
+        _append_chunk(
+            chunks,
+            chunk.model_dump(mode="json", exclude_none=True)
+            if hasattr(chunk, "model_dump")
+            else chunk,
+        )
+    return chunks
+
+
 def _accumulate_streaming_response(span, event_logger, llm_request_type, response):
     accumulated_response = ChatCompletionResponse(
         id="",
@@ -251,7 +352,9 @@ def _accumulate_streaming_response(span, event_logger, llm_request_type, respons
                 )
 
             accumulated_response.choices[idx].finish_reason = choice.finish_reason
-            accumulated_response.choices[idx].message.content += choice.delta.content
+            accumulated_response.choices[idx].message.content = _merge_delta_content(
+                accumulated_response.choices[idx].message.content, choice.delta.content
+            )
             accumulated_response.choices[idx].message.role = choice.delta.role
 
     _handle_response(span, event_logger, llm_request_type, accumulated_response)
@@ -295,12 +398,63 @@ async def _aaccumulate_streaming_response(
                 )
 
             accumulated_response.choices[idx].finish_reason = choice.finish_reason
-            accumulated_response.choices[idx].message.content += choice.delta.content
+            accumulated_response.choices[idx].message.content = _merge_delta_content(
+                accumulated_response.choices[idx].message.content, choice.delta.content
+            )
             accumulated_response.choices[idx].message.role = choice.delta.role
 
     _handle_response(span, event_logger, llm_request_type, accumulated_response)
 
     span.end()
+
+
+class _StreamWrapper(ObjectProxy):
+    """Keeps the SDK stream's context manager while iteration records the span."""
+
+    def __init__(self, stream, generator, span):
+        super().__init__(stream)
+        self._self_generator = generator
+        self._self_span = span
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._self_generator)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self._self_generator.close()
+        # Leaving the block before the stream is exhausted must still end the span.
+        if self._self_span.is_recording():
+            self._self_span.end()
+        return self.__wrapped__.__exit__(exc_type, exc_value, traceback)
+
+
+class _AsyncStreamWrapper(ObjectProxy):
+    """Async counterpart of _StreamWrapper, for `async with` on the SDK stream."""
+
+    def __init__(self, stream, generator, span):
+        super().__init__(stream)
+        self._self_generator = generator
+        self._self_span = span
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self._self_generator.__anext__()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_value, traceback):
+        await self._self_generator.aclose()
+        if self._self_span.is_recording():
+            self._self_span.end()
+        return await self.__wrapped__.__aexit__(exc_type, exc_value, traceback)
 
 
 def _with_tracer_wrapper(func):
@@ -360,7 +514,7 @@ def _emit_choice_events(
                 ChoiceEvent(
                     index=choice.index,
                     message={
-                        "content": choice.message.content,
+                        "content": _content_as_str(choice.message.content),
                         "role": choice.message.role or "assistant",
                     },
                     finish_reason=choice.finish_reason or "unknown",
@@ -445,8 +599,12 @@ def _wrap(
 
     if response:
         if to_wrap.get("streaming"):
-            return _accumulate_streaming_response(
-                span, event_logger, llm_request_type, response
+            return _StreamWrapper(
+                response,
+                _accumulate_streaming_response(
+                    span, event_logger, llm_request_type, response
+                ),
+                span,
             )
 
         _handle_response(span, event_logger, llm_request_type, response)
@@ -498,8 +656,12 @@ async def _awrap(
 
     if response:
         if to_wrap.get("streaming"):
-            return _aaccumulate_streaming_response(
-                span, event_logger, llm_request_type, response
+            return _AsyncStreamWrapper(
+                response,
+                _aaccumulate_streaming_response(
+                    span, event_logger, llm_request_type, response
+                ),
+                span,
             )
 
         _handle_response(span, event_logger, llm_request_type, response)

@@ -1,10 +1,9 @@
 import warnings
-from typing import Callable, Collection, Optional
+from typing import Awaitable, Callable, Collection, Optional, Union
 
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.instrumentation.openai.utils import is_openai_v1
-from typing_extensions import Coroutine
 
 _instruments = ("openai >= 0.27.0",)
 
@@ -18,8 +17,8 @@ class OpenAIInstrumentor(BaseInstrumentor):
         exception_logger=None,
         get_common_metrics_attributes: Callable[[], dict] = lambda: {},
         upload_base64_image: Optional[
-            Callable[[str, str, str, str], Coroutine[None, None, str]]
-        ] = lambda *args: "",
+            Callable[[str, str, str, str], Union[str, Awaitable[str]]]
+        ] = None,
         enable_trace_context_propagation: bool = True,
         use_attributes: Optional[bool] = None,
         use_legacy_attributes: Optional[bool] = None,

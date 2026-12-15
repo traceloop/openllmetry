@@ -1,0 +1,100 @@
+interactions:
+- request:
+    body: '{"messages":[{"role":"user","content":"What''s the weather in Paris? Use
+      the tool."}],"model":"zai-org/GLM-5.3-Flash","stream":true,"tool_choice":"required","tools":[{"type":"function","function":{"name":"get_weather","description":"Get
+      the current weather in a city","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}],"stream_options":{"include_usage":true}}'
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '401'
+      content-type:
+      - application/json
+      host:
+      - api-inference.together.ai
+      user-agent:
+      - AsyncTogether/Python 3.4.0
+      x-stainless-async:
+      - async:asyncio
+      x-stainless-lang:
+      - python
+      x-stainless-package-version:
+      - 3.4.0
+      x-stainless-read-timeout:
+      - '60'
+      x-stainless-retry-count:
+      - '0'
+    method: POST
+    uri: https://api-inference.together.ai/v1/chat/completions
+  response:
+    body:
+      string: 'data: {"id":"ff08676a1dee4367a2b457eed8fe3dd6-aws_ew1","object":"chat.completion.chunk","created":1796153022,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"ff08676a1dee4367a2b457eed8fe3dd6-aws_ew1","object":"chat.completion.chunk","created":1796153022,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"reasoning_content":"The
+        user wants to know"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"ff08676a1dee4367a2b457eed8fe3dd6-aws_ew1","object":"chat.completion.chunk","created":1796153022,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"reasoning_content":"
+        the weather in Paris and explicitly asked me to use the tool. Let"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"ff08676a1dee4367a2b457eed8fe3dd6-aws_ew1","object":"chat.completion.chunk","created":1796153022,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"reasoning_content":"
+        me call the get_weather function with the city \"Paris\"."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"ff08676a1dee4367a2b457eed8fe3dd6-aws_ew1","object":"chat.completion.chunk","created":1796153022,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_01a233101869701299e0f1c6","type":"function","function":{"name":"get_weather"}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"ff08676a1dee4367a2b457eed8fe3dd6-aws_ew1","object":"chat.completion.chunk","created":1796153022,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+
+
+        data: {"id":"ff08676a1dee4367a2b457eed8fe3dd6-aws_ew1","object":"chat.completion.chunk","created":1796153022,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"tool_calls","matched_stop":"154829"}],"usage":null}
+
+
+        data: {"id":"ff08676a1dee4367a2b457eed8fe3dd6-aws_ew1","object":"chat.completion.chunk","created":1796153022,"model":"zai-org/GLM-5.3-Flash","system_fingerprint":"default","choices":[],"usage":{"prompt_tokens":167,"completion_tokens":43,"total_tokens":210,"prompt_tokens_details":{"cached_tokens":64,"audio_tokens":0},"completion_tokens_details":{"reasoning_tokens":29,"audio_tokens":0,"accepted_prediction_tokens":0,"rejected_prediction_tokens":0}}}
+
+
+        data: [DONE]
+
+
+        '
+    headers:
+      access-control-allow-origin:
+      - '*'
+      access-control-expose-headers:
+      - '*'
+      cache-control:
+      - no-cache
+      connection:
+      - keep-alive
+      content-type:
+      - text/event-stream
+      date:
+      - Tue, 01 Dec 2026 19:23:42 GMT
+      transfer-encoding:
+      - chunked
+      vary:
+      - origin, access-control-request-method, access-control-request-headers
+      x-api-received:
+      - '2026-12-01T19:23:42.406Z'
+      x-smg-parser:
+      - legacy
+      x-smg-routed-worker-id:
+      - grpc://127.0.0.1:9001
+      x-together-path-policy-mode:
+      - enforce
+      x-together-path-policy-source:
+      - eu-west-1
+      x-together-path-policy-version:
+      - '254'
+      x-together-routing:
+      - de2
+    status:
+      code: 200
+      message: OK
+version: 1
