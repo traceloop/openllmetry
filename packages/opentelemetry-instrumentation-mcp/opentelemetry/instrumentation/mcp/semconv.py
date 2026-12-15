@@ -1,6 +1,7 @@
 """OpenTelemetry MCP and GenAI semantic-convention attribute helpers."""
 
 from typing import Any, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_OPERATION_NAME,
@@ -17,6 +18,29 @@ from opentelemetry.semconv._incubating.attributes.mcp_attributes import (
 from opentelemetry.instrumentation.mcp.utils import field
 
 _RESOURCE_URI_METHODS = frozenset({"resources/read", "resources/subscribe", "resources/unsubscribe"})
+
+
+def _sanitize_resource_uri(raw_uri: str) -> Optional[str]:
+    """Strip userinfo and query/fragment values so resource URIs never leak credentials."""
+    try:
+        parsed = urlsplit(raw_uri)
+    except ValueError:
+        return None
+
+    netloc = parsed.netloc
+    if parsed.username is not None or parsed.password is not None or "@" in netloc:
+        host = parsed.hostname
+        if not host:
+            return None
+        if ":" in host:
+            host = f"[{host}]"
+        try:
+            port = parsed.port
+        except ValueError:
+            return None
+        netloc = f"{host}:{port}" if port is not None else host
+
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
 
 
 def apply_request_semconv(span: Any, method: Optional[str], params: Any) -> None:
@@ -36,7 +60,9 @@ def apply_request_semconv(span: Any, method: Optional[str], params: Any) -> None
     if method in _RESOURCE_URI_METHODS:
         uri = field(params, "uri")
         if uri is not None:
-            span.set_attribute(MCP_RESOURCE_URI, str(uri))
+            sanitized_uri = _sanitize_resource_uri(str(uri))
+            if sanitized_uri is not None:
+                span.set_attribute(MCP_RESOURCE_URI, sanitized_uri)
         return
 
     if method == "prompts/get":

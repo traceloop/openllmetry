@@ -163,3 +163,80 @@ async def test_semconv_handles_missing_name_gracefully(span_exporter, tracer_pro
     assert span.attributes[MCP_METHOD_NAME] == "tools/call"
     assert span.attributes[GEN_AI_OPERATION_NAME] == "execute_tool"
     assert GEN_AI_TOOL_NAME not in span.attributes
+
+
+@pytest.mark.parametrize("trace_content", ["false", "true"])
+@pytest.mark.parametrize(
+    "raw_uri,expected_uri",
+    [
+        (
+            "https://alice:s3cr3t@api.example.com:8443/v1/item?token=tok123&sig=xyz#frag",
+            "https://api.example.com:8443/v1/item",
+        ),
+        (
+            "http://admin:pw@[::1]:8080/logs?auth=abc",
+            "http://[::1]:8080/logs",
+        ),
+        (
+            "custom://apikey@storage.internal/bucket/doc",
+            "custom://storage.internal/bucket/doc",
+        ),
+        (
+            "urn:item@v1?tok=secret",
+            "urn:item@v1",
+        ),
+    ],
+)
+async def test_resource_uri_strips_credentials_and_query_in_all_modes(
+    span_exporter,
+    tracer_provider,
+    monkeypatch,
+    trace_content: str,
+    raw_uri: str,
+    expected_uri: str,
+) -> None:
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", trace_content)
+    tracer = tracer_provider.get_tracer(__name__)
+    req = SimpleNamespace(
+        root=SimpleNamespace(
+            method="resources/read",
+            params=SimpleNamespace(uri=raw_uri, meta=None),
+        )
+    )
+
+    async def _ok(*args, **kwargs):
+        return SimpleNamespace()
+
+    await McpInstrumentor().patch_mcp_client(tracer)(_ok, None, (req,), {})
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "resources/read.mcp")
+    assert span.attributes[MCP_RESOURCE_URI] == expected_uri
+    for leaked in ("s3cr3t", "tok123", "auth=abc", "apikey@", "tok=secret"):
+        assert leaked not in span.attributes[MCP_RESOURCE_URI]
+    if trace_content == "false":
+        recorded = _all_recorded_text(span_exporter)
+        for leaked in ("s3cr3t", "tok123", "auth=abc", "apikey", "tok=secret"):
+            assert leaked not in recorded
+
+
+async def test_malformed_resource_uri_is_omitted_without_failing_call(
+    span_exporter, tracer_provider, monkeypatch
+) -> None:
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+    tracer = tracer_provider.get_tracer(__name__)
+    req = SimpleNamespace(
+        root=SimpleNamespace(
+            method="resources/read",
+            params=SimpleNamespace(uri="https://user:secret@host:badport/path", meta=None),
+        )
+    )
+
+    async def _ok(*args, **kwargs):
+        return SimpleNamespace()
+
+    await McpInstrumentor().patch_mcp_client(tracer)(_ok, None, (req,), {})
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "resources/read.mcp")
+    assert span.attributes[MCP_METHOD_NAME] == "resources/read"
+    assert MCP_RESOURCE_URI not in span.attributes
+    assert "secret" not in _all_recorded_text(span_exporter)
