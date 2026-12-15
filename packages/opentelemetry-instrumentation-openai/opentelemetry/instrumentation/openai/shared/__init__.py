@@ -45,10 +45,26 @@ _SAFE_HEADER_NAMES = frozenset(
         "user-agent",
         "x-client-request-id",
         "x-request-id",
+        # Headers the openai SDK adds about itself. They are named one by one, not by their
+        # x-stainless- prefix, so a credential sent under that prefix is still redacted.
+        "x-stainless-arch",
+        "x-stainless-async",
+        "x-stainless-custom-event-handler",
+        "x-stainless-custom-poll-interval",
+        "x-stainless-helper-method",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-poll-helper",
+        "x-stainless-raw-response",
+        "x-stainless-read-timeout",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-stream-helper",
+        "x-stainless-timeout",
     }
 )
-# Headers the openai SDK adds about itself (x-stainless-lang, x-stainless-retry-count, ...).
-_SAFE_HEADER_PREFIXES = ("x-stainless-",)
 # A value in an HTTP auth scheme is a credential whatever the header is called.
 _CREDENTIAL_VALUE_PREFIXES = ("bearer ", "basic ")
 _REDACTED = "[REDACTED]"
@@ -71,8 +87,7 @@ def _is_safe_header(name, value):
     # Only a str value can be checked for an auth scheme; bytes or any other type is redacted.
     if not isinstance(name, str) or not isinstance(value, str):
         return False
-    lowered = name.lower()
-    if lowered not in _SAFE_HEADER_NAMES and not lowered.startswith(_SAFE_HEADER_PREFIXES):
+    if name.lower() not in _SAFE_HEADER_NAMES:
         return False
     return not (isinstance(value, str) and value.lstrip().lower().startswith(_CREDENTIAL_VALUE_PREFIXES))
 
