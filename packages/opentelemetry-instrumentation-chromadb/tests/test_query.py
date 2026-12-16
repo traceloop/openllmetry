@@ -37,13 +37,14 @@ def add_documents(collection, with_metadata=False):
 
     if with_metadata:
         collection.add(
-            documents=[student_info, club_info, university_info],
-            metadatas=[
+            ["id1", "id2", "id3"],
+            None,
+            [
                 {"source": "student info"},
                 {"source": "club info"},
                 {"source": "university info"},
             ],
-            ids=["id1", "id2", "id3"],
+            [student_info, club_info, university_info],
         )
     else:
         collection.add(
@@ -67,10 +68,7 @@ def test_chroma_add(exporter, collection):
 
 def test_chroma_query(exporter, collection):
     add_documents(collection)
-    collection.query(
-        query_texts=["What is the student name?"],
-        n_results=2,
-    )
+    collection.query(None, ["What is the student name?"], n_results=2)
 
     spans = exporter.get_finished_spans()
     span = next(span for span in spans if span.name == "chroma.query")
@@ -97,7 +95,8 @@ def test_chroma_query(exporter, collection):
         assert isinstance(document, str)
 
 
-def test_chroma_query_with_metadata(exporter, collection):
+def test_chroma_query_with_metadata(exporter, collection, monkeypatch):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
     add_documents(collection, with_metadata=True)
     collection.query(
         query_texts=["What is the student name?"],
@@ -159,3 +158,54 @@ def test_chroma_query_segment_query(exporter, collection):
         assert len(embeddings) > 100
         for number in embeddings:
             assert -1 <= number <= 1
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_chroma_get_positional_filters(exporter, collection, monkeypatch, capture):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", str(capture))
+    where = {"source": "student info"}
+    document = {"$contains": "student"}
+    chromadb.Collection.get(collection, ["id1"], where, 1, 0, document, ["documents"])
+
+    span, = exporter.get_finished_spans()
+    assert span.attributes[SpanAttributes.CHROMADB_GET_IDS_COUNT] == 1
+    assert span.attributes[SpanAttributes.CHROMADB_GET_LIMIT] == 1
+    assert span.attributes[SpanAttributes.CHROMADB_GET_OFFSET] == 0
+    assert span.attributes[SpanAttributes.CHROMADB_GET_INCLUDE] == "['documents']"
+    assert span.attributes.get(SpanAttributes.CHROMADB_GET_WHERE) == (str(where) if capture else None)
+    assert span.attributes.get(SpanAttributes.CHROMADB_GET_WHERE_DOCUMENT) == (str(document) if capture else None)
+
+
+@pytest.mark.parametrize(
+    "method, args, attribute",
+    [
+        ("peek", (1, 2), SpanAttributes.CHROMADB_PEEK_LIMIT),
+        ("peek", ("private text",), SpanAttributes.CHROMADB_PEEK_LIMIT),
+        ("modify", ({"source": "private text"},), SpanAttributes.CHROMADB_MODIFY_NAME),
+        ("get", (None, None, 1, 0, None, ["private text"]), SpanAttributes.CHROMADB_GET_INCLUDE),
+    ],
+)
+def test_chroma_invalid_positional_values(exporter, collection, monkeypatch, method, args, attribute):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+    with pytest.raises((TypeError, ValueError)) as original:
+        getattr(type(collection), method).__wrapped__(collection, *args)
+    with pytest.raises(type(original.value)) as traced:
+        getattr(collection, method)(*args)
+
+    assert str(traced.value) == str(original.value)
+    span, = exporter.get_finished_spans()
+    assert attribute not in span.attributes
+
+
+def test_chroma_get_unprintable_filter(exporter, collection, monkeypatch):
+    class Filter(dict):
+        def __str__(self):
+            raise ValueError("cannot serialize")
+
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
+    result = collection.get(None, Filter(source="student info"), limit=1)
+
+    assert result["ids"] == []
+    span, = exporter.get_finished_spans()
+    assert span.attributes[SpanAttributes.CHROMADB_GET_LIMIT] == 1
+    assert SpanAttributes.CHROMADB_GET_WHERE not in span.attributes
