@@ -103,3 +103,21 @@ def test_uploader_result_becomes_uri_part(default_uploader, caplog, path, upload
 
     assert _input_parts(span) == [TEXT_PART, URI_PART]
     assert [r for r in caplog.records if r.name == su.__name__] == []
+
+
+async def failing_async_uploader(trace_id, span_id, image_name, base64_string):
+    raise RuntimeError("upload failed")
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_failed_async_upload_inside_running_loop_keeps_inline_blob(default_uploader):
+    # A sync request made while an event loop runs uploads in a worker thread, which swallows the error
+    Config.upload_base64_image = failing_async_uploader
+    span = _make_span()
+
+    async def caller():
+        su.set_input_attributes_sync(span, (), {"contents": CONTENTS}, "gemini-2.5-flash")
+
+    asyncio.run(caller())
+
+    assert _input_parts(span) == [TEXT_PART, BLOB_PART]

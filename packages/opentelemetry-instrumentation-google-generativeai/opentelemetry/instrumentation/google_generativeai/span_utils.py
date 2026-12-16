@@ -226,6 +226,8 @@ def _process_image_part_sync(item, trace_id, span_id, content_index):
         # Accept both sync and async uploaders; only an async one needs an event loop
         if inspect.isawaitable(url):
             pending = url
+            # A failure in the worker thread is not raised here: keep None so the inline blob is used
+            url = None
 
             async def upload_task():
                 nonlocal url
