@@ -49,6 +49,7 @@ A package with a `tox.ini` runs its `test` target through tox SDK lanes: `uvx --
 - **Add a compat lane:** add the env name to `env_list` and one `SDK_PIN` line under `set_env`, e.g. `together1: SDK_PIN = together==1.6.0`. If the new pin was released after the `UV_EXCLUDE_NEWER` date, move that date forward too. `tests/conftest.py` fails the run when the installed SDK does not match `SDK_PIN`.
 - **Run one lane:** `uvx --with tox-uv==1.39.3 tox==4.69.1 -e <lane> -- -k name`. Use `-e` for filtered runs: under `tox p`, a `*min` lane runs only `-m smoke` tests and exits 5 when `-k` matches none of them. For the plain inner loop, use `uv run python -m pytest tests/test_x.py -k name`, never bare `pytest`.
 - **Record cassettes one lane at a time** (`-e <lane> -- --record-mode=once`), never with `tox p`: lanes on the same SDK line share a cassette directory, so parallel lanes would write the same files.
+- **Lane selection in CI:** every `tox.ini` defines a `main` label naming its locked lane (`labels = main = together3`). CI runs the whole `env_list` on one Python and sets `TOX_LABELS=main` on the others; tox reads `TOX_LABELS` as `-m`, and an unknown label fails the run. A scheduled job runs every env, canary included, with `TOXENV=ALL`.
 - **Canary:** `canary-<sdk>-latest` is not in `env_list`. It upgrades only the SDK to its newest release and is run with `-e` on a schedule.
 
 ## Testing and VCR cassettes
