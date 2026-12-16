@@ -1,9 +1,9 @@
-from typing import Callable
+from typing import Awaitable, Callable, Optional, Union
 
 
 class Config:
     exception_logger = None
     use_legacy_attributes = True
-    upload_base64_image: Callable[[str, str, str, str], str] = (
-        lambda trace_id, span_id, image_name, base64_string: str
-    )
+    upload_base64_image: Optional[
+        Callable[[str, str, str, str], Union[str, Awaitable[str]]]
+    ] = None
