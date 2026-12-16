@@ -3,7 +3,6 @@
 import logging
 import os
 import time
-import traceback
 from typing import Collection, Union
 
 from opentelemetry._logs import Logger, get_logger
@@ -13,9 +12,9 @@ from opentelemetry.instrumentation.utils import (_SUPPRESS_INSTRUMENTATION_KEY,
 from opentelemetry.metrics import Histogram, Meter, get_meter
 from opentelemetry.semconv._incubating.metrics import \
     gen_ai_metrics as GenAIMetrics
-from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, Meters, SpanAttributes)
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
@@ -32,10 +31,9 @@ from opentelemetry.instrumentation.writer.span_utils import (
     set_input_attributes, set_model_input_attributes,
     set_model_response_attributes, set_response_attributes)
 from opentelemetry.instrumentation.writer.utils import (
-    dont_throw, enhance_list_size, error_metrics_attributes,
+    enhance_list_size, error_metrics_attributes,
     initialize_accumulated_response, initialize_choice, initialize_tool_call,
-    request_type_by_method, response_attributes, should_emit_events,
-    should_send_prompts)
+    request_type_by_method, response_attributes, should_emit_events)
 from opentelemetry.instrumentation.writer.version import __version__
 
 logger = logging.getLogger(__name__)
@@ -74,55 +72,6 @@ WRAPPED_AMETHODS = [
 
 def is_streaming_response(response):
     return isinstance(response, (Stream, AsyncStream))
-
-
-def _frames_without_content(exception):
-    """The exception's stack as file, line and function, without the source lines."""
-    return "\n".join(
-        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
-        for frame in traceback.extract_tb(exception.__traceback__)
-    )
-
-
-def _error_status(description):
-    """An ERROR status whose description (the provider's error text) only travels
-
-    when content capture is on. The status code itself is not content.
-    """
-    if should_send_prompts():
-        return Status(StatusCode.ERROR, description)
-    return Status(StatusCode.ERROR)
-
-
-@dont_throw
-def _set_span_error(span, exception):
-    """Record the failure on the span: exception event, error.type and ERROR status.
-
-    The exception message and the frames' source lines can quote the request or
-    the provider's answer back, so they are only recorded when content capture is
-    enabled; the exception type, the escaped flag and the frames themselves are
-    kept either way.
-    """
-    span.set_attribute(ERROR_TYPE, type(exception).__name__)
-    if should_send_prompts():
-        span.record_exception(exception, escaped=True)
-    else:
-        span.record_exception(
-            exception,
-            escaped=True,
-            attributes={
-                "exception.message": "",
-                "exception.stacktrace": _frames_without_content(exception),
-            },
-        )
-    if span.is_recording():
-        span.set_status(_error_status(str(exception)))
-
-
-@dont_throw
-def _end_span(span):
-    """End the span without letting a misbehaving SpanProcessor mask the provider error."""
-    span.end()
 
 
 def _update_accumulated_response(accumulated_response, chunk):
@@ -425,8 +374,11 @@ def _wrap(
             duration = end_time - start_time
             duration_histogram.record(duration, attributes=error_metrics_attributes(ex))
 
-        _set_span_error(span, ex)
-        _end_span(span)
+        if span.is_recording():
+            span.set_attribute(ERROR_TYPE, type(ex).__name__)
+            span.set_status(Status(StatusCode.ERROR))
+
+        span.end()
         raise
 
     if is_streaming_response(response):
@@ -524,8 +476,11 @@ async def _awrap(
             duration = end_time - start_time
             duration_histogram.record(duration, attributes=error_metrics_attributes(ex))
 
-        _set_span_error(span, ex)
-        _end_span(span)
+        if span.is_recording():
+            span.set_attribute(ERROR_TYPE, type(ex).__name__)
+            span.set_status(Status(StatusCode.ERROR))
+
+        span.end()
         raise
 
     if is_streaming_response(response):
