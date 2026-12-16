@@ -2910,3 +2910,68 @@ async def test_async_stream_empty_content_records_finish_reasons(
         events = [event.type async for event in stream]
 
     _assert_empty_content_stream_span(span_exporter, events)
+
+
+def test_message_delta_usage_replaces_cache_counts_and_keeps_omitted_ones():
+    """A message_delta carries a cumulative usage snapshot: cache counts it reports
+    must replace earlier values, while counts it omits keep the message_start value.
+    """
+    from types import SimpleNamespace
+
+    from opentelemetry.instrumentation.anthropic.streaming import _process_response_item
+
+    complete_response = {"events": [], "model": "", "usage": {}, "id": ""}
+    _process_response_item(
+        SimpleNamespace(
+            type="message_start",
+            message=SimpleNamespace(
+                model="claude-3-5-sonnet-20240620",
+                id="msg_1",
+                usage={
+                    "input_tokens": 17,
+                    "output_tokens": 3,
+                    "cache_creation_input_tokens": 100,
+                    "cache_read_input_tokens": 50,
+                },
+            ),
+        ),
+        complete_response,
+    )
+
+    # A first delta reports only the cumulative output count; the cache counts
+    # it does not mention keep their message_start values.
+    _process_response_item(
+        SimpleNamespace(
+            type="message_delta",
+            delta=SimpleNamespace(stop_reason="end_turn"),
+            usage={"output_tokens": 171},
+        ),
+        complete_response,
+    )
+    assert complete_response["usage"] == {
+        "input_tokens": 17,
+        "output_tokens": 171,
+        "cache_creation_input_tokens": 100,
+        "cache_read_input_tokens": 50,
+    }
+
+    # A later delta's cache counts are cumulative too: 120 replaces the
+    # cache-creation count, and an explicit 0 replaces the cache-read count.
+    _process_response_item(
+        SimpleNamespace(
+            type="message_delta",
+            delta=SimpleNamespace(stop_reason="end_turn"),
+            usage={
+                "output_tokens": 200,
+                "cache_creation_input_tokens": 120,
+                "cache_read_input_tokens": 0,
+            },
+        ),
+        complete_response,
+    )
+    assert complete_response["usage"] == {
+        "input_tokens": 17,
+        "output_tokens": 200,
+        "cache_creation_input_tokens": 120,
+        "cache_read_input_tokens": 0,
+    }
