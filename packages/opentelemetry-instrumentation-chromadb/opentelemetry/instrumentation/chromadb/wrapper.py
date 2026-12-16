@@ -12,7 +12,6 @@ from opentelemetry.semconv_ai import SpanAttributes as AISpanAttributes
 import inspect
 import itertools
 import json
-from enum import IntEnum
 
 
 def _with_tracer_wrapper(func):
@@ -45,12 +44,11 @@ def _get_call_arguments(wrapped, instance, args, kwargs):
     except Exception:
         return kwargs
 
-    # Chroma hasn't validated the call yet. Don't serialize a filter in a scalar position.
-    for key in ("limit", "offset", "n_results"):
-        if key in positional and type(positional[key]) is not int and not isinstance(positional[key], IntEnum):
-            del positional[key]
-    if "name" in positional and type(positional["name"]) is not str:
-        del positional["name"]
+    # Check actual scalar types before Chroma validates the call. A filter can be misplaced here.
+    for key, expected in (("limit", int), ("offset", int), ("n_results", int), ("name", str)):
+        actual = type(positional.get(key))
+        if actual is bool or not issubclass(actual, expected):
+            positional.pop(key, None)
     return {**positional, **kwargs}
 
 
