@@ -122,9 +122,34 @@ def _encode_include(include):
 
 
 def count_or_none(obj):
-    # An uncountable positional value must not hide later keyword attributes.
+    if obj is None:
+        return None
     try:
-        return len(obj) if obj else None
+        return len(obj) or None
+    except Exception:
+        # An uncountable value must not hide later attributes.
+        return None
+
+
+def _record_count(value):
+    # Chroma accepts a single ID, text, document or metadata dictionary.
+    if issubclass(type(value), (str, dict)):
+        return 1
+    return count_or_none(value)
+
+
+def _embedding_count(value):
+    size = count_or_none(value)
+    if size is None:
+        return None
+    try:
+        # A flat vector is one embedding. Batches count by their outer dimension.
+        if isinstance(value, list):
+            return 1 if isinstance(value[0], (int, float)) else size
+        ndim = getattr(value, "ndim", None)
+        if ndim == 1:
+            return 1
+        return size if ndim == 2 else None
     except Exception:
         return None
 
@@ -132,29 +157,29 @@ def count_or_none(obj):
 @dont_throw
 def _set_add_attributes(span, kwargs):
     _set_span_attribute(
-        span, AISpanAttributes.CHROMADB_ADD_IDS_COUNT, count_or_none(kwargs.get("ids"))
+        span, AISpanAttributes.CHROMADB_ADD_IDS_COUNT, _record_count(kwargs.get("ids"))
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_ADD_EMBEDDINGS_COUNT,
-        count_or_none(kwargs.get("embeddings")),
+        _embedding_count(kwargs.get("embeddings")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_ADD_METADATAS_COUNT,
-        count_or_none(kwargs.get("metadatas")),
+        _record_count(kwargs.get("metadatas")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_ADD_DOCUMENTS_COUNT,
-        count_or_none(kwargs.get("documents")),
+        _record_count(kwargs.get("documents")),
     )
 
 
 @dont_throw
 def _set_get_attributes(span, kwargs):
     _set_span_attribute(
-        span, AISpanAttributes.CHROMADB_GET_IDS_COUNT, count_or_none(kwargs.get("ids"))
+        span, AISpanAttributes.CHROMADB_GET_IDS_COUNT, _record_count(kwargs.get("ids"))
     )
     _set_span_attribute(
         span, AISpanAttributes.CHROMADB_GET_WHERE, _encode_filter(kwargs.get("where"))
@@ -185,12 +210,12 @@ def _set_query_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_QUERY_EMBEDDINGS_COUNT,
-        count_or_none(kwargs.get("query_embeddings")),
+        _embedding_count(kwargs.get("query_embeddings")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_QUERY_TEXTS_COUNT,
-        count_or_none(kwargs.get("query_texts")),
+        _record_count(kwargs.get("query_texts")),
     )
     _set_span_attribute(
         span, AISpanAttributes.CHROMADB_QUERY_N_RESULTS, kwargs.get("n_results")
@@ -300,22 +325,22 @@ def _set_update_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPDATE_IDS_COUNT,
-        count_or_none(kwargs.get("ids")),
+        _record_count(kwargs.get("ids")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPDATE_EMBEDDINGS_COUNT,
-        count_or_none(kwargs.get("embeddings")),
+        _embedding_count(kwargs.get("embeddings")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPDATE_METADATAS_COUNT,
-        count_or_none(kwargs.get("metadatas")),
+        _record_count(kwargs.get("metadatas")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPDATE_DOCUMENTS_COUNT,
-        count_or_none(kwargs.get("documents")),
+        _record_count(kwargs.get("documents")),
     )
 
 
@@ -324,17 +349,17 @@ def _set_upsert_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPSERT_EMBEDDINGS_COUNT,
-        count_or_none(kwargs.get("embeddings")),
+        _embedding_count(kwargs.get("embeddings")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPSERT_METADATAS_COUNT,
-        count_or_none(kwargs.get("metadatas")),
+        _record_count(kwargs.get("metadatas")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPSERT_DOCUMENTS_COUNT,
-        count_or_none(kwargs.get("documents")),
+        _record_count(kwargs.get("documents")),
     )
 
 
@@ -343,7 +368,7 @@ def _set_delete_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_DELETE_IDS_COUNT,
-        count_or_none(kwargs.get("ids")),
+        _record_count(kwargs.get("ids")),
     )
     _set_span_attribute(
         span, AISpanAttributes.CHROMADB_DELETE_WHERE, _encode_filter(kwargs.get("where"))

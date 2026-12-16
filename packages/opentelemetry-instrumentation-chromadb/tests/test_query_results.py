@@ -33,7 +33,7 @@ def test_chromadb_query_returns_all_chunks(exporter, collection, limit):
         [[1.0, 0.0], [0.0, 1.0], [0.5, 0.5]],
         documents=["doc one", "doc two", "doc three"],
     )
-    vector = [[1.0, 0.0]]
+    vector = [1.0, 0.0]
     # ChromaDB 1.x added an optional ids argument before n_results.
     ids = (None,) if "ids" in inspect.signature(collection.query).parameters else ()
     collection.query(vector, None, None, None, *ids, limit)
@@ -45,6 +45,7 @@ def test_chromadb_query_returns_all_chunks(exporter, collection, limit):
     assert add_span.attributes[SpanAttributes.CHROMADB_ADD_DOCUMENTS_COUNT] == 3
     query_span, keyword_span = [s for s in spans if s.name == "chroma.query"]
     assert query_span.attributes[SpanAttributes.CHROMADB_QUERY_EMBEDDINGS_COUNT] == 1
+    assert keyword_span.attributes[SpanAttributes.CHROMADB_QUERY_EMBEDDINGS_COUNT] == 1
     count = SpanAttributes.CHROMADB_QUERY_N_RESULTS
     assert query_span.attributes[count] == keyword_span.attributes[count] == 2
     result_events = [e for e in query_span.events if e.name == "db.query.result"]
@@ -68,6 +69,7 @@ def test_chromadb_multi_query_returns_all_chunks(exporter, collection):
 
     spans = exporter.get_finished_spans()
     query_span = next(s for s in spans if s.name == "chroma.query")
+    assert query_span.attributes[SpanAttributes.CHROMADB_QUERY_EMBEDDINGS_COUNT] == 2
     assert query_span.attributes[SpanAttributes.CHROMADB_QUERY_N_RESULTS] == 2
     result_events = [e for e in query_span.events if e.name == "db.query.result"]
 
@@ -101,6 +103,21 @@ def test_chromadb_query_result_events_contain_correct_data(exporter, collection)
     assert ids_recorded == {"doc-id-aaa", "doc-id-bbb"}
 
 
+def test_chroma_single_record_counts(exporter, collection):
+    metadata = {"group": "test", "order": 1}
+    collection.add("first", [1.0, 0.0], metadata, "first document")
+    collection.add(ids="second", embeddings=np.array([0.0, 1.0]), metadatas=metadata, documents="second document")
+
+    assert collection.count() == 2
+    spans = exporter.get_finished_spans()
+    assert len(spans) == 2
+    for span in spans:
+        assert span.attributes[SpanAttributes.CHROMADB_ADD_IDS_COUNT] == 1
+        assert span.attributes[SpanAttributes.CHROMADB_ADD_EMBEDDINGS_COUNT] == 1
+        assert span.attributes[SpanAttributes.CHROMADB_ADD_METADATAS_COUNT] == 1
+        assert span.attributes[SpanAttributes.CHROMADB_ADD_DOCUMENTS_COUNT] == 1
+
+
 def test_chroma_positional_writes(exporter, collection):
     class Name(str):
         pass
@@ -108,13 +125,14 @@ def test_chroma_positional_writes(exporter, collection):
     name = Name(collection.name)
     collection.modify(name)
     collection.modify(name=name)
-    collection.upsert(["1"], [[1.0, 0.0]])
-    collection.update(["1"], [[0.0, 1.0]])
-    collection.delete(["1"])
+    collection.upsert("doc-id", [1.0, 0.0])
+    collection.update("doc-id", [0.0, 1.0])
+    collection.delete("doc-id")
 
     positional, keyword, upsert, update, delete = exporter.get_finished_spans()
     attr = SpanAttributes.CHROMADB_MODIFY_NAME
     assert positional.attributes[attr] == keyword.attributes[attr] == name
     assert upsert.attributes[SpanAttributes.CHROMADB_UPSERT_EMBEDDINGS_COUNT] == 1
     assert update.attributes[SpanAttributes.CHROMADB_UPDATE_IDS_COUNT] == 1
+    assert update.attributes[SpanAttributes.CHROMADB_UPDATE_EMBEDDINGS_COUNT] == 1
     assert delete.attributes[SpanAttributes.CHROMADB_DELETE_IDS_COUNT] == 1

@@ -68,7 +68,7 @@ def test_chroma_add(exporter, collection):
 
 def test_chroma_query(exporter, collection):
     add_documents(collection)
-    collection.query(None, ["What is the student name?"], n_results=2)
+    collection.query(None, "What is the student name?", n_results=2)
 
     spans = exporter.get_finished_spans()
     span = next(span for span in spans if span.name == "chroma.query")
@@ -165,9 +165,10 @@ def test_chroma_get_positional_filters(exporter, collection, monkeypatch, captur
     monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", str(capture))
     where = {"source": "student info"}
     document = {"$contains": "student"}
-    chromadb.Collection.get(collection, ["id1"], where, 1, 0, document, ["documents"])
+    chromadb.Collection.get(collection, "id1", where, 1, 0, document, ["documents"])
 
     span, = exporter.get_finished_spans()
+    assert span.attributes[SpanAttributes.CHROMADB_GET_IDS_COUNT] == 1
     assert span.attributes[SpanAttributes.CHROMADB_GET_LIMIT] == 1
     assert span.attributes[SpanAttributes.CHROMADB_GET_OFFSET] == 0
     assert span.attributes[SpanAttributes.CHROMADB_GET_INCLUDE] == "['documents']"
