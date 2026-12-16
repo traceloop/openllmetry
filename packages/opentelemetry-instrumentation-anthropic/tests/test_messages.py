@@ -649,6 +649,18 @@ async def test_anthropic_async_multi_modal_with_events_with_no_content(
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
+def _assert_token_histogram(resource_metrics, *, input_tokens, output_tokens):
+    points = [
+        (point.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE], point.count, point.sum)
+        for resource in resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == Meters.LLM_TOKEN_USAGE
+        for point in metric.data.data_points
+    ]
+    assert sorted(points) == [("input", 1, input_tokens), ("output", 1, output_tokens)]
+
+
 @pytest.mark.vcr
 def test_anthropic_message_streaming_legacy(
     instrument_legacy, anthropic_client, span_exporter, log_exporter, reader
@@ -699,6 +711,7 @@ def test_anthropic_message_streaming_legacy(
     resource_metrics = metrics_data.resource_metrics
 
     verify_metrics(resource_metrics, "claude-3-haiku-20240307")
+    _assert_token_histogram(resource_metrics, input_tokens=17, output_tokens=171)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 0, (
@@ -1012,6 +1025,7 @@ async def test_async_anthropic_message_streaming_legacy(
     metrics_data = reader.get_metrics_data()
     resource_metrics = metrics_data.resource_metrics
     verify_metrics(resource_metrics, "claude-3-haiku-20240307")
+    _assert_token_histogram(resource_metrics, input_tokens=17, output_tokens=92)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 0, (
@@ -2233,6 +2247,7 @@ def test_anthropic_message_stream_manager_legacy(
     resource_metrics = metrics_data.resource_metrics
 
     verify_metrics(resource_metrics, "claude-3-5-haiku-20241022")
+    _assert_token_histogram(resource_metrics, input_tokens=17, output_tokens=108)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 0, (
@@ -2395,6 +2410,7 @@ async def test_async_anthropic_message_stream_manager_legacy(
     metrics_data = reader.get_metrics_data()
     resource_metrics = metrics_data.resource_metrics
     verify_metrics(resource_metrics, "claude-3-5-haiku-20241022")
+    _assert_token_histogram(resource_metrics, input_tokens=17, output_tokens=79)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 0, (
