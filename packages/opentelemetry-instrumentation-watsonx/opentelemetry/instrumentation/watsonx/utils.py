@@ -1,6 +1,5 @@
 import logging
 import os
-import traceback
 
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.watsonx.config import Config
@@ -31,21 +30,22 @@ def dont_throw(func):
         try:
             return func(*args, **kwargs)
         except Exception as e:
+            # Exception messages and chained tracebacks can contain user content.
             logger.debug(
                 "OpenLLMetry failed to trace in %s, error: %s",
                 func.__name__,
-                traceback.format_exc(),
+                type(e).__name__,
             )
             if Config.exception_logger:
                 # The hook is user code: letting it raise would turn a swallowed
                 # tracing failure back into an exception the caller must handle.
                 try:
                     Config.exception_logger(e)
-                except Exception:
+                except Exception as hook_error:
                     logger.debug(
                         "OpenLLMetry exception logger failed in %s, error: %s",
                         func.__name__,
-                        traceback.format_exc(),
+                        type(hook_error).__name__,
                     )
 
     return wrapper

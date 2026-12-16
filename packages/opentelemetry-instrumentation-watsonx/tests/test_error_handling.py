@@ -249,3 +249,25 @@ def test_dont_throw_survives_a_failing_exception_logger(monkeypatch):
         raise RuntimeError("instrumentation failed")
 
     traced_but_failing()
+
+
+def test_debug_log_excludes_exception_content(monkeypatch, caplog):
+    from opentelemetry.instrumentation.watsonx.config import Config
+    from opentelemetry.instrumentation.watsonx.utils import dont_throw
+
+    def failing_hook(exc):
+        raise ValueError("private-hook-detail")
+
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+    monkeypatch.setattr(Config, "exception_logger", failing_hook)
+
+    @dont_throw
+    def trace_failure():
+        raise RuntimeError("private-provider-detail")
+
+    with caplog.at_level("DEBUG", logger=__name__):
+        trace_failure()
+
+    assert "trace_failure" in caplog.text
+    assert "private-provider-detail" not in caplog.text
+    assert "private-hook-detail" not in caplog.text
