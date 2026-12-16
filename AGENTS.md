@@ -40,9 +40,16 @@ npx nx graph
 
 Inside a package directory, run tools through uv: `uv run pytest tests/test_x.py -k name`, `uv run ruff check .`.
 
-Packages with a `tox.ini` (currently `opentelemetry-instrumentation-together`) run their `test` target through tox SDK lanes (`uvx --with tox-uv==1.39.3 tox==4.69.1 p`). Every lane syncs the package's locked env from `uv.lock`; a compat lane then installs its SDK version over it with one `commands_pre` line in `tox.ini` (e.g. `together1: uv pip install together==1.6.0`). Lanes are not separate dependency groups, so `uv.lock` and the `install` target are unchanged. Run one lane with `uvx --with tox-uv==1.39.3 tox==4.69.1 -e <lane> -- -k name`; for the plain inner loop use `uv run python -m pytest tests/test_x.py -k name`.
-
 **Ruff:** configured per package in `pyproject.toml` under `[tool.ruff]` (line length 120, `select = ["E", "F", "W"]`). Lint must pass before you push.
+
+### SDK lanes (tox)
+
+A package with a `tox.ini` runs its `test` target through tox SDK lanes: `uvx --with tox-uv==1.39.3 tox==4.69.1 p`. There is one env per SDK line. Every lane syncs the package's locked env from `uv.lock`. A `compat-*` lane then installs its `SDK_PIN` over that env. `uv.lock` and the `install` target are not involved.
+
+- **Add a compat lane:** add the env name to `env_list` and one `SDK_PIN` line under `set_env`, e.g. `together1: SDK_PIN = together==1.6.0`. If the new pin was released after the `UV_EXCLUDE_NEWER` date, move that date forward too. `tests/conftest.py` fails the run when the installed SDK does not match `SDK_PIN`.
+- **Run one lane:** `uvx --with tox-uv==1.39.3 tox==4.69.1 -e <lane> -- -k name`. Use `-e` for filtered runs: under `tox p`, a `*min` lane runs only `-m smoke` tests and exits 5 when `-k` matches none of them. For the plain inner loop, use `uv run python -m pytest tests/test_x.py -k name`, never bare `pytest`.
+- **Record cassettes one lane at a time** (`-e <lane> -- --record-mode=once`), never with `tox p`: lanes on the same SDK line share a cassette directory, so parallel lanes would write the same files.
+- **Canary:** `canary-<sdk>-latest` is not in `env_list`. It upgrades only the SDK to its newest release and is run with `-e` on a schedule.
 
 ## Testing and VCR cassettes
 

@@ -5,6 +5,7 @@ import os
 from importlib.metadata import version
 
 import pytest
+from packaging.requirements import Requirement
 from opentelemetry.instrumentation.together import TogetherAiInstrumentor
 from opentelemetry.instrumentation.together.utils import (
     TRACELOOP_TRACE_CONTENT,
@@ -30,8 +31,21 @@ SDK_LINE = "v1" if TOGETHER_MAJOR < 2 else "v3"
 pytest_plugins = []
 
 
-def pytest_configure(config):
-    config.addinivalue_line("markers", "smoke: small set run by the *-min lanes")
+def pytest_report_header(config):
+    return f"together {version('together')}"
+
+
+def pytest_sessionstart(session):
+    # Each run, tox-uv's sync puts the locked together back before commands_pre installs
+    # the lane's SDK_PIN, so a run that skips commands_pre (e.g. `tox exec`) would test
+    # the wrong SDK without any error. Fail instead.
+    pin = os.environ.get("SDK_PIN")
+    if not pin:
+        return
+    req = Requirement(pin)
+    installed = version(req.name)
+    if not req.specifier.contains(installed):
+        raise pytest.UsageError(f"{req.name} {installed} is installed, but this lane wants {pin}")
 
 
 @pytest.fixture(scope="function", name="span_exporter")
