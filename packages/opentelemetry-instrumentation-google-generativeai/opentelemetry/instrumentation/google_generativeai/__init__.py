@@ -3,7 +3,6 @@
 import logging
 import os
 import time
-import traceback
 import types
 from typing import Collection
 
@@ -26,7 +25,6 @@ from opentelemetry.instrumentation.google_generativeai.span_utils import (
 from opentelemetry.instrumentation.google_generativeai.utils import (
     dont_throw,
     should_emit_events,
-    should_send_prompts,
 )
 from opentelemetry.instrumentation.google_generativeai.version import __version__
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
@@ -40,7 +38,7 @@ from opentelemetry.semconv_ai import (
     Meters,
 )
 from opentelemetry.metrics import Meter, get_meter
-from opentelemetry.trace import SpanKind, Status, StatusCode, get_tracer
+from opentelemetry.trace import SpanKind, get_tracer, StatusCode
 from wrapt import wrap_function_wrapper
 
 _GCP_GEN_AI = GenAIAttributes.GenAiProviderNameValues.GCP_GEN_AI.value
@@ -70,47 +68,6 @@ WRAPPED_METHODS = [
         "method": "generate_content_stream",
     },
 ]
-
-
-def _frames_without_content(exception):
-    """The exception's stack as file, line and function, without the source lines."""
-    return "\n".join(
-        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
-        for frame in traceback.extract_tb(exception.__traceback__)
-    )
-
-
-@dont_throw
-def _set_span_error(span, exception):
-    """Mark the span as failed: `error.type`, `exception` event and ERROR status.
-
-    The exception message and the frames' source lines can quote the request or
-    the provider's answer back, so they are only recorded when content capture is
-    enabled; the type, the escaped flag and the frames themselves are kept either
-    way. The status description follows the same switch.
-    """
-    if not span.is_recording():
-        return
-    span.set_attribute(ERROR_TYPE, type(exception).__name__)
-    if should_send_prompts():
-        span.record_exception(exception, escaped=True)
-        span.set_status(Status(StatusCode.ERROR, str(exception)))
-    else:
-        span.record_exception(
-            exception,
-            escaped=True,
-            attributes={
-                "exception.message": "",
-                "exception.stacktrace": _frames_without_content(exception),
-            },
-        )
-        span.set_status(Status(StatusCode.ERROR))
-
-
-@dont_throw
-def _end_span(span):
-    """End the span without letting a failing SpanProcessor mask the provider error."""
-    span.end()
 
 
 def is_streaming_response(response):
@@ -303,9 +260,11 @@ async def _awrap(
     try:
         response = await wrapped(*args, **kwargs)
     except Exception as e:
-        _set_span_error(span, e)
-        _end_span(span)
-        raise
+        span.set_attribute(ERROR_TYPE, type(e).__name__)
+        span.record_exception(e)
+        span.set_status(StatusCode.ERROR)
+        span.end()
+        raise e
 
     if duration_histogram:
         duration = time.perf_counter() - start_time
@@ -381,9 +340,11 @@ def _wrap(
     try:
         response = wrapped(*args, **kwargs)
     except Exception as e:
-        _set_span_error(span, e)
-        _end_span(span)
-        raise
+        span.set_attribute(ERROR_TYPE, type(e).__name__)
+        span.record_exception(e)
+        span.set_status(StatusCode.ERROR)
+        span.end()
+        raise e
 
     if duration_histogram:
         duration = time.perf_counter() - start_time
