@@ -16,8 +16,8 @@ def test_voyageai_embed_legacy(
     ]
 
     result = voyageai_client.embed(
-        texts=texts,
-        model="voyage-3-lite",
+        texts,
+        "voyage-3-lite",
         input_type="document",
     )
 
@@ -67,8 +67,8 @@ async def test_voyageai_embed_async_legacy(
     ]
 
     result = await async_voyageai_client.embed(
-        texts=texts,
-        model="voyage-3-lite",
+        texts,
+        "voyage-3-lite",
         input_type="document",
     )
 
