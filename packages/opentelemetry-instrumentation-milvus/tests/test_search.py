@@ -1,6 +1,7 @@
 import os
 import random
 
+import numpy as np
 import pymilvus
 import pytest
 from opentelemetry.semconv_ai import Events, SpanAttributes, EventAttributes, Meters
@@ -229,3 +230,31 @@ def test_milvus_multiple_vector_search(exporter, collection):
         assert span.attributes.get(SpanAttributes.VECTOR_DB_QUERY_TOP_DISTANCE) == pytest.approx(
             min(all_distances)
         )
+
+
+def test_milvus_numpy_vector_search(exporter, collection):
+    insert_data(collection)
+
+    query_vectors = np.random.uniform(-1, 1, size=(2, 5))
+    milvus.search(
+        collection_name=collection,
+        data=query_vectors,
+        anns_field="vector",
+        output_fields=["color_tag"],
+        limit=3,
+        timeout=10,
+    )
+
+    spans = exporter.get_finished_spans()
+    span = next(span for span in spans if span.name == "milvus.search")
+
+    assert span.attributes.get(SpanAttributes.MILVUS_SEARCH_DATA_COUNT) == 2
+    assert span.attributes.get(SpanAttributes.MILVUS_SEARCH_OUTPUT_FIELDS_COUNT) == 1
+    assert span.attributes.get(SpanAttributes.MILVUS_SEARCH_LIMIT) == 3
+    assert span.attributes.get(SpanAttributes.MILVUS_SEARCH_TIMEOUT) == 10
+    assert span.attributes.get(SpanAttributes.MILVUS_SEARCH_ANNS_FIELD) == "vector"
+    assert (
+        span.attributes.get(SpanAttributes.MILVUS_SEARCH_QUERY_VECTOR_DIMENSION)
+        == "[5, 5]"
+    )
+    assert span.attributes.get(SpanAttributes.MILVUS_SEARCH_EMBEDDINGS_COUNT) == 2

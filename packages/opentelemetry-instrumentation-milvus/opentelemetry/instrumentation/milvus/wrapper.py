@@ -163,10 +163,11 @@ def _encode_include(include):
 
 
 def count_or_none(obj):
-    if obj:
-        return len(obj)
-
-    return None
+    # len() rather than truthiness: numpy arrays raise on bool()
+    try:
+        return len(obj) or None
+    except TypeError:
+        return None
 
 
 @dont_throw
