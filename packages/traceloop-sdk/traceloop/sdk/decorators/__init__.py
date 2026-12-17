@@ -4,11 +4,17 @@ import concurrent.futures
 import warnings
 import inspect
 import types
+from contextlib import contextmanager
 from functools import wraps
 
+from opentelemetry import context as context_api
 from opentelemetry.semconv_ai import TraceloopSpanKindValues
 
 from traceloop.sdk.decorators.base import (
+    _SUPPRESSION_KEYS,
+    _attach_step,
+    _detach_step,
+    _safe_detach,
     entity_class,
     entity_method,
 )
@@ -52,47 +58,76 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
             response = llm.chat(user_message)
             return response
     """
-    from traceloop.sdk.decorators.base import _safe_detach
     from traceloop.sdk.tracing.tracing import set_conversation_id
 
-    def _consume_with_token(gen, token):
-        """Yield from ``gen``, detaching ``token`` once iteration finishes.
+    def generator_step(ctx=None):
+        if ctx is None:
+            ctx = context_api.set_value("conversation_id", conversation_id)
+        # Borrow the caller's suppression flags one step at a time. Keep
+        # suppression set inside a factory in the returned generator's context.
+        for key in _SUPPRESSION_KEYS:
+            if context_api.get_value(key):
+                ctx = context_api.set_value(key, None, ctx)
 
-        Keeps conversation_id attached for the whole life of a returned
-        generator, and releases it if the consumer abandons the iterator early
-        (GeneratorExit still runs the finally).
-        """
+        @contextmanager
+        def step():
+            nonlocal ctx
+            token, added = _attach_step(ctx)
+            try:
+                yield
+            finally:
+                ctx = _detach_step(token, added)
+
+        return step
+
+    def consume(gen, step, *, prime=False):
+        # Delegate send, throw and close under the same context as next().
         try:
-            yield from gen
+            if prime:
+                # Enter the finally before returning a factory's iterator so
+                # close() reaches it even if the caller never asks for an item.
+                yield
+            with step():
+                item = next(gen)
+            while True:
+                try:
+                    value = yield item
+                except GeneratorExit:
+                    raise
+                except BaseException as exc:
+                    with step():
+                        item = gen.throw(exc)
+                else:
+                    with step():
+                        item = gen.send(value)
+        except StopIteration as stop:
+            return stop.value
         finally:
-            _safe_detach(token)
+            with step():
+                gen.close()
 
     def decorator(fn: F) -> F:
-        # Scope conversation_id to this call: detach the token once the function
-        # (or, for generators, the fully-consumed iterator) finishes, so the id
-        # does not leak onto unrelated work later on the same context/thread.
-        # Detach via _safe_detach so a cross-task/thread resume can't crash the
-        # user's function with the "created in a different Context" ValueError.
         if inspect.isasyncgenfunction(fn):
             @wraps(fn)
             async def async_gen_wrapper(*args, **kwargs):
-                # Attach on first iteration, not when the generator object is
-                # created — otherwise the finally would detach before any span runs.
-                token = set_conversation_id(conversation_id)
+                step = generator_step()
+                gen = fn(*args, **kwargs)
                 try:
-                    async for item in fn(*args, **kwargs):
+                    while True:
+                        with step():
+                            try:
+                                item = await anext(gen)
+                            except StopAsyncIteration:
+                                return
                         yield item
                 finally:
-                    _safe_detach(token)
+                    with step():
+                        await gen.aclose()
             return async_gen_wrapper
         elif inspect.isgeneratorfunction(fn):
             @wraps(fn)
             def gen_wrapper(*args, **kwargs):
-                token = set_conversation_id(conversation_id)
-                try:
-                    yield from fn(*args, **kwargs)
-                finally:
-                    _safe_detach(token)
+                return (yield from consume(fn(*args, **kwargs), generator_step()))
             return gen_wrapper
         elif inspect.iscoroutinefunction(fn):
             @wraps(fn)
@@ -107,22 +142,18 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
             @wraps(fn)
             def sync_wrapper(*args, **kwargs):
                 token = set_conversation_id(conversation_id)
-                detach = True
                 try:
                     res = fn(*args, **kwargs)
-                    # A plain function can still RETURN a generator — notably
-                    # base.sync_wrap, which @workflow/@task/@agent produce for a
-                    # decorated generator function. isgeneratorfunction is False
-                    # for it, so we land here rather than in gen_wrapper. Detaching
-                    # now would drop conversation_id before a single item is
-                    # produced, so hand the token to the iterator instead.
-                    if isinstance(res, types.GeneratorType):
-                        detach = False
-                        return _consume_with_token(res, token)
-                    return res
+                    if not isinstance(res, types.GeneratorType):
+                        return res
+                    # @workflow can return a generator from a plain function.
+                    # Capture its context before restoring the caller's.
+                    ctx = context_api.get_current()
                 finally:
-                    if detach:
-                        _safe_detach(token)
+                    _safe_detach(token)
+                wrapped = consume(res, generator_step(ctx), prime=True)
+                next(wrapped)
+                return wrapped
             return sync_wrapper
 
     return decorator
