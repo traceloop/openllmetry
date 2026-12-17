@@ -23,6 +23,7 @@ from opentelemetry.instrumentation.utils import (
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
 )
@@ -129,6 +130,7 @@ def _wrap(
         return response
     except Exception as e:
         if span.is_recording():
+            span.set_attribute(ERROR_TYPE, type(e).__name__)
             span.set_status(Status(StatusCode.ERROR, str(e)))
             span.record_exception(e)
         span.end()
@@ -174,6 +176,7 @@ async def _awrap(
         return response
     except Exception as e:
         if span.is_recording():
+            span.set_attribute(ERROR_TYPE, type(e).__name__)
             span.set_status(Status(StatusCode.ERROR, str(e)))
             span.record_exception(e)
         span.end()
