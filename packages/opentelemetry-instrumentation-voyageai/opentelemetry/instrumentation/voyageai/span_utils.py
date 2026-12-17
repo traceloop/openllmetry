@@ -32,6 +32,8 @@ def set_input_content_attributes(span, operation_name, kwargs):
             # For embeddings, capture texts as input
             texts = kwargs.get("texts", [])
             if texts:
+                if isinstance(texts, str):
+                    texts = [texts]
                 _set_span_attribute(
                     span,
                     f"{GenAIAttributes.GEN_AI_PROMPT}.0.role",
