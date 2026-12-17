@@ -119,3 +119,41 @@ def set_query_response(span, scores_metric, shared_attributes, response):
                 EventAttributes.DB_QUERY_RESULT_VECTOR.value: match.get("values"),
             },
         )
+
+
+@dont_throw
+def set_upsert_input_attributes(span, arguments):
+    # arguments: the call's arguments bound to the method signature by name.
+    vectors = arguments.get("vectors")
+    # A generator has no length; don't consume it just to count.
+    if hasattr(vectors, "__len__"):
+        set_span_attribute(
+            span, SpanAttributes.PINECONE_UPSERT_VECTORS_COUNT, len(vectors)
+        )
+    set_span_attribute(
+        span, SpanAttributes.PINECONE_UPSERT_NAMESPACE, arguments.get("namespace")
+    )
+
+
+@dont_throw
+def set_delete_input_attributes(span, arguments):
+    # arguments: the call's arguments bound to the method signature by name.
+    ids = arguments.get("ids")
+    if hasattr(ids, "__len__"):
+        set_span_attribute(span, SpanAttributes.PINECONE_DELETE_IDS_COUNT, len(ids))
+    set_span_attribute(
+        span, SpanAttributes.PINECONE_DELETE_DELETE_ALL, arguments.get("delete_all")
+    )
+    set_span_attribute(
+        span, SpanAttributes.PINECONE_DELETE_NAMESPACE, arguments.get("namespace")
+    )
+    if isinstance(arguments.get("filter"), dict):
+        set_span_attribute(
+            span,
+            SpanAttributes.PINECONE_DELETE_FILTER,
+            json.dumps(arguments.get("filter")),
+        )
+    else:
+        set_span_attribute(
+            span, SpanAttributes.PINECONE_DELETE_FILTER, arguments.get("filter")
+        )
