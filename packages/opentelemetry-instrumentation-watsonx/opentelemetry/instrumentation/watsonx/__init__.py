@@ -29,6 +29,7 @@ from opentelemetry.metrics import Counter, Histogram, get_meter
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     LLMRequestTypeValues,
@@ -605,6 +606,19 @@ def _wrap(
         if exception_counter:
             exception_counter.add(1, attributes=attributes)
 
+        # Telemetry failures must not replace the provider's exception, and a
+        # failing annotation must not skip span cleanup. Guard the two steps
+        # separately, then re-raise the original error outside both guards.
+        try:
+            span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+            span.record_exception(e)
+            span.set_status(Status(StatusCode.ERROR, str(e)))
+        except Exception:
+            logger.debug("OpenLLMetry failed to annotate error span", exc_info=True)
+        try:
+            span.end()
+        except Exception:
+            logger.debug("OpenLLMetry failed to end error span", exc_info=True)
         raise e
 
     if "generate" in name:
