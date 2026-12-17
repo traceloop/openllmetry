@@ -649,6 +649,18 @@ async def test_anthropic_async_multi_modal_with_events_with_no_content(
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
 
 
+def _assert_token_histogram(resource_metrics, *, input_tokens, output_tokens):
+    points = [
+        (point.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE], point.count, point.sum)
+        for resource in resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == Meters.LLM_TOKEN_USAGE
+        for point in metric.data.data_points
+    ]
+    assert sorted(points) == [("input", 1, input_tokens), ("output", 1, output_tokens)]
+
+
 @pytest.mark.vcr
 def test_anthropic_message_streaming_legacy(
     instrument_legacy, anthropic_client, span_exporter, log_exporter, reader
@@ -682,6 +694,9 @@ def test_anthropic_message_streaming_legacy(
     assert text_parts[0]["content"] == response_content
     assert output_messages[-1]["role"] == "assistant"
     assert anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 17
+    # message_delta reports the cumulative count (message_start reported 3);
+    # adding the two would report 174.
+    assert anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 171
     assert (
         anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
         + anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS]
@@ -696,6 +711,7 @@ def test_anthropic_message_streaming_legacy(
     resource_metrics = metrics_data.resource_metrics
 
     verify_metrics(resource_metrics, "claude-3-haiku-20240307")
+    _assert_token_histogram(resource_metrics, input_tokens=17, output_tokens=171)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 0, (
@@ -993,6 +1009,9 @@ async def test_async_anthropic_message_streaming_legacy(
     assert text_parts[0]["content"] == response_content
     assert output_messages[-1]["role"] == "assistant"
     assert anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 17
+    # message_delta reports the cumulative count (message_start reported 3);
+    # adding the two would report 95.
+    assert anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 92
     assert (
         anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
         + anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS]
@@ -1006,6 +1025,7 @@ async def test_async_anthropic_message_streaming_legacy(
     metrics_data = reader.get_metrics_data()
     resource_metrics = metrics_data.resource_metrics
     verify_metrics(resource_metrics, "claude-3-haiku-20240307")
+    _assert_token_histogram(resource_metrics, input_tokens=17, output_tokens=92)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 0, (
@@ -2227,6 +2247,7 @@ def test_anthropic_message_stream_manager_legacy(
     resource_metrics = metrics_data.resource_metrics
 
     verify_metrics(resource_metrics, "claude-3-5-haiku-20241022")
+    _assert_token_histogram(resource_metrics, input_tokens=17, output_tokens=108)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 0, (
@@ -2389,6 +2410,7 @@ async def test_async_anthropic_message_stream_manager_legacy(
     metrics_data = reader.get_metrics_data()
     resource_metrics = metrics_data.resource_metrics
     verify_metrics(resource_metrics, "claude-3-5-haiku-20241022")
+    _assert_token_histogram(resource_metrics, input_tokens=17, output_tokens=79)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 0, (
@@ -2904,3 +2926,68 @@ async def test_async_stream_empty_content_records_finish_reasons(
         events = [event.type async for event in stream]
 
     _assert_empty_content_stream_span(span_exporter, events)
+
+
+def test_message_delta_usage_replaces_cache_counts_and_keeps_omitted_ones():
+    """A message_delta carries a cumulative usage snapshot: cache counts it reports
+    must replace earlier values, while counts it omits keep the message_start value.
+    """
+    from types import SimpleNamespace
+
+    from opentelemetry.instrumentation.anthropic.streaming import _process_response_item
+
+    complete_response = {"events": [], "model": "", "usage": {}, "id": ""}
+    _process_response_item(
+        SimpleNamespace(
+            type="message_start",
+            message=SimpleNamespace(
+                model="claude-3-5-sonnet-20240620",
+                id="msg_1",
+                usage={
+                    "input_tokens": 17,
+                    "output_tokens": 3,
+                    "cache_creation_input_tokens": 100,
+                    "cache_read_input_tokens": 50,
+                },
+            ),
+        ),
+        complete_response,
+    )
+
+    # A first delta reports only the cumulative output count; the cache counts
+    # it does not mention keep their message_start values.
+    _process_response_item(
+        SimpleNamespace(
+            type="message_delta",
+            delta=SimpleNamespace(stop_reason="end_turn"),
+            usage={"output_tokens": 171},
+        ),
+        complete_response,
+    )
+    assert complete_response["usage"] == {
+        "input_tokens": 17,
+        "output_tokens": 171,
+        "cache_creation_input_tokens": 100,
+        "cache_read_input_tokens": 50,
+    }
+
+    # A later delta's cache counts are cumulative too: 120 replaces the
+    # cache-creation count, and an explicit 0 replaces the cache-read count.
+    _process_response_item(
+        SimpleNamespace(
+            type="message_delta",
+            delta=SimpleNamespace(stop_reason="end_turn"),
+            usage={
+                "output_tokens": 200,
+                "cache_creation_input_tokens": 120,
+                "cache_read_input_tokens": 0,
+            },
+        ),
+        complete_response,
+    )
+    assert complete_response["usage"] == {
+        "input_tokens": 17,
+        "output_tokens": 200,
+        "cache_creation_input_tokens": 120,
+        "cache_read_input_tokens": 0,
+    }
