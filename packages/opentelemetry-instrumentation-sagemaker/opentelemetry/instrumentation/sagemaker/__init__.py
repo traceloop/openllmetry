@@ -28,6 +28,9 @@ from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
     unwrap,
 )
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
@@ -46,6 +49,8 @@ WRAPPED_METHODS = [
     },
     {"package": "botocore.session", "object": "Session", "method": "create_client"},
 ]
+
+SPAN_ATTRIBUTES = {GenAIAttributes.GEN_AI_PROVIDER_NAME: "sagemaker"}
 
 
 def _with_tracer_wrapper(func):
@@ -97,7 +102,7 @@ def _instrumented_endpoint_invoke(fn, tracer, event_logger):
             return fn(*args, **kwargs)
 
         with tracer.start_as_current_span(
-            "sagemaker.completion", kind=SpanKind.CLIENT,
+            "sagemaker.completion", kind=SpanKind.CLIENT, attributes=SPAN_ATTRIBUTES,
             record_exception=False, set_status_on_exception=False,
         ) as span:
             try:
@@ -120,7 +125,9 @@ def _instrumented_endpoint_invoke_with_response_stream(fn, tracer, event_logger)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return fn(*args, **kwargs)
 
-        span = tracer.start_span("sagemaker.completion", kind=SpanKind.CLIENT)
+        span = tracer.start_span(
+            "sagemaker.completion", kind=SpanKind.CLIENT, attributes=SPAN_ATTRIBUTES
+        )
 
         try:
             response = fn(*args, **kwargs)

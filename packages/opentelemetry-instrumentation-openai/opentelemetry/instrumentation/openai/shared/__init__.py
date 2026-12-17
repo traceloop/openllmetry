@@ -9,6 +9,7 @@ from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.instrumentation.openai.utils import (
     dont_throw,
     is_openai_v1,
+    json_dumps,
 )
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -24,6 +25,11 @@ PROMPT_FILTER_KEY = "prompt_filter_results"
 OPENAI_FINISH_REASON_MAP = {
     "tool_calls": "tool_call",
     "function_call": "tool_call",
+}
+_RESPONSE_FORMAT_OUTPUT_TYPES = {
+    "text": GenAIAttributes.GenAiOutputTypeValues.TEXT.value,
+    "json_object": GenAIAttributes.GenAiOutputTypeValues.JSON.value,
+    "json_schema": GenAIAttributes.GenAiOutputTypeValues.JSON.value,
 }
 
 _PYDANTIC_VERSION = version("pydantic")
@@ -107,7 +113,7 @@ def _set_tool_definitions_json(span, tool_defs):
     """Set gen_ai.tool.definitions as a single JSON string attribute."""
     if tool_defs:
         _set_span_attribute(
-            span, GenAIAttributes.GEN_AI_TOOL_DEFINITIONS, json.dumps(tool_defs)
+            span, GenAIAttributes.GEN_AI_TOOL_DEFINITIONS, json_dumps(tool_defs)
         )
 
 
@@ -132,6 +138,15 @@ def set_tools_attributes(span, tools):
         and (d := _build_tool_def_dict(tool["function"], tool_type=tool.get("type")))
     ]
     _set_tool_definitions_json(span, tool_defs)
+
+
+def _get_output_type(response_format):
+    if isinstance(response_format, dict):
+        return _RESPONSE_FORMAT_OUTPUT_TYPES.get(str(response_format.get("type")))
+    if isinstance(response_format, type):
+        # parse(): a class (pydantic model or pydantic dataclass) always means a JSON schema
+        return GenAIAttributes.GenAiOutputTypeValues.JSON.value
+    return None
 
 
 def _set_request_attributes(span, kwargs, instance=None):
@@ -174,7 +189,18 @@ def _set_request_attributes(span, kwargs, instance=None):
     _set_span_attribute(
         span, OpenAIAttributes.OPENAI_REQUEST_SERVICE_TIER, kwargs.get("service_tier")
     )
+    seed = kwargs.get("seed")
+    if isinstance(seed, int):
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_SEED, seed)
+    stop = kwargs.get("stop")
+    if isinstance(stop, str):
+        stop = [stop]
+    if isinstance(stop, (list, tuple)) and stop and all(isinstance(s, str) for s in stop):
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, tuple(stop))
     if response_format := kwargs.get("response_format"):
+        _set_span_attribute(
+            span, GenAIAttributes.GEN_AI_OUTPUT_TYPE, _get_output_type(response_format)
+        )
         # backward-compatible check for
         # openai.types.shared_params.response_format_json_schema.ResponseFormatJSONSchema
         if (
@@ -187,7 +213,7 @@ def _set_request_attributes(span, kwargs, instance=None):
                 _set_span_attribute(
                     span,
                     SpanAttributes.GEN_AI_REQUEST_STRUCTURED_OUTPUT_SCHEMA,
-                    json.dumps(schema),
+                    json_dumps(schema),
                 )
         elif (
             isinstance(response_format, pydantic.BaseModel)
@@ -199,15 +225,15 @@ def _set_request_attributes(span, kwargs, instance=None):
             _set_span_attribute(
                 span,
                 SpanAttributes.GEN_AI_REQUEST_STRUCTURED_OUTPUT_SCHEMA,
-                json.dumps(response_format.model_json_schema()),
+                json_dumps(response_format.model_json_schema()),
             )
         else:
             schema = None
             try:
-                schema = json.dumps(pydantic.TypeAdapter(response_format).json_schema())
+                schema = json_dumps(pydantic.TypeAdapter(response_format).json_schema())
             except Exception:
                 try:
-                    schema = json.dumps(response_format)
+                    schema = json_dumps(response_format)
                 except Exception:
                     pass
 
@@ -296,7 +322,7 @@ def _log_prompt_filter(span, response_dict):
         _set_span_attribute(
             span,
             f"{GenAIAttributes.GEN_AI_PROMPT}.{PROMPT_FILTER_KEY}",
-            json.dumps(response_dict.get("prompt_filter_results")),
+            json_dumps(response_dict.get("prompt_filter_results")),
         )
 
 

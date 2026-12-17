@@ -3,19 +3,19 @@ import sys
 import warnings
 from pathlib import Path
 
-from typing import Callable, List, Optional, Set, Union
+from typing import Any, Callable, List, Optional, Set, Union
 from colorama import Fore
 from opentelemetry.sdk.trace import SpanProcessor, ReadableSpan
 from opentelemetry.sdk.trace.sampling import Sampler
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.sdk.metrics.export import MetricExporter
-from opentelemetry.sdk._logs.export import LogExporter
 from opentelemetry.sdk.resources import SERVICE_NAME
 from opentelemetry.propagators.textmap import TextMapPropagator
 from opentelemetry.util.re import parse_env_headers
 
 from traceloop.sdk.images.image_uploader import ImageUploader
 from traceloop.sdk.metrics.metrics import MetricsWrapper
+from traceloop.sdk.logging._compat import LogRecordExporter
 from traceloop.sdk.logging.logging import LoggerWrapper
 from traceloop.sdk.instruments import Instruments
 from traceloop.sdk.config import (
@@ -58,14 +58,14 @@ class Traceloop:
         exporter: Optional[SpanExporter] = None,
         metrics_exporter: MetricExporter = None,
         metrics_headers: Dict[str, str] = None,
-        logging_exporter: LogExporter = None,
+        logging_exporter: LogRecordExporter = None,
         logging_headers: Dict[str, str] = None,
         processor: Optional[Union[SpanProcessor, List[SpanProcessor]]] = None,
         propagator: TextMapPropagator = None,
         sampler: Optional[Sampler] = None,
         traceloop_sync_enabled: bool = False,
         should_enrich_metrics: bool = True,
-        resource_attributes: dict = {},
+        resource_attributes: Optional[Dict[str, Any]] = None,
         instruments: Optional[Set[Instruments]] = None,
         block_instruments: Optional[Set[Instruments]] = None,
         image_uploader: Optional[ImageUploader] = None,
@@ -73,6 +73,7 @@ class Traceloop:
         endpoint_is_traceloop: Optional[bool] = False,
         use_attributes: Optional[bool] = None,
         use_legacy_attributes: Optional[bool] = None,
+        trace_content: Optional[bool] = None,
     ) -> Optional[Client]:
         """Initialize Traceloop tracing, metrics, and instrumentation.
 
@@ -88,6 +89,24 @@ class Traceloop:
                 events have nowhere to go and no prompt/completion data will be recorded.
             use_legacy_attributes: Deprecated alias for ``use_attributes``. Will be
                 removed in a future release.
+            trace_content: Controls whether prompts/completions are captured by the
+                bundled instrumentations. If ``None`` (default), the
+                ``TRACELOOP_TRACE_CONTENT`` environment variable is honored as
+                before. If ``True``/``False``, this works by setting
+                ``os.environ["TRACELOOP_TRACE_CONTENT"]`` for the process, so:
+                - it is process-wide, and any child process spawned afterwards
+                  inherits it;
+                - it persists across later ``init()`` calls — a subsequent call
+                  with ``trace_content=None`` leaves it as-is, so the last
+                  explicit value wins;
+                - the per-association content allow-list
+                  (``override_enable_content_tracing``) can still turn content
+                  back on for specific spans even when ``trace_content=False``.
+                The override is applied even if ``init()`` later returns early
+                because the Traceloop API key is missing. It is *not* applied
+                when ``enabled=False`` or when tracing is disabled via
+                ``TRACELOOP_TRACING_ENABLED`` — both checks happen before this
+                override runs.
         """
         if use_attributes is not None and use_legacy_attributes is not None:
             raise TypeError(
@@ -108,22 +127,27 @@ class Traceloop:
             use_attributes = use_legacy_attributes
         if use_attributes is None:
             use_attributes = True
-        if not enabled:
+        if not enabled or not is_tracing_enabled():
             TracerWrapper.set_disabled(True)
+            disabled_via = (
+                "init flag" if not enabled else "TRACELOOP_TRACING_ENABLED"
+            )
             print(
                 Fore.YELLOW
-                + "Traceloop instrumentation is disabled via init flag"
+                + f"Traceloop instrumentation is disabled via {disabled_via}"
                 + Fore.RESET
             )
             return
+        TracerWrapper.set_disabled(False)
 
         api_endpoint = os.getenv("TRACELOOP_BASE_URL") or api_endpoint
         api_key = os.getenv("TRACELOOP_API_KEY") or api_key
         Traceloop.__app_name = app_name
 
-        if not is_tracing_enabled():
-            print(Fore.YELLOW + "Tracing is disabled" + Fore.RESET)
-            return
+        if trace_content is not None:
+            os.environ["TRACELOOP_TRACE_CONTENT"] = (
+                "true" if trace_content else "false"
+            )
 
         enable_content_tracing = is_content_tracing_enabled()
 
@@ -177,7 +201,7 @@ class Traceloop:
         print(Fore.RESET)
 
         # Tracer init
-        resource_attributes.update({SERVICE_NAME: app_name})
+        resource_attributes = {**(resource_attributes or {}), SERVICE_NAME: app_name}
         TracerWrapper.set_static_params(
             resource_attributes, enable_content_tracing, api_endpoint, headers
         )

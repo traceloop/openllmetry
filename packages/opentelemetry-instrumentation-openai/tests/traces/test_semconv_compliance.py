@@ -34,6 +34,7 @@ from opentelemetry.instrumentation.openai.shared.chat_wrappers import (
 
 @pytest.fixture
 def mock_span():
+    # Stands in for the span, not the API: these tests feed attribute helpers directly.
     span = MagicMock()
     span.is_recording.return_value = True
     attrs = {}
@@ -523,6 +524,7 @@ class TestP2_4_MetricsFinishReasonMapping:
         from opentelemetry.instrumentation.openai.shared.chat_wrappers import (
             _set_choice_counter_metrics,
         )
+        # Stands in for the metric counter, not the API: there is no provider response to record.
         mock_counter = MagicMock()
         choices = [
             {"index": 0, "finish_reason": "tool_calls"},
@@ -615,6 +617,7 @@ class TestPartialStreamCleanupOutputMessages:
             _accumulate_stream_items,
         )
 
+        # Mocked: this is teardown by GC mid-stream, which a recording can't trigger on demand.
         # Create a ChatStream with a MagicMock response (ObjectProxy needs a real object)
         mock_response = MagicMock()
         stream = ChatStream(
@@ -673,6 +676,7 @@ class TestP2_5_RealtimeSystemInstructions:
             RealtimeSessionState,
         )
 
+        # Mocked: the Realtime API runs over a websocket, which VCR can't record.
         mock_tracer = MagicMock()
         mock_span = MagicMock()
         mock_span.is_recording.return_value = True

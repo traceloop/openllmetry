@@ -1,3 +1,87 @@
+## v0.64.1 (2026-12-14)
+
+### Fix
+
+- **sdk**: do not mutate the caller's resource_attributes (#4878)
+- **anthropic**: keep stream finish_reasons when the response has no content blocks (#4861)
+- **mcp**: record every content block on the mcp client tool span (#4860)
+- **anthropic**: stop tracing cached raw/streaming accessors after uninstrument (#4864)
+- **openai**: honour language-model suppression key in responses wrappers (#4865)
+- **openai**: use call_id as the Responses tool call id (#4632)
+- **mistralai**: record gen_ai.response.finish_reasons and request parameters on chat spans (#4742)
+- **mistralai**: keep streams usable as context managers (#4510)
+- **mistralai**: record prompts passed as plain dict messages (#4509)
+- **sdk**: support opentelemetry-sdk 1.46 logs API (#4825)
+- **transformers**: import LogRecord from the public logs API for SDK 1.46 (#4821)
+
+## v0.64.0 (2026-12-10)
+
+### Feat
+
+- **together**: instrument streaming responses (#4772)
+- **together**: support together SDK 2.x/3.x, async clients and OTel GenAI semconv (#4751)
+
+### Fix
+
+- **openai-agents**: emit one assistant output message per response (#3351)
+- **openai**: keep input messages on base64 image prompts without an uploader (#4774)
+- **openai**: record metrics for background responses on retrieve and cancel (#4734)
+- **sdk**: raise on failed dataset row and column delete and keep local state (#4775)
+- **openai**: keep generator messages and tools intact in chat requests (#4806)
+- **sdk**: drop or convert non-scalar association properties on metrics (#4805)
+- **sdk**: stop agent names leaking from sync generator @agents (#4777)
+- **google-generativeai**: record request params, system instruction, tools and response schema from config (#4758)
+- **sdk**: remove pydantic v2 deprecation warnings in prompts (#4755)
+- **mcp**: inject traceparent into request _meta when it is absent (#4757)
+- **sdk**: treat TRACELOOP_TRACING_ENABLED=false like enabled=False in init (#4756)
+- **mcp**: mark object-shaped mcp error results as errors in stream writer (#4746)
+- **semconv**: restore cache token compatibility aliases on SpanAttributes (#4667)
+- **sdk**: stop decorator input/output serialization errors crashing functions (#4776)
+- **google-generativeai**: record input messages for tuple, Content and dict contents (#4773)
+- **openai**: return unparseable raw responses untraced instead of raising (#4754)
+- **anthropic**: end span with error status when a sync anthropic stream fails (#4752)
+- **mcp**: keep fastmcp client-only imports working when instrumented (#4753)
+- **traceloop-sdk**: restore gen_ai.client.operation.duration histogram view (#4706)
+- **openai**: record duration and token metrics for responses create and parse (#4713)
+
+## v0.63.1 (2026-11-16)
+
+### Fix
+
+- **sdk**: replace deprecated cuid with cuid2 to resolve sonatype-2023-2645 (#4187)
+
+## v0.63.0 (2026-11-05)
+
+### Feat
+
+- **sdk**: add trace_content parameter to Traceloop.init() (#4565)
+
+### Fix
+
+- **mcp**: don't let a tracing failure in send_request return None (#4672)
+- **mcp**: nested async with Client leaks the session span context (#4622)
+- **mcp**: stop @dont_throw from swallowing wrapped-call exceptions (#4589)
+- **vertexai**: count thinking tokens in gen_ai.usage.output_tokens (#4613)
+- **google-generativeai**: count thinking tokens in gen_ai.usage.output_tokens (#4603)
+- **bedrock**: trace invoke_model* calls whose body is a file-like object (#4602)
+- **openai**: preserve non-ASCII characters in JSON span attributes (#4566)
+- **google-generativeai**: correct version to match released package version (#4573)
+- **crewai**: correct __version__ to match released package version (#4571)
+- **sdk**: declare requests and httpx as runtime dependencies (#4543)
+- **openai**: remove completed responses from the global responses dict (#4531)
+
+## v0.62.4 (2026-09-29)
+
+### Fix
+
+- **groq**: record token usage and duration metrics for streaming responses (#4439)
+- **mcp**: end the session span when Client.__aexit__ is cancelled (#4517)
+- **mcp**: honor TRACELOOP_TRACE_CONTENT on the client path (#4466)
+- **openai**: don't crash tracing responses.with_raw_response.create(stream=True) (#4477)
+- **mistralai**: record chunked assistant content instead of dropping it (#4478)
+- **langchain**: keep objects out of association properties (#4467)
+- **crewai**: stop the __dict__ walk leaking credentials onto spans (#4465)
+
 ## v0.62.3 (2026-08-10)
 
 ### Fix

@@ -23,6 +23,7 @@ from opentelemetry.metrics import Counter, Histogram
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import ObjectProxy
@@ -58,6 +59,7 @@ def _process_response_item(item, complete_response):
                 if event.get("type") == "tool_use":
                     event["input"] = event.get("input", "") + item.delta.partial_json
     elif item.type == "message_delta":
+        complete_response["stop_reason"] = item.delta.stop_reason
         for event in complete_response.get("events", []):
             event["finish_reason"] = item.delta.stop_reason
         if item.usage:
@@ -175,7 +177,26 @@ def _handle_streaming_response(span, event_logger, complete_response):
     else:
         if not span.is_recording():
             return
-        set_streaming_response_attributes(span, complete_response.get("events"))
+        set_streaming_response_attributes(
+            span, complete_response.get("events"), complete_response.get("stop_reason")
+        )
+
+
+@dont_throw
+def _handle_stream_error(stream, exception):
+    if stream._instrumentation_completed:
+        return
+    stream._instrumentation_completed = True
+    attributes = error_metrics_attributes(exception)
+    if stream._duration_histogram:
+        duration = time.time() - stream._start_time
+        stream._duration_histogram.record(duration, attributes=attributes)
+    if stream._exception_counter:
+        stream._exception_counter.add(1, attributes=attributes)
+    stream._span.set_attribute(ERROR_TYPE, exception.__class__.__name__)
+    stream._span.record_exception(exception)
+    stream._span.set_status(Status(StatusCode.ERROR, str(exception)))
+    stream._span.end()
 
 
 class AnthropicStream(ObjectProxy):
@@ -256,9 +277,7 @@ class AnthropicStream(ObjectProxy):
                 self._complete_instrumentation()
             raise
         except Exception as e:
-            attributes = error_metrics_attributes(e)
-            if self._exception_counter:
-                self._exception_counter.add(1, attributes=attributes)
+            _handle_stream_error(self, e)
             raise
         _process_response_item(item, self._complete_response)
         return item
@@ -388,15 +407,7 @@ class AnthropicAsyncStream(ObjectProxy):
                 self._complete_instrumentation()
             raise
         except Exception as e:
-            # Handle errors during streaming
-            if not self._instrumentation_completed:
-                attributes = error_metrics_attributes(e)
-                if self._exception_counter:
-                    self._exception_counter.add(1, attributes=attributes)
-                if self._span and self._span.is_recording():
-                    self._span.set_status(Status(StatusCode.ERROR, str(e)))
-                self._span.end()
-                self._instrumentation_completed = True
+            _handle_stream_error(self, e)
             raise
         else:
             # Process the item for instrumentation
