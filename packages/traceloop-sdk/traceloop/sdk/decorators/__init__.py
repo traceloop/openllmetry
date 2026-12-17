@@ -11,7 +11,6 @@ from opentelemetry import context as context_api
 from opentelemetry.semconv_ai import TraceloopSpanKindValues
 
 from traceloop.sdk.decorators.base import (
-    _SUPPRESSION_KEYS,
     _attach_step,
     _detach_step,
     _safe_detach,
@@ -24,6 +23,8 @@ from traceloop.sdk.guardrail.on_failure import OnFailureInput, resolve_on_failur
 F = TypeVar("F", bound=Callable[..., Any])
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+
+_CONVERSATION_CALLER = context_api.create_key("conversation_caller")
 
 __all__ = [
     "conversation",
@@ -61,22 +62,36 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
     from traceloop.sdk.tracing.tracing import set_conversation_id
 
     def generator_step(ctx=None):
-        if ctx is None:
-            ctx = context_api.set_value("conversation_id", conversation_id)
-        # Borrow the caller's suppression flags one step at a time. Keep
-        # suppression set inside a factory in the returned generator's context.
-        for key in _SUPPRESSION_KEYS:
-            if context_api.get_value(key):
-                ctx = context_api.set_value(key, None, ctx)
+        # A conversation has no span of its own. Inherit the caller's current
+        # parent and properties on each step, keeping only generator-local values.
+        local = {"conversation_id": conversation_id}
+
+        def local_values(current, caller):
+            # Compare by identity: context values can be arbitrary user objects.
+            # A value already set locally stays local if the caller shares it.
+            return {
+                key: value
+                for key, value in current.items()
+                if key != _CONVERSATION_CALLER
+                and (value is not caller.get(key) or (key in local and value is local[key]))
+            }
+
+        if ctx is not None:
+            local = local_values(ctx, context_api.get_current())
 
         @contextmanager
         def step():
-            nonlocal ctx
+            nonlocal local
+            caller = context_api.get_current()
+            ctx = context_api.Context({**caller, **local, _CONVERSATION_CALLER: caller})
             token, added = _attach_step(ctx)
             try:
                 yield
             finally:
-                ctx = _detach_step(token, added)
+                current = _detach_step(token, added)
+                # Closing a span opened before a yield can restore an earlier
+                # step's context. Compare against the caller from that step.
+                local = local_values(current, current.get(_CONVERSATION_CALLER, caller))
 
         return step
 
