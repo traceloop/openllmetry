@@ -22,6 +22,36 @@ def _set_span_attribute(span, name, value):
     return
 
 
+def _set_usage_attributes(
+    span,
+    usage,
+    input_key="input_tokens",
+    output_key="output_tokens",
+):
+    input_tokens = usage.get(input_key)
+    output_tokens = usage.get(output_key)
+    if input_tokens is None and output_tokens is None:
+        return
+    input_tokens = input_tokens or 0
+    output_tokens = output_tokens or 0
+
+    _set_span_attribute(
+        span,
+        SpanAttributes.LLM_USAGE_TOTAL_TOKENS,
+        input_tokens + output_tokens,
+    )
+    _set_span_attribute(
+        span,
+        SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
+        output_tokens,
+    )
+    _set_span_attribute(
+        span,
+        SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
+        input_tokens,
+    )
+
+
 @dont_throw
 def set_input_content_attributes(span, llm_request_type, kwargs):
     if not span.is_recording():
@@ -171,47 +201,18 @@ def set_span_response_attributes(span, response):
     # Cohere v4
     if token_count := response_dict.get("token_count"):
         token_count_dict = to_dict(token_count)
-        input_tokens = token_count_dict.get("prompt_tokens", 0)
-        output_tokens = token_count_dict.get("response_tokens", 0)
-        _set_span_attribute(
+        _set_usage_attributes(
             span,
-            SpanAttributes.LLM_USAGE_TOTAL_TOKENS,
-            input_tokens + output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
-            output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
-            input_tokens,
+            token_count_dict,
+            "prompt_tokens",
+            "response_tokens",
         )
 
     # Cohere v5
     if response_dict.get("meta"):
         meta_dict = to_dict(response_dict.get("meta", {}))
-        billed_units = meta_dict.get("billed_units", {})
-        billed_units_dict = to_dict(billed_units)
-        input_tokens = billed_units_dict.get("input_tokens", 0)
-        output_tokens = billed_units_dict.get("output_tokens", 0)
-
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_TOTAL_TOKENS,
-            input_tokens + output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
-            output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
-            input_tokens,
-        )
+        billed_units_dict = to_dict(meta_dict.get("billed_units") or {})
+        _set_usage_attributes(span, billed_units_dict)
 
     # Cohere API v2
     if response_dict.get("usage"):
@@ -219,24 +220,8 @@ def set_span_response_attributes(span, response):
         # has the same number of output tokens, but many more input tokens
         # (possibly pre-prompted)")
         usage_dict = to_dict(response_dict.get("usage", {}))
-        billed_units_dict = to_dict(usage_dict.get("billed_units", {}))
-        input_tokens = billed_units_dict.get("input_tokens", 0)
-        output_tokens = billed_units_dict.get("output_tokens", 0)
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_TOTAL_TOKENS,
-            input_tokens + output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
-            output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
-            input_tokens,
-        )
+        billed_units_dict = to_dict(usage_dict.get("billed_units") or {})
+        _set_usage_attributes(span, billed_units_dict)
 
 
 def _set_span_chat_response(span, response):
