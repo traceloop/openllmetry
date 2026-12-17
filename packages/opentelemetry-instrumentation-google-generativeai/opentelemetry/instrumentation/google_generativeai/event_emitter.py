@@ -2,7 +2,7 @@ from dataclasses import asdict
 from enum import Enum
 from typing import Union
 
-from google.genai.types import GenerateContentResponse
+from google.genai.types import Content, GenerateContentResponse
 from opentelemetry._logs import Logger, LogRecord
 from opentelemetry.instrumentation.google_generativeai.event_models import (
     ChoiceEvent,
@@ -17,6 +17,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.instrumentation.google_generativeai.span_utils import (
+    _contents_as_list,
     _map_gemini_finish_reason,
 )
 
@@ -44,16 +45,16 @@ def emit_message_events(args, kwargs, event_logger: Logger):
     for arg in args:
         if isinstance(arg, str):
             contents.append(arg)
-        elif isinstance(arg, list):
-            contents.extend(arg)
+        else:
+            contents.extend(_contents_as_list(arg))
 
     # Process kwargs["contents"] if it exists
     if "contents" in kwargs:
         kwarg_contents = kwargs["contents"]
         if isinstance(kwarg_contents, str):
             contents.append(kwarg_contents)
-        elif isinstance(kwarg_contents, list):
-            contents.extend(kwarg_contents)
+        else:
+            contents.extend(_contents_as_list(kwarg_contents))
 
     for prompt in contents:
         emit_event(MessageEvent(content=prompt, role="user"), event_logger)
@@ -120,6 +121,8 @@ def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
         if body.get("tool_calls") is not None:
             for tool_call in body["tool_calls"]:
                 tool_call["function"].pop("arguments", None)
+    elif isinstance(event.content, Content):
+        body["content"] = event.content.model_dump(mode="json", exclude_none=True)
 
     log_record = LogRecord(
         body=body,
