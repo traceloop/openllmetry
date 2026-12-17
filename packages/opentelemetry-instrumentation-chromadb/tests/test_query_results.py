@@ -1,10 +1,13 @@
 """Tests for ChromaDB query result events — issue #1870."""
+import contextlib
 import inspect
+from collections import UserDict
 from enum import IntEnum
 
 import chromadb
 import numpy as np
 import pytest
+import wrapt
 from opentelemetry.semconv_ai import SpanAttributes
 
 chroma = chromadb.EphemeralClient()
@@ -116,6 +119,20 @@ def test_chroma_single_record_counts(exporter, collection):
         assert span.attributes[SpanAttributes.CHROMADB_ADD_EMBEDDINGS_COUNT] == 1
         assert span.attributes[SpanAttributes.CHROMADB_ADD_METADATAS_COUNT] == 1
         assert span.attributes[SpanAttributes.CHROMADB_ADD_DOCUMENTS_COUNT] == 1
+
+
+@pytest.mark.parametrize("method, args, attribute, expected", [
+    ("get", (wrapt.ObjectProxy("doc-id"),), SpanAttributes.CHROMADB_GET_IDS_COUNT, 1),
+    ("add", ("1", [1.0, 0.0], UserDict(group="test", order=1)), SpanAttributes.CHROMADB_ADD_METADATAS_COUNT, 1),
+    ("get", (*[None] * 5, [wrapt.ObjectProxy("documents")]), SpanAttributes.CHROMADB_GET_INCLUDE, "['documents']"),
+], ids=["string", "metadata", "include"])
+def test_chroma_wrapped_values(exporter, collection, method, args, attribute, expected):
+    # ChromaDB may reject some of these, depending on its version. The span should be right either way.
+    with contextlib.suppress(Exception):
+        getattr(collection, method)(*args)
+
+    span, = exporter.get_finished_spans()
+    assert span.attributes[attribute] == expected
 
 
 def test_chroma_positional_writes(exporter, collection):

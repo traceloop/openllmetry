@@ -12,6 +12,7 @@ from opentelemetry.semconv_ai import SpanAttributes as AISpanAttributes
 import inspect
 import itertools
 import json
+from collections.abc import Mapping
 
 
 def _with_tracer_wrapper(func):
@@ -116,9 +117,9 @@ def _encode_include(include):
     # Only record selector names, even if a caller misplaced a filter.
     if not isinstance(include, list) or not include or not all(isinstance(field, str) for field in include):
         return None
-    fields = [str.__str__(field) for field in include]
-    allowed = {"documents", "metadatas", "embeddings", "distances", "uris", "data"}
-    return str(fields) if allowed.issuperset(fields) else None
+    allowed = ("documents", "metadatas", "embeddings", "distances", "uris", "data")
+    fields = [name for field in include for name in allowed if field == name]
+    return str(fields) if len(fields) == len(include) else None
 
 
 def count_or_none(obj):
@@ -132,8 +133,8 @@ def count_or_none(obj):
 
 
 def _record_count(value):
-    # Chroma accepts a single ID, text, document or metadata dictionary.
-    if issubclass(type(value), (str, dict)):
+    # Chroma accepts a single ID, text, document or metadata mapping.
+    if isinstance(value, (str, Mapping)):
         return 1
     return count_or_none(value)
 
