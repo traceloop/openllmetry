@@ -309,6 +309,10 @@ def test_weaviate_query_get(client, exporter):
     assert span.attributes.get(f"{SpanAttributes.VECTOR_DB_VENDOR}") == "weaviate"
     assert span.attributes.get(f"{SpanAttributes.VECTOR_DB_OPERATION}") == "do"
 
+    # GetBuilder.do() runs once, so it must produce a single span
+    get_do_spans = [span.name for span in spans if span.name.endswith(".get.do")]
+    assert get_do_spans == ["db.weaviate.gql.query.get.do"]
+
 
 @pytest.mark.vcr
 def test_weaviate_query_aggregate(client, exporter):
