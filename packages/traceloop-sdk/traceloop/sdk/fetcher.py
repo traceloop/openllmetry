@@ -142,6 +142,8 @@ def thread_func(
         except RetryError:
             logging.error("Request failed after retries : stopped polling")
             break
+        except requests.exceptions.ConnectionError as e:
+            logging.warning("Request failed, retrying on next poll: %s", e)
 
         time.sleep(seconds_interval)
 
