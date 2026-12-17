@@ -1090,6 +1090,107 @@ def test_langgraph_middleware_interrupt_not_marked_as_error(instrument_legacy, s
     _assert_no_error_spans(spans)
 
 
+@pytest.mark.asyncio
+async def test_langgraph_middleware_interrupt_async_not_marked_as_error(
+    instrument_legacy, span_exporter
+):
+    """Async parity for #4925: interrupt() inside async AgentMiddleware must not mark span as ERROR."""
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import interrupt
+
+    class ApprovalMiddleware(AgentMiddleware):
+        async def abefore_model(self, state, runtime):
+            interrupt("approve model?")
+            return None
+
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="hello")]))
+    agent = create_agent(
+        model=model,
+        tools=[],
+        middleware=[ApprovalMiddleware()],
+        checkpointer=InMemorySaver(),
+    )
+
+    res = await agent.ainvoke(
+        {"messages": [("user", "hi")]},
+        {"configurable": {"thread_id": "mw-interrupt-async-1"}},
+    )
+    assert "__interrupt__" in res
+
+    spans = span_exporter.get_finished_spans()
+    assert any("ApprovalMiddleware.before_model" in s.name for s in spans)
+    _assert_no_error_spans(spans)
+
+
+@pytest.mark.asyncio
+async def test_middleware_hook_wrappers_ignore_langgraph_interrupt_sync_and_async(
+    instrument_legacy, span_exporter, tracer_provider
+):
+    """Direct wrapper parity for #4925: sync/async middleware wrappers ignore GraphInterrupt."""
+    from langgraph.errors import GraphInterrupt
+    from opentelemetry.instrumentation.langchain.patch import (
+        create_async_middleware_hook_wrapper,
+        create_middleware_hook_wrapper,
+    )
+    from opentelemetry.trace import StatusCode
+
+    class ApprovalMiddleware(AgentMiddleware):
+        pass
+
+    tracer = tracer_provider.get_tracer(__name__)
+    middleware = ApprovalMiddleware()
+
+    sync_wrapper = create_middleware_hook_wrapper(tracer, "before_model")
+
+    def sync_interrupt(*_args, **_kwargs):
+        raise GraphInterrupt(())
+
+    with pytest.raises(GraphInterrupt):
+        sync_wrapper(sync_interrupt, middleware, ({"messages": []}, None), {})
+
+    sync_spans = span_exporter.get_finished_spans()
+    sync_mw_span = next(
+        s for s in sync_spans if s.name == "execute_task ApprovalMiddleware.before_model"
+    )
+    assert SpanAttributes.GEN_AI_TASK_STATUS not in sync_mw_span.attributes
+    _assert_no_error_spans(sync_spans)
+
+    span_exporter.clear()
+    async_wrapper = create_async_middleware_hook_wrapper(tracer, "abefore_model")
+
+    async def async_interrupt(*_args, **_kwargs):
+        raise GraphInterrupt(())
+
+    with pytest.raises(GraphInterrupt):
+        await async_wrapper(async_interrupt, middleware, ({"messages": []}, None), {})
+
+    async_spans = span_exporter.get_finished_spans()
+    async_mw_span = next(
+        s for s in async_spans if s.name == "execute_task ApprovalMiddleware.abefore_model"
+    )
+    assert SpanAttributes.GEN_AI_TASK_STATUS not in async_mw_span.attributes
+    _assert_no_error_spans(async_spans)
+
+    span_exporter.clear()
+
+    async def async_failure(*_args, **_kwargs):
+        raise ValueError("mw boom")
+
+    with pytest.raises(ValueError, match="mw boom"):
+        await async_wrapper(async_failure, middleware, ({"messages": []}, None), {})
+
+    err_spans = span_exporter.get_finished_spans()
+    err_mw_span = next(
+        s for s in err_spans if s.name == "execute_task ApprovalMiddleware.abefore_model"
+    )
+    assert err_mw_span.status.status_code == StatusCode.ERROR
+    assert err_mw_span.attributes[SpanAttributes.GEN_AI_TASK_STATUS] == "failure"
+    assert any(e.name == "exception" for e in err_mw_span.events)
+
+
 def test_langgraph_real_error_still_marked_as_error(instrument_legacy, span_exporter):
     """Real exceptions inside a LangGraph node must still record ERROR status and error.type."""
     from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
