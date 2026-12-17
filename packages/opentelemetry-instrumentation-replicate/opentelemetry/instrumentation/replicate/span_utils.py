@@ -14,12 +14,41 @@ def _set_span_attribute(span, name, value):
     return
 
 
+def _model_name(args, kwargs):
+    model = None
+    if args:
+        model = args[0]
+    else:
+        for key in ("model", "version", "deployment"):
+            if kwargs.get(key) is not None:
+                model = kwargs[key]
+                break
+
+    if isinstance(model, str):
+        return model
+    if isinstance(model, (tuple, list)):
+        return "/".join(str(part) for part in model)
+    if isinstance(getattr(model, "id", None), str):
+        return model.id
+    owner, name = getattr(model, "owner", None), getattr(model, "name", None)
+    if isinstance(owner, str) and isinstance(name, str):
+        return f"{owner}/{name}"
+    return "unknown"
+
+
+def _input(args, kwargs):
+    input_attribute = kwargs.get("input")
+    if input_attribute is None and len(args) > 1 and isinstance(args[1], dict):
+        input_attribute = args[1]
+    return input_attribute if input_attribute is not None else {}
+
+
 @dont_throw
 def set_input_attributes(span, args, kwargs):
     if not span.is_recording():
         return
 
-    input_attribute = kwargs.get("input")
+    input_attribute = _input(args, kwargs)
     if should_send_prompts():
         _set_span_attribute(
             span, f"{GenAIAttributes.GEN_AI_PROMPT}.0.user", input_attribute.get("prompt")
@@ -31,16 +60,11 @@ def set_model_input_attributes(span, args, kwargs):
     if not span.is_recording():
         return
 
-    if args is not None and len(args) > 0:
-        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, args[0])
-    elif kwargs.get("version"):
-        _set_span_attribute(
-            span, GenAIAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("version").id
-        )
-    else:
-        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, "unknown")
+    _set_span_attribute(
+        span, GenAIAttributes.GEN_AI_REQUEST_MODEL, _model_name(args, kwargs)
+    )
 
-    input_attribute = kwargs.get("input")
+    input_attribute = _input(args, kwargs)
 
     _set_span_attribute(
         span, GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE, input_attribute.get("temperature")
