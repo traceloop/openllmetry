@@ -68,6 +68,14 @@ def count_or_none(obj):
     return None
 
 
+def _json_default(obj):
+    # weaviate accepts UUIDs, datetimes, numpy vectors and its own filter/sort
+    # objects, none of which json can encode on its own
+    if hasattr(obj, "tolist"):
+        return obj.tolist()
+    return str(obj)
+
+
 class ArgsGetter:
     """Helper to make sure we get arguments regardless
     of whether they were passed as args or as kwargs.
@@ -85,12 +93,13 @@ class ArgsGetter:
         except IndexError:
             obj = self.kwargs.get(name)
 
-        if obj:
+        # numpy arrays raise on bool(), so don't truth-test them
+        if hasattr(obj, "tolist") or obj:
             try:
-                return json.dumps(obj)
-            except json.decoder.JSONDecodeError:
+                return json.dumps(obj, default=_json_default)
+            except (TypeError, ValueError):
                 logger.warning(
-                    "Failed to decode argument (%s) (%s) to JSON", index, name
+                    "Failed to encode argument (%s) (%s) to JSON", index, name
                 )
 
 
