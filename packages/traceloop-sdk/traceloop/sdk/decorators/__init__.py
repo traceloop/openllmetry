@@ -4,11 +4,16 @@ import concurrent.futures
 import warnings
 import inspect
 import types
+from contextlib import contextmanager
 from functools import wraps
 
+from opentelemetry import context as context_api
 from opentelemetry.semconv_ai import TraceloopSpanKindValues
 
 from traceloop.sdk.decorators.base import (
+    _attach_step,
+    _detach_step,
+    _safe_detach,
     entity_class,
     entity_method,
 )
@@ -18,6 +23,8 @@ from traceloop.sdk.guardrail.on_failure import OnFailureInput, resolve_on_failur
 F = TypeVar("F", bound=Callable[..., Any])
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+
+_CONVERSATION_CALLER = context_api.create_key("conversation_caller")
 
 __all__ = [
     "conversation",
@@ -52,47 +59,91 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
             response = llm.chat(user_message)
             return response
     """
-    from traceloop.sdk.decorators.base import _safe_detach
     from traceloop.sdk.tracing.tracing import set_conversation_id
 
-    def _consume_with_token(gen, token):
-        """Yield from ``gen``, detaching ``token`` once iteration finishes.
+    def generator_step(ctx=None):
+        # A conversation has no span of its own. Inherit the caller's current
+        # parent and properties on each step, keeping only generator-local values.
+        local = {"conversation_id": conversation_id}
 
-        Keeps conversation_id attached for the whole life of a returned
-        generator, and releases it if the consumer abandons the iterator early
-        (GeneratorExit still runs the finally).
-        """
+        def local_values(current, caller):
+            # Compare by identity: context values can be arbitrary user objects.
+            # A value already set locally stays local if the caller shares it.
+            return {
+                key: value
+                for key, value in current.items()
+                if key != _CONVERSATION_CALLER
+                and (value is not caller.get(key) or (key in local and value is local[key]))
+            }
+
+        if ctx is not None:
+            local = local_values(ctx, context_api.get_current())
+
+        @contextmanager
+        def step():
+            nonlocal local
+            caller = context_api.get_current()
+            ctx = context_api.Context({**caller, **local, _CONVERSATION_CALLER: caller})
+            token, added = _attach_step(ctx)
+            try:
+                yield
+            finally:
+                current = _detach_step(token, added)
+                # Closing a span opened before a yield can restore an earlier
+                # step's context. Compare against the caller from that step.
+                local = local_values(current, current.get(_CONVERSATION_CALLER, caller))
+
+        return step
+
+    def consume(gen, step, *, prime=False):
+        # Delegate send, throw and close under the same context as next().
         try:
-            yield from gen
+            if prime:
+                # The wrapper consumes this first yield, leaving close(), send()
+                # and throw() ready to reach the already suspended generator.
+                item = None
+            else:
+                with step():
+                    item = next(gen)
+            while True:
+                try:
+                    value = yield item
+                except GeneratorExit:
+                    raise
+                except BaseException as exc:
+                    with step():
+                        item = gen.throw(exc)
+                else:
+                    with step():
+                        item = gen.send(value)
+        except StopIteration as stop:
+            return stop.value
         finally:
-            _safe_detach(token)
+            with step():
+                gen.close()
 
     def decorator(fn: F) -> F:
-        # Scope conversation_id to this call: detach the token once the function
-        # (or, for generators, the fully-consumed iterator) finishes, so the id
-        # does not leak onto unrelated work later on the same context/thread.
-        # Detach via _safe_detach so a cross-task/thread resume can't crash the
-        # user's function with the "created in a different Context" ValueError.
         if inspect.isasyncgenfunction(fn):
             @wraps(fn)
             async def async_gen_wrapper(*args, **kwargs):
-                # Attach on first iteration, not when the generator object is
-                # created — otherwise the finally would detach before any span runs.
-                token = set_conversation_id(conversation_id)
+                step = generator_step()
+                gen = fn(*args, **kwargs)
                 try:
-                    async for item in fn(*args, **kwargs):
+                    while True:
+                        with step():
+                            try:
+                                item = await anext(gen)
+                            except StopAsyncIteration:
+                                return
                         yield item
                 finally:
-                    _safe_detach(token)
+                    with step():
+                        await gen.aclose()
             return async_gen_wrapper
         elif inspect.isgeneratorfunction(fn):
             @wraps(fn)
             def gen_wrapper(*args, **kwargs):
-                token = set_conversation_id(conversation_id)
-                try:
-                    yield from fn(*args, **kwargs)
-                finally:
-                    _safe_detach(token)
+                return (yield from consume(fn(*args, **kwargs), generator_step()))
             return gen_wrapper
         elif inspect.iscoroutinefunction(fn):
             @wraps(fn)
@@ -107,22 +158,22 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
             @wraps(fn)
             def sync_wrapper(*args, **kwargs):
                 token = set_conversation_id(conversation_id)
-                detach = True
                 try:
                     res = fn(*args, **kwargs)
-                    # A plain function can still RETURN a generator — notably
-                    # base.sync_wrap, which @workflow/@task/@agent produce for a
-                    # decorated generator function. isgeneratorfunction is False
-                    # for it, so we land here rather than in gen_wrapper. Detaching
-                    # now would drop conversation_id before a single item is
-                    # produced, so hand the token to the iterator instead.
-                    if isinstance(res, types.GeneratorType):
-                        detach = False
-                        return _consume_with_token(res, token)
-                    return res
+                    if not isinstance(res, types.GeneratorType):
+                        return res
+                    # @workflow can return a generator from a plain function.
+                    # Capture its context before restoring the caller's.
+                    ctx = context_api.get_current()
                 finally:
-                    if detach:
-                        _safe_detach(token)
+                    _safe_detach(token)
+                # @workflow primes its generator for cleanup before the first
+                # item. A fresh generator must still reject an initial send(value).
+                prime = inspect.getgeneratorstate(res) == inspect.GEN_SUSPENDED
+                wrapped = consume(res, generator_step(ctx), prime=prime)
+                if prime:
+                    next(wrapped)
+                return wrapped
             return sync_wrapper
 
     return decorator
