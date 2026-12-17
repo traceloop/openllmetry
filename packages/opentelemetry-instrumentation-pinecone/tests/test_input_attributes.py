@@ -15,23 +15,15 @@ def _attrs(span):
 
 def test_upsert_attributes_from_kwargs():
     span = MagicMock()
-    set_upsert_input_attributes(
-        span, {"vectors": [1, 2, 3], "namespace": "ns1"}, ()
-    )
+    set_upsert_input_attributes(span, {"vectors": [1, 2, 3], "namespace": "ns1"})
     attrs = _attrs(span)
     assert attrs[SpanAttributes.PINECONE_UPSERT_VECTORS_COUNT] == 3
     assert attrs[SpanAttributes.PINECONE_UPSERT_NAMESPACE] == "ns1"
 
 
-def test_upsert_vectors_from_positional_arg():
-    span = MagicMock()
-    set_upsert_input_attributes(span, {}, ([1, 2],))
-    assert _attrs(span)[SpanAttributes.PINECONE_UPSERT_VECTORS_COUNT] == 2
-
-
 def test_upsert_generator_vectors_not_counted():
     span = MagicMock()
-    set_upsert_input_attributes(span, {"vectors": (x for x in range(3))}, ())
+    set_upsert_input_attributes(span, {"vectors": (x for x in range(3))})
     assert SpanAttributes.PINECONE_UPSERT_VECTORS_COUNT not in _attrs(span)
 
 
@@ -40,16 +32,9 @@ def test_delete_attributes_from_kwargs_with_dict_filter():
     set_delete_input_attributes(
         span,
         {"ids": ["a", "b"], "delete_all": True, "namespace": "ns", "filter": {"k": "v"}},
-        (),
     )
     attrs = _attrs(span)
     assert attrs[SpanAttributes.PINECONE_DELETE_IDS_COUNT] == 2
     assert attrs[SpanAttributes.PINECONE_DELETE_NAMESPACE] == "ns"
     assert attrs[SpanAttributes.PINECONE_DELETE_DELETE_ALL] is True
     assert attrs[SpanAttributes.PINECONE_DELETE_FILTER] == '{"k": "v"}'
-
-
-def test_delete_ids_from_positional_arg():
-    span = MagicMock()
-    set_delete_input_attributes(span, {}, (["x", "y", "z"],))
-    assert _attrs(span)[SpanAttributes.PINECONE_DELETE_IDS_COUNT] == 3

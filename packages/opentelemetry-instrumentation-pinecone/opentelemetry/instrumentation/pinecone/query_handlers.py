@@ -122,59 +122,38 @@ def set_query_response(span, scores_metric, shared_attributes, response):
 
 
 @dont_throw
-def set_upsert_input_attributes(span, kwargs, args):
-    # Pinecone upsert kwargs (positional or keyword):
-    # vectors: List[Vector],
-    # namespace: Optional[str] = None,
-
-    vectors = kwargs.get("vectors")
-    if vectors is None and args:
-        vectors = args[0]
-    if vectors is not None:
-        try:
-            set_span_attribute(
-                span, SpanAttributes.PINECONE_UPSERT_VECTORS_COUNT, len(vectors)
-            )
-        except TypeError:
-            # vectors is a generator or other non-len-supporting iterable;
-            # don't materialise it just to count.
-            pass
+def set_upsert_input_attributes(span, arguments):
+    # arguments: the call's arguments bound to the method signature by name.
+    vectors = arguments.get("vectors")
+    # A generator has no length; don't consume it just to count.
+    if hasattr(vectors, "__len__"):
+        set_span_attribute(
+            span, SpanAttributes.PINECONE_UPSERT_VECTORS_COUNT, len(vectors)
+        )
     set_span_attribute(
-        span, SpanAttributes.PINECONE_UPSERT_NAMESPACE, kwargs.get("namespace")
+        span, SpanAttributes.PINECONE_UPSERT_NAMESPACE, arguments.get("namespace")
     )
 
 
 @dont_throw
-def set_delete_input_attributes(span, kwargs, args):
-    # Pinecone delete kwargs (positional or keyword):
-    # ids: Optional[List[str]] = None,
-    # delete_all: Optional[bool] = None,
-    # namespace: Optional[str] = None,
-    # filter: Optional[Dict] = None,
-
-    ids = kwargs.get("ids")
-    if ids is None and args:
-        ids = args[0]
-    if ids is not None:
-        try:
-            set_span_attribute(
-                span, SpanAttributes.PINECONE_DELETE_IDS_COUNT, len(ids)
-            )
-        except TypeError:
-            pass
+def set_delete_input_attributes(span, arguments):
+    # arguments: the call's arguments bound to the method signature by name.
+    ids = arguments.get("ids")
+    if hasattr(ids, "__len__"):
+        set_span_attribute(span, SpanAttributes.PINECONE_DELETE_IDS_COUNT, len(ids))
     set_span_attribute(
-        span, SpanAttributes.PINECONE_DELETE_DELETE_ALL, kwargs.get("delete_all")
+        span, SpanAttributes.PINECONE_DELETE_DELETE_ALL, arguments.get("delete_all")
     )
     set_span_attribute(
-        span, SpanAttributes.PINECONE_DELETE_NAMESPACE, kwargs.get("namespace")
+        span, SpanAttributes.PINECONE_DELETE_NAMESPACE, arguments.get("namespace")
     )
-    if isinstance(kwargs.get("filter"), dict):
+    if isinstance(arguments.get("filter"), dict):
         set_span_attribute(
             span,
             SpanAttributes.PINECONE_DELETE_FILTER,
-            json.dumps(kwargs.get("filter")),
+            json.dumps(arguments.get("filter")),
         )
     else:
         set_span_attribute(
-            span, SpanAttributes.PINECONE_DELETE_FILTER, kwargs.get("filter")
+            span, SpanAttributes.PINECONE_DELETE_FILTER, arguments.get("filter")
         )
