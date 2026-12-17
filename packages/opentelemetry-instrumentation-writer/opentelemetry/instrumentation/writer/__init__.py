@@ -14,6 +14,7 @@ from opentelemetry.semconv._incubating.metrics import \
     gen_ai_metrics as GenAIMetrics
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY, Meters, SpanAttributes)
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
@@ -374,6 +375,7 @@ def _wrap(
             duration_histogram.record(duration, attributes=error_metrics_attributes(ex))
 
         if span.is_recording():
+            span.set_attribute(ERROR_TYPE, type(ex).__name__)
             span.set_status(Status(StatusCode.ERROR))
 
         span.end()
@@ -475,6 +477,7 @@ async def _awrap(
             duration_histogram.record(duration, attributes=error_metrics_attributes(ex))
 
         if span.is_recording():
+            span.set_attribute(ERROR_TYPE, type(ex).__name__)
             span.set_status(Status(StatusCode.ERROR))
 
         span.end()
