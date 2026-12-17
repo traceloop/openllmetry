@@ -91,6 +91,23 @@ _langgraph_current_node: contextvars.ContextVar[str | None] = contextvars.Contex
 )
 
 
+def _extract_namespace_from_serialized(
+    serialized: Optional[dict[str, Any]],
+) -> list[str]:
+    """
+    Extract the LangChain namespace (the id without the class name).
+
+    Only for serializable objects ("type": "constructor"), whose namespace is
+    defined by the library (subclasses inherit it). For other objects the id is
+    the user's own module path, which must not drive vendor detection.
+    """
+    serialized = serialized or {}
+    class_id = serialized.get("id")
+    if serialized.get("type") == "constructor" and isinstance(class_id, list):
+        return class_id[:-1]
+    return []
+
+
 def _extract_class_name_from_serialized(serialized: Optional[dict[str, Any]]) -> str:
     """
     Extract class name from serialized model information.
@@ -538,7 +555,8 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         )
 
         vendor = detect_vendor_from_class(
-            _extract_class_name_from_serialized(serialized)
+            _extract_class_name_from_serialized(serialized),
+            _extract_namespace_from_serialized(serialized),
         )
 
         _set_span_attribute(span, GenAIAttributes.GEN_AI_PROVIDER_NAME, vendor)

@@ -310,6 +310,33 @@ def test_openai(instrument_legacy, span_exporter, log_exporter):
     )
 
 
+@pytest.mark.vcr("test_openai.yaml")
+def test_openai_subclass(instrument_legacy, span_exporter, log_exporter):
+    # A ChatOpenAI subclass whose name doesn't mention OpenAI, like the
+    # OpenTelemetry Demo's ChatLLM: only the namespace identifies the vendor
+    class ChatLLM(ChatOpenAI):
+        pass
+
+    prompt = ChatPromptTemplate.from_messages(
+        [("system", "You are a helpful assistant"), ("human", "{input}")]
+    )
+    model = ChatLLM(model="gpt-4o-mini")
+    chain = prompt | model
+
+    chain.invoke({"input": open_ai_prompt()})
+
+    spans = span_exporter.get_finished_spans()
+
+    assert [
+        "execute_task ChatPromptTemplate",
+        "ChatLLM.chat",
+        "RunnableSequence.workflow",
+    ] == [span.name for span in spans]
+
+    openai_span = next(span for span in spans if span.name == "ChatLLM.chat")
+    assert openai_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
+
+
 @pytest.mark.vcr
 def test_openai_with_events_with_content(
     instrument_with_content, span_exporter, log_exporter
