@@ -84,11 +84,12 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
         # Delegate send, throw and close under the same context as next().
         try:
             if prime:
-                # Enter the finally before returning a factory's iterator so
-                # close() reaches it even if the caller never asks for an item.
-                yield
-            with step():
-                item = next(gen)
+                # The wrapper consumes this first yield, leaving close(), send()
+                # and throw() ready to reach the already suspended generator.
+                item = None
+            else:
+                with step():
+                    item = next(gen)
             while True:
                 try:
                     value = yield item
@@ -151,8 +152,12 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
                     ctx = context_api.get_current()
                 finally:
                     _safe_detach(token)
-                wrapped = consume(res, generator_step(ctx), prime=True)
-                next(wrapped)
+                # @workflow primes its generator for cleanup before the first
+                # item. A fresh generator must still reject an initial send(value).
+                prime = inspect.getgeneratorstate(res) == inspect.GEN_SUSPENDED
+                wrapped = consume(res, generator_step(ctx), prime=prime)
+                if prime:
+                    next(wrapped)
                 return wrapped
             return sync_wrapper
 

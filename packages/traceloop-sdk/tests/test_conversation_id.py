@@ -279,7 +279,8 @@ def _assert_interleaved_conversations(exporter):
     ]
 
 
-def test_interleaved_conversation_generators(exporter):
+@pytest.mark.parametrize("close_early", [False, True])
+def test_interleaved_conversation_generators(exporter, close_early):
     def stream(label):
         @conversation(label)
         def items():
@@ -290,12 +291,17 @@ def test_interleaved_conversation_generators(exporter):
 
     a, b = stream("a"), stream("b")
     assert [next(it) for it in (a, b, a, b)] == ["a", "b", "a", "b"]
-    assert list(a) == list(b) == []
+    if close_early:
+        a.close()
+        b.close()
+    else:
+        assert list(a) == list(b) == []
     _assert_interleaved_conversations(exporter)
 
 
 @pytest.mark.asyncio
-async def test_interleaved_async_conversation_generators(exporter):
+@pytest.mark.parametrize("close_early", [False, True])
+async def test_interleaved_async_conversation_generators(exporter, close_early):
     def stream(label):
         @conversation(label)
         async def items():
@@ -306,8 +312,28 @@ async def test_interleaved_async_conversation_generators(exporter):
 
     a, b = stream("a"), stream("b")
     assert [await anext(it) for it in (a, b, a, b)] == ["a", "b", "a", "b"]
-    assert [x async for x in a] == [x async for x in b] == []
+    if close_early:
+        await a.aclose()
+        await b.aclose()
+    else:
+        assert [x async for x in a] == [x async for x in b] == []
     _assert_interleaved_conversations(exporter)
+
+
+def test_conversation_factory_keeps_new_generator_unstarted(exporter):
+    def items():
+        yield _record_task("inside")
+
+    @conversation("stream")
+    def factory():
+        return items()
+
+    gen = factory()
+    with pytest.raises(TypeError):
+        gen.send(42)
+    _record_task("outside")
+    assert list(gen) == ["inside"]
+    assert _conversation_spans(exporter) == [("outside.task", None), ("inside.task", "stream")]
 
 
 def test_conversation_close_before_first_item(exporter):
