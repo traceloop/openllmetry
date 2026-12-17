@@ -59,8 +59,11 @@ class MetricsWrapper(object):
 
 
 def init_metrics_exporter(endpoint: str, headers: Dict[str, str]) -> MetricExporter:
-    if "http" in endpoint.lower() or "https" in endpoint.lower():
-        return HTTPExporter(endpoint=f"{endpoint}/v1/metrics", headers=headers)
+    if endpoint.lower().startswith(("http://", "https://")):
+        base_url = endpoint.rstrip("/")
+        if not base_url.endswith("/v1/metrics"):
+            base_url = f"{base_url}/v1/metrics"
+        return HTTPExporter(endpoint=base_url, headers=headers)
     else:
         return GRPCExporter(endpoint=endpoint, headers=headers)
 
