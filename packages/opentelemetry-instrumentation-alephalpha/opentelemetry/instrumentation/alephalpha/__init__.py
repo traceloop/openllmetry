@@ -67,12 +67,23 @@ def _set_span_attribute(span, name, value):
     return
 
 
+def _get_model(args, kwargs) -> Optional[str]:
+    # Client.complete(request, model): model may be passed by keyword or positionally
+    if kwargs.get("model") is not None:
+        return kwargs.get("model")
+    if len(args) > 1:
+        return args[1]
+    return None
+
+
 @dont_throw
 def _handle_message_event(
-    event: PromptEvent, span: Span, event_logger: Optional[Logger], kwargs
+    event: PromptEvent, span: Span, event_logger: Optional[Logger], args, kwargs
 ):
     if span.is_recording():
-        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("model"))
+        _set_span_attribute(
+            span, GenAIAttributes.GEN_AI_REQUEST_MODEL, _get_model(args, kwargs)
+        )
 
     if should_emit_events():
         return emit_event(event, event_logger)
@@ -165,7 +176,7 @@ def _wrap(
         },
     )
     input_event = _parse_prompt_event(args, kwargs)
-    _handle_message_event(input_event, span, event_logger, kwargs)
+    _handle_message_event(input_event, span, event_logger, args, kwargs)
 
     response = wrapped(*args, **kwargs)
 
