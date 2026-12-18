@@ -30,7 +30,7 @@ from opentelemetry.instrumentation.writer.span_utils import (
     set_input_attributes, set_model_input_attributes,
     set_model_response_attributes, set_response_attributes)
 from opentelemetry.instrumentation.writer.utils import (
-    enhance_list_size, error_metrics_attributes,
+    enhance_list_size, error_metrics_attributes, get_call_arguments,
     initialize_accumulated_response, initialize_choice, initialize_tool_call,
     request_type_by_method, response_attributes, should_emit_events)
 from opentelemetry.instrumentation.writer.version import __version__
@@ -361,7 +361,7 @@ def _wrap(
         },
     )
 
-    _handle_input(span, kwargs, event_logger)
+    _handle_input(span, get_call_arguments(wrapped, args, kwargs), event_logger)
 
     start_time = time.time()
     try:
@@ -462,7 +462,7 @@ async def _awrap(
         },
     )
 
-    _handle_input(span, kwargs, event_logger)
+    _handle_input(span, get_call_arguments(wrapped, args, kwargs), event_logger)
 
     start_time = time.time()
     try:

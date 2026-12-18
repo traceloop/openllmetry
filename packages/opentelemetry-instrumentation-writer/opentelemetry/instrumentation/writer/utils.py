@@ -1,3 +1,4 @@
+import inspect
 import logging
 import os
 import traceback
@@ -154,3 +155,28 @@ def enhance_list_size(current_list, desired_size):
                 f"Desired size ({desired_size} can't be less than actual size ({len(current_list)})."
             )
         current_list += [None] * (desired_size - len(current_list))
+
+
+def get_call_arguments(wrapped, args, kwargs):
+    """
+    Returns the arguments of a wrapped call as a single name -> value dict.
+
+    The Writer client accepts its arguments positionally as well as by keyword
+    (``client.chat.chat(MODEL, MESSAGES)``), so reading ``kwargs`` alone would
+    silently drop them. Extra keyword arguments collected by a ``**kwargs``
+    parameter are flattened into the result. Falls back to ``kwargs`` if the
+    signature cannot be bound.
+    """
+    try:
+        signature = inspect.signature(wrapped)
+        bound = signature.bind_partial(*args, **kwargs)
+        call_args = {}
+        for name, value in bound.arguments.items():
+            kind = signature.parameters[name].kind
+            if kind is inspect.Parameter.VAR_KEYWORD:
+                call_args.update(value)
+            elif kind is not inspect.Parameter.VAR_POSITIONAL:
+                call_args[name] = value
+        return call_args
+    except Exception:
+        return dict(kwargs)
