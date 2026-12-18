@@ -7,6 +7,8 @@ attributes were missing content for assistant messages that contained tool_calls
 """
 
 import json
+
+import pytest
 from unittest.mock import Mock
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from opentelemetry.instrumentation.langchain.span_utils import set_chat_request
@@ -155,3 +157,107 @@ def test_assistant_message_with_only_content_no_tool_calls():
 
     tool_call_parts = [p for p in input_messages[0]["parts"] if p["type"] == "tool_call"]
     assert len(tool_call_parts) == 0
+
+
+# Anthropic returns tool calls as "tool_use" content blocks, and langchain-anthropic
+# also parses them into message.tool_calls. Each call must become one tool_call part,
+# not a tool_call part plus the raw block dumped as a JSON text part.
+
+_TOOL_USE_BLOCK = {
+    "type": "tool_use",
+    "id": "toolu_01",
+    "name": "get_weather",
+    "input": {"city": "Valencia"},
+}
+_TOOL_CALL = {"id": "toolu_01", "name": "get_weather", "args": {"city": "Valencia"}}
+
+
+def _input_messages(messages):
+    mock_span = Mock()
+    mock_span.set_attribute = Mock()
+    mock_span_holder = Mock()
+    mock_span_holder.request_model = None
+    set_chat_request(mock_span, {}, [messages], {}, mock_span_holder)
+    attributes = {c[0][0]: c[0][1] for c in mock_span.set_attribute.call_args_list}
+    return json.loads(attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+
+
+def _assert_single_tool_call(parts):
+    tool_call_parts = [p for p in parts if p["type"] == "tool_call"]
+    assert len(tool_call_parts) == 1
+    assert tool_call_parts[0]["id"] == "toolu_01"
+    assert tool_call_parts[0]["name"] == "get_weather"
+    assert tool_call_parts[0]["arguments"] == {"city": "Valencia"}
+    assert not any("tool_use" in p.get("content", "") for p in parts if p["type"] == "text")
+
+
+def test_anthropic_tool_use_only_history_message_has_one_tool_call_part():
+    messages = [
+        HumanMessage(content="Weather in Valencia?"),
+        AIMessage(content=[_TOOL_USE_BLOCK], tool_calls=[_TOOL_CALL]),
+    ]
+
+    input_messages = _input_messages(messages)
+
+    assert input_messages[1]["role"] == "assistant"
+    assert input_messages[1]["parts"] == [
+        {"type": "tool_call", "id": "toolu_01", "name": "get_weather", "arguments": {"city": "Valencia"}}
+    ]
+
+
+def test_anthropic_text_and_tool_use_history_message_keeps_text():
+    messages = [
+        AIMessage(
+            content=[{"type": "text", "text": "Let me check."}, _TOOL_USE_BLOCK],
+            tool_calls=[_TOOL_CALL],
+        ),
+    ]
+
+    parts = _input_messages(messages)[0]["parts"]
+
+    assert parts[0] == {"type": "text", "content": "Let me check."}
+    assert len(parts) == 2
+    _assert_single_tool_call(parts)
+
+
+def _anthropic_like_tool_model():
+    from langchain_core.language_models import BaseChatModel
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    class AnthropicLikeToolModel(BaseChatModel):
+        """Replies with a tool call the way langchain-anthropic does."""
+
+        @property
+        def _llm_type(self) -> str:
+            return "anthropic-like"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            message = AIMessage(content=[_TOOL_USE_BLOCK], tool_calls=[_TOOL_CALL])
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+    return AnthropicLikeToolModel()
+
+
+def _chat_span_output_parts(span_exporter):
+    chat_spans = [
+        s for s in span_exporter.get_finished_spans()
+        if s.attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == "chat"
+    ]
+    assert len(chat_spans) == 1
+    output = json.loads(chat_spans[0].attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+    return output[0]["parts"]
+
+
+def test_anthropic_tool_use_reply_has_one_tool_call_part_on_invoke(instrument_legacy, span_exporter):
+    _anthropic_like_tool_model().invoke("Weather in Valencia?")
+    parts = _chat_span_output_parts(span_exporter)
+    assert len(parts) == 1
+    _assert_single_tool_call(parts)
+
+
+@pytest.mark.asyncio
+async def test_anthropic_tool_use_reply_has_one_tool_call_part_on_ainvoke(instrument_legacy, span_exporter):
+    await _anthropic_like_tool_model().ainvoke("Weather in Valencia?")
+    parts = _chat_span_output_parts(span_exporter)
+    assert len(parts) == 1
+    _assert_single_tool_call(parts)

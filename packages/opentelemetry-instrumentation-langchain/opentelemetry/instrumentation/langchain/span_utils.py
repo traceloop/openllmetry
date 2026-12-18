@@ -98,6 +98,10 @@ def _content_to_parts(content) -> list[dict]:
                     parts.append({"type": "text", "content": block})
             elif isinstance(block, dict):
                 block_type = block.get("type", "")
+                if block_type == "tool_use":
+                    # Anthropic tool calls are also parsed into message.tool_calls,
+                    # which become tool_call parts; skip the raw block.
+                    continue
                 if block_type == "text":
                     text = block.get("text", "")
                     if text:
