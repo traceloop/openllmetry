@@ -261,3 +261,27 @@ async def test_anthropic_tool_use_reply_has_one_tool_call_part_on_ainvoke(instru
     parts = _chat_span_output_parts(span_exporter)
     assert len(parts) == 1
     _assert_single_tool_call(parts)
+
+
+def test_tool_use_block_without_parsed_tool_call_is_kept():
+    """A hand-built or imported message can carry a tool_use block with no
+    tool_calls entry. The call must not be dropped."""
+    messages = [AIMessage(content=[_TOOL_USE_BLOCK])]
+
+    parts = _input_messages(messages)[0]["parts"]
+
+    assert len(parts) == 1
+    assert parts[0]["type"] == "text"
+    assert json.loads(parts[0]["content"])["id"] == "toolu_01"
+
+
+def test_only_tool_use_blocks_matching_a_tool_call_are_skipped():
+    other_block = dict(_TOOL_USE_BLOCK, id="toolu_02")
+    messages = [AIMessage(content=[_TOOL_USE_BLOCK, other_block], tool_calls=[_TOOL_CALL])]
+
+    parts = _input_messages(messages)[0]["parts"]
+
+    _assert_single_tool_call([p for p in parts if p["type"] == "tool_call"])
+    text_parts = [p for p in parts if p["type"] == "text"]
+    assert len(text_parts) == 1
+    assert json.loads(text_parts[0]["content"])["id"] == "toolu_02"

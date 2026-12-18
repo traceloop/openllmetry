@@ -86,7 +86,12 @@ def _set_span_attribute(span: Span, key: str, value: Any) -> None:
             span.set_attribute(key, "")
 
 
-def _content_to_parts(content) -> list[dict]:
+def _tool_call_ids(message) -> set:
+    tool_calls = getattr(message, "tool_calls", None) or []
+    return {tc.get("id") for tc in tool_calls if isinstance(tc, dict) and tc.get("id")}
+
+
+def _content_to_parts(content, tool_call_ids=frozenset()) -> list[dict]:
     """Convert LangChain message content (str or list-of-blocks) into OTel parts."""
     if isinstance(content, str):
         return [{"type": "text", "content": content}] if content else []
@@ -98,9 +103,8 @@ def _content_to_parts(content) -> list[dict]:
                     parts.append({"type": "text", "content": block})
             elif isinstance(block, dict):
                 block_type = block.get("type", "")
-                if block_type == "tool_use":
-                    # Anthropic tool calls are also parsed into message.tool_calls,
-                    # which become tool_call parts; skip the raw block.
+                if block_type == "tool_use" and block.get("id") in tool_call_ids:
+                    # Already recorded as a tool_call part from message.tool_calls.
                     continue
                 if block_type == "text":
                     text = block.get("text", "")
@@ -288,7 +292,7 @@ def set_chat_request(
                         "response": content_str,
                     }]
                 else:
-                    parts = _content_to_parts(msg.content)
+                    parts = _content_to_parts(msg.content, _tool_call_ids(msg))
 
                     # Tool calls (for assistant messages)
                     tool_calls = (
@@ -345,7 +349,7 @@ def set_chat_response(span: Span, response: LLMResult) -> None:
             if hasattr(generation, "text") and generation.text:
                 parts.append({"type": "text", "content": generation.text})
             elif hasattr(generation, "message") and generation.message and generation.message.content:
-                parts.extend(_content_to_parts(generation.message.content))
+                parts.extend(_content_to_parts(generation.message.content, _tool_call_ids(generation.message)))
 
             # Handle tool calls and function calls
             if hasattr(generation, "message") and generation.message:
