@@ -39,6 +39,9 @@ from opentelemetry.instrumentation.langchain.event_models import (
     MessageEvent,
     ToolCall,
 )
+from opentelemetry.instrumentation.langchain.langgraph_utils import (
+    is_langgraph_bubble_up,
+)
 from opentelemetry.instrumentation.langchain.span_utils import (
     SpanHolder,
     _map_finish_reason,
@@ -1102,11 +1105,12 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             return
 
         span = self._get_span(run_id)
-        # Set task status to failure
-        _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_STATUS, "failure")
-        span.set_attribute(ERROR_TYPE, type(error).__name__)
-        span.set_status(Status(StatusCode.ERROR, str(error)))
-        span.record_exception(error)
+        if not is_langgraph_bubble_up(error):
+            # Set task status to failure
+            _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_STATUS, "failure")
+            span.set_attribute(ERROR_TYPE, type(error).__name__)
+            span.set_status(Status(StatusCode.ERROR, str(error)))
+            span.record_exception(error)
         self._end_span(span, run_id)
 
     @dont_throw

@@ -853,3 +853,366 @@ def test_create_react_agent_with_toolnode(instrument_legacy, span_exporter):
     )
     tool_names = {td["name"] for td in tool_defs}
     assert tool_names == {"get_weather", "get_time"}
+
+
+def _assert_no_error_spans(spans):
+    from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+    from opentelemetry.trace import StatusCode
+
+    for span in spans:
+        assert span.status.status_code != StatusCode.ERROR, (
+            f"Span {span.name!r} unexpectedly marked ERROR: {span.status.description}"
+        )
+        assert ERROR_TYPE not in span.attributes, (
+            f"Span {span.name!r} unexpectedly set error.type={span.attributes.get(ERROR_TYPE)!r}"
+        )
+        assert span.attributes.get(SpanAttributes.GEN_AI_TASK_STATUS) != "failure", (
+            f"Span {span.name!r} unexpectedly set gen_ai.task.status='failure'"
+        )
+        assert all(e.name != "exception" for e in span.events), (
+            f"Span {span.name!r} unexpectedly recorded an exception event"
+        )
+
+
+def test_langgraph_interrupt_not_marked_as_error(instrument_legacy, span_exporter):
+    """Regression test for #4925: interrupt() pause must not mark node span as ERROR."""
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, interrupt
+
+    class ApprovalState(TypedDict, total=False):
+        answer: str
+
+    def approve(state: ApprovalState):
+        return {"answer": interrupt("approve?")}
+
+    workflow = StateGraph(ApprovalState)
+    workflow.add_node("approve", approve)
+    workflow.set_entry_point("approve")
+    app = workflow.compile(checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "interrupt-sync-1"}}
+
+    interrupted = app.invoke({}, config)
+    assert "__interrupt__" in interrupted
+
+    spans = span_exporter.get_finished_spans()
+    approve_span = next(s for s in spans if s.name == "execute_task approve")
+    assert SpanAttributes.GEN_AI_TASK_STATUS not in approve_span.attributes
+    _assert_no_error_spans(spans)
+
+    span_exporter.clear()
+    resumed = app.invoke(Command(resume="yes"), config)
+    assert resumed == {"answer": "yes"}
+
+    resumed_spans = span_exporter.get_finished_spans()
+    resumed_approve_span = next(s for s in resumed_spans if s.name == "execute_task approve")
+    assert resumed_approve_span.attributes[SpanAttributes.GEN_AI_TASK_STATUS] == "success"
+    _assert_no_error_spans(resumed_spans)
+
+
+@pytest.mark.asyncio
+async def test_langgraph_interrupt_async_not_marked_as_error(instrument_legacy, span_exporter):
+    """Async parity for #4925: ainvoke with interrupt() must not mark node span as ERROR."""
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, interrupt
+
+    class ApprovalState(TypedDict, total=False):
+        answer: str
+
+    async def approve(state: ApprovalState):
+        return {"answer": interrupt("approve?")}
+
+    workflow = StateGraph(ApprovalState)
+    workflow.add_node("approve", approve)
+    workflow.set_entry_point("approve")
+    app = workflow.compile(checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "interrupt-async-1"}}
+
+    interrupted = await app.ainvoke({}, config)
+    assert "__interrupt__" in interrupted
+
+    spans = span_exporter.get_finished_spans()
+    approve_span = next(s for s in spans if s.name == "execute_task approve")
+    assert SpanAttributes.GEN_AI_TASK_STATUS not in approve_span.attributes
+    _assert_no_error_spans(spans)
+
+    span_exporter.clear()
+    resumed = await app.ainvoke(Command(resume="yes"), config)
+    assert resumed == {"answer": "yes"}
+
+    resumed_spans = span_exporter.get_finished_spans()
+    resumed_approve_span = next(s for s in resumed_spans if s.name == "execute_task approve")
+    assert resumed_approve_span.attributes[SpanAttributes.GEN_AI_TASK_STATUS] == "success"
+    _assert_no_error_spans(resumed_spans)
+
+
+@pytest.mark.asyncio
+async def test_langgraph_interrupt_stream_and_astream_not_marked_as_error(
+    instrument_legacy, span_exporter
+):
+    """Streaming parity for #4925: stream and astream with interrupt() must not record errors."""
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import interrupt
+
+    class ApprovalState(TypedDict, total=False):
+        answer: str
+
+    def approve(state: ApprovalState):
+        return {"answer": interrupt("approve?")}
+
+    workflow = StateGraph(ApprovalState)
+    workflow.add_node("approve", approve)
+    workflow.set_entry_point("approve")
+    app = workflow.compile(checkpointer=InMemorySaver())
+
+    list(app.stream({}, {"configurable": {"thread_id": "interrupt-stream-1"}}))
+    sync_spans = span_exporter.get_finished_spans()
+    assert any(s.name == "execute_task approve" for s in sync_spans)
+    _assert_no_error_spans(sync_spans)
+
+    span_exporter.clear()
+    async for _ in app.astream({}, {"configurable": {"thread_id": "interrupt-astream-1"}}):
+        pass
+    async_spans = span_exporter.get_finished_spans()
+    assert any(s.name == "execute_task approve" for s in async_spans)
+    _assert_no_error_spans(async_spans)
+
+
+def test_langgraph_subgraph_interrupt_and_parent_command_not_marked_as_error(
+    instrument_legacy, span_exporter
+):
+    """Subgraph GraphInterrupt and ParentCommand control flow must not mark spans as ERROR."""
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import END
+    from langgraph.types import Command, interrupt
+
+    class SubState(TypedDict, total=False):
+        answer: str
+
+    sub_interrupt = StateGraph(SubState)
+    sub_interrupt.add_node("sub_approve", lambda s: {"answer": interrupt("sub?")})
+    sub_interrupt.set_entry_point("sub_approve")
+
+    parent_interrupt = StateGraph(SubState)
+    parent_interrupt.add_node("sub", sub_interrupt.compile())
+    parent_interrupt.set_entry_point("sub")
+    app_interrupt = parent_interrupt.compile(checkpointer=InMemorySaver())
+
+    res = app_interrupt.invoke({}, {"configurable": {"thread_id": "sub-interrupt-1"}})
+    assert "__interrupt__" in res
+    spans = span_exporter.get_finished_spans()
+    assert any(s.name == "execute_task sub_approve" for s in spans)
+    _assert_no_error_spans(spans)
+
+    span_exporter.clear()
+
+    sub_cmd = StateGraph(SubState)
+
+    def sub_route(state: SubState):
+        return Command(update={"answer": "routed"}, goto="after_sub", graph=Command.PARENT)
+
+    sub_cmd.add_node("sub_route", sub_route)
+    sub_cmd.set_entry_point("sub_route")
+
+    parent_cmd = StateGraph(SubState)
+    parent_cmd.add_node("sub", sub_cmd.compile())
+    parent_cmd.add_node("after_sub", lambda s: {"answer": s["answer"] + "!"})
+    parent_cmd.set_entry_point("sub")
+    parent_cmd.add_edge("after_sub", END)
+    app_cmd = parent_cmd.compile()
+
+    res_cmd = app_cmd.invoke({})
+    assert res_cmd == {"answer": "routed!"}
+    cmd_spans = span_exporter.get_finished_spans()
+    assert any(s.name == "execute_task sub_route" for s in cmd_spans)
+    _assert_no_error_spans(cmd_spans)
+
+
+def test_langgraph_interrupt_in_tool_not_marked_as_error(instrument_legacy, span_exporter):
+    """interrupt() called inside a @tool must not mark tool or node span as ERROR."""
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import interrupt
+
+    @tool
+    def ask_human(question: str) -> str:
+        """Ask a human for input."""
+        return interrupt(question)
+
+    class ToolState(TypedDict, total=False):
+        answer: str
+
+    def node_with_tool(state: ToolState):
+        return {"answer": ask_human.invoke({"question": "proceed?"})}
+
+    workflow = StateGraph(ToolState)
+    workflow.add_node("node_with_tool", node_with_tool)
+    workflow.set_entry_point("node_with_tool")
+    app = workflow.compile(checkpointer=InMemorySaver())
+
+    res = app.invoke({}, {"configurable": {"thread_id": "tool-interrupt-1"}})
+    assert "__interrupt__" in res
+
+    spans = span_exporter.get_finished_spans()
+    assert any(s.name == "execute_tool ask_human" for s in spans)
+    assert any(s.name == "execute_task node_with_tool" for s in spans)
+    _assert_no_error_spans(spans)
+
+
+def test_langgraph_middleware_interrupt_not_marked_as_error(instrument_legacy, span_exporter):
+    """interrupt() inside AgentMiddleware must not mark middleware span as ERROR."""
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import interrupt
+
+    class ApprovalMiddleware(AgentMiddleware):
+        def before_model(self, state, runtime):
+            interrupt("approve model?")
+            return None
+
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="hello")]))
+    agent = create_agent(
+        model=model,
+        tools=[],
+        middleware=[ApprovalMiddleware()],
+        checkpointer=InMemorySaver(),
+    )
+
+    res = agent.invoke(
+        {"messages": [("user", "hi")]},
+        {"configurable": {"thread_id": "mw-interrupt-1"}},
+    )
+    assert "__interrupt__" in res
+
+    spans = span_exporter.get_finished_spans()
+    assert any("ApprovalMiddleware.before_model" in s.name for s in spans)
+    _assert_no_error_spans(spans)
+
+
+@pytest.mark.asyncio
+async def test_langgraph_middleware_interrupt_async_not_marked_as_error(
+    instrument_legacy, span_exporter
+):
+    """Async parity for #4925: interrupt() inside async AgentMiddleware must not mark span as ERROR."""
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import interrupt
+
+    class ApprovalMiddleware(AgentMiddleware):
+        async def abefore_model(self, state, runtime):
+            interrupt("approve model?")
+            return None
+
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="hello")]))
+    agent = create_agent(
+        model=model,
+        tools=[],
+        middleware=[ApprovalMiddleware()],
+        checkpointer=InMemorySaver(),
+    )
+
+    res = await agent.ainvoke(
+        {"messages": [("user", "hi")]},
+        {"configurable": {"thread_id": "mw-interrupt-async-1"}},
+    )
+    assert "__interrupt__" in res
+
+    spans = span_exporter.get_finished_spans()
+    assert any("ApprovalMiddleware.before_model" in s.name for s in spans)
+    _assert_no_error_spans(spans)
+
+
+@pytest.mark.asyncio
+async def test_middleware_hook_wrappers_ignore_langgraph_interrupt_sync_and_async(
+    instrument_legacy, span_exporter, tracer_provider
+):
+    """Direct wrapper parity for #4925: sync/async middleware wrappers ignore GraphInterrupt."""
+    from langgraph.errors import GraphInterrupt
+    from opentelemetry.instrumentation.langchain.patch import (
+        create_async_middleware_hook_wrapper,
+        create_middleware_hook_wrapper,
+    )
+    from opentelemetry.trace import StatusCode
+
+    class ApprovalMiddleware(AgentMiddleware):
+        pass
+
+    tracer = tracer_provider.get_tracer(__name__)
+    middleware = ApprovalMiddleware()
+
+    sync_wrapper = create_middleware_hook_wrapper(tracer, "before_model")
+
+    def sync_interrupt(*_args, **_kwargs):
+        raise GraphInterrupt(())
+
+    with pytest.raises(GraphInterrupt):
+        sync_wrapper(sync_interrupt, middleware, ({"messages": []}, None), {})
+
+    sync_spans = span_exporter.get_finished_spans()
+    sync_mw_span = next(
+        s for s in sync_spans if s.name == "execute_task ApprovalMiddleware.before_model"
+    )
+    assert SpanAttributes.GEN_AI_TASK_STATUS not in sync_mw_span.attributes
+    _assert_no_error_spans(sync_spans)
+
+    span_exporter.clear()
+    async_wrapper = create_async_middleware_hook_wrapper(tracer, "abefore_model")
+
+    async def async_interrupt(*_args, **_kwargs):
+        raise GraphInterrupt(())
+
+    with pytest.raises(GraphInterrupt):
+        await async_wrapper(async_interrupt, middleware, ({"messages": []}, None), {})
+
+    async_spans = span_exporter.get_finished_spans()
+    async_mw_span = next(
+        s for s in async_spans if s.name == "execute_task ApprovalMiddleware.abefore_model"
+    )
+    assert SpanAttributes.GEN_AI_TASK_STATUS not in async_mw_span.attributes
+    _assert_no_error_spans(async_spans)
+
+    span_exporter.clear()
+
+    async def async_failure(*_args, **_kwargs):
+        raise ValueError("mw boom")
+
+    with pytest.raises(ValueError, match="mw boom"):
+        await async_wrapper(async_failure, middleware, ({"messages": []}, None), {})
+
+    err_spans = span_exporter.get_finished_spans()
+    err_mw_span = next(
+        s for s in err_spans if s.name == "execute_task ApprovalMiddleware.abefore_model"
+    )
+    assert err_mw_span.status.status_code == StatusCode.ERROR
+    assert err_mw_span.attributes[SpanAttributes.GEN_AI_TASK_STATUS] == "failure"
+    assert any(e.name == "exception" for e in err_mw_span.events)
+
+
+def test_langgraph_real_error_still_marked_as_error(instrument_legacy, span_exporter):
+    """Real exceptions inside a LangGraph node must still record ERROR status and error.type."""
+    from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+    from opentelemetry.trace import StatusCode
+
+    class FailState(TypedDict, total=False):
+        value: str
+
+    def failing_node(state: FailState):
+        raise ValueError("boom")
+
+    workflow = StateGraph(FailState)
+    workflow.add_node("failing_node", failing_node)
+    workflow.set_entry_point("failing_node")
+    app = workflow.compile()
+
+    with pytest.raises(ValueError, match="boom"):
+        app.invoke({})
+
+    spans = span_exporter.get_finished_spans()
+    node_span = next(s for s in spans if s.name == "execute_task failing_node")
+    assert node_span.status.status_code == StatusCode.ERROR
+    assert node_span.attributes[ERROR_TYPE] == "ValueError"
+    assert node_span.attributes[SpanAttributes.GEN_AI_TASK_STATUS] == "failure"
+    assert any(e.name == "exception" for e in node_span.events)
