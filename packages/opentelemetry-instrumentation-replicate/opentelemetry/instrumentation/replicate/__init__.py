@@ -78,7 +78,7 @@ def _build_from_streaming_response(span, event_logger, response):
         _handle_exception(span, exc)
         raise
     finally:
-        span.end()
+        _end_span(span)
 
 
 @dont_throw
