@@ -1,5 +1,6 @@
 import json
 import base64
+import inspect
 import logging
 import asyncio
 import threading
@@ -173,9 +174,12 @@ async def _process_image_part(item, trace_id, span_id, content_index):
         image_name = f"content_{content_index}.{image_format}"
         binary_data = item.inline_data.data
         base64_string = base64.b64encode(binary_data).decode("utf-8")
-        url = await Config.upload_base64_image(
+        url = Config.upload_base64_image(
             str(trace_id), str(span_id), image_name, base64_string
         )
+        # Accept both sync and async uploaders
+        if inspect.isawaitable(url):
+            url = await url
         return {"type": "image_url", "image_url": {"url": url}}
     except Exception as e:
         logger.warning(f"Failed to process image part: {e}")
@@ -216,15 +220,20 @@ def _process_image_part_sync(item, trace_id, span_id, content_index):
         image_name = f"content_{content_index}.{image_format}"
         binary_data = item.inline_data.data
         base64_string = base64.b64encode(binary_data).decode("utf-8")
-        url = None
+        url = Config.upload_base64_image(
+            str(trace_id), str(span_id), image_name, base64_string
+        )
+        # Accept both sync and async uploaders; only an async one needs an event loop
+        if inspect.isawaitable(url):
+            pending = url
+            # A failure in the worker thread is not raised here: keep None so the inline blob is used
+            url = None
 
-        async def upload_task():
-            nonlocal url
-            url = await Config.upload_base64_image(
-                str(trace_id), str(span_id), image_name, base64_string
-            )
+            async def upload_task():
+                nonlocal url
+                url = await pending
 
-        run_async(upload_task())
+            run_async(upload_task())
 
         return {"type": "image_url", "image_url": {"url": url}}
     except Exception as e:
