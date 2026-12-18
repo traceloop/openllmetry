@@ -327,3 +327,107 @@ def test_render_messages_with_image_content_emits_no_pydantic_deprecation():
             ],
         }
     ]
+
+
+def test_render_messages_with_multimodal_text_and_image_content():
+    prompt_version = PromptVersion(
+        id="version-id",
+        hash="abc123",
+        version=0,
+        created_at="2024-01-07T08:25:17.194Z",
+        provider="openai",
+        templating_engine="jinja2",
+        messages=[
+            {
+                "index": 0,
+                "role": "user",
+                "template": [
+                    {
+                        "type": "text",
+                        "text": "Describe this {{\n  subject\n}} in {{style}} style.",
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "https://example.com/{{literal_braces}}.png"},
+                    },
+                    {
+                        "type": "text",
+                        "text": "Keep it brief.",
+                    },
+                ],
+            }
+        ],
+        llm_config={
+            "mode": "chat",
+            "model": "gpt-4o",
+            "temperature": 0.5,
+            "top_p": 1,
+            "stop": [],
+            "frequency_penalty": 0,
+            "presence_penalty": 0,
+        },
+    )
+
+    rendered = PromptRegistryClient().render_messages(
+        prompt_version, subject="cat", style="haiku"
+    )
+
+    assert rendered == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Describe this cat in haiku style.",
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.com/{{literal_braces}}.png"},
+                },
+                {
+                    "type": "text",
+                    "text": "Keep it brief.",
+                },
+            ],
+        }
+    ]
+
+
+def test_render_messages_with_multimodal_text_missing_variable():
+    prompt_version = PromptVersion(
+        id="version-id",
+        hash="abc123",
+        version=0,
+        created_at="2024-01-07T08:25:17.194Z",
+        provider="openai",
+        templating_engine="jinja2",
+        messages=[
+            {
+                "index": 0,
+                "role": "user",
+                "template": [
+                    {
+                        "type": "text",
+                        "text": "Describe this {{subject}} in {{style}} style.",
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "https://example.com/cat.png"},
+                    },
+                ],
+            }
+        ],
+        llm_config={
+            "mode": "chat",
+            "model": "gpt-4o",
+            "temperature": 0.5,
+            "top_p": 1,
+            "stop": [],
+            "frequency_penalty": 0,
+            "presence_penalty": 0,
+        },
+    )
+
+    with pytest.raises(Exception, match="Input variables: style are missing"):
+        PromptRegistryClient().render_messages(prompt_version, subject="cat")
+        
