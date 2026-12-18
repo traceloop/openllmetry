@@ -42,6 +42,16 @@ Inside a package directory, run tools through uv: `uv run pytest tests/test_x.py
 
 **Ruff:** configured per package in `pyproject.toml` under `[tool.ruff]` (line length 120, `select = ["E", "F", "W"]`). Lint must pass before you push.
 
+### SDK lanes (tox)
+
+A package with a `tox.ini` runs its `test` target through tox SDK lanes: `uv run --project ../../tools/tox --locked tox p`. tox itself comes from `tools/tox/`, one locked env for the whole repo that pins tox, tox-uv and the uv binary tox-uv runs for every lane. Change those versions there (Dependabot bumps them), never in a `project.json`. A tox package's `test` target lists `tools/tox/pyproject.toml` and `tools/tox/uv.lock` in its `inputs`, so a bump there makes it affected in CI. There is one env per SDK line. Every lane syncs the package's locked env from `uv.lock`. A `compat-*` lane then installs its `SDK_PIN` over that env. `uv.lock` and the `install` target are not involved.
+
+- **Add a compat lane:** add the env name to `env_list` and one `SDK_PIN` line under `set_env`, e.g. `together1: SDK_PIN = together==1.6.0`. If the new pin was released after the `UV_EXCLUDE_NEWER` date, move that date forward too. `tests/conftest.py` fails the run when the installed SDK does not match `SDK_PIN`.
+- **Run one lane:** `uv run --project ../../tools/tox --locked tox -e <lane> -- -k name`. Use `-e` for filtered runs: under `tox p`, a `*min` lane runs only `-m smoke` tests and exits 5 when `-k` matches none of them. For the plain inner loop, use `uv run python -m pytest tests/test_x.py -k name`, never bare `pytest`.
+- **Record cassettes one lane at a time** (`-e <lane> -- --record-mode=once`), never with `tox p`: lanes on the same SDK line share a cassette directory, so parallel lanes would write the same files.
+- **Lane selection in CI:** every `tox.ini` defines a `main` label naming its locked lane (`labels = main = together3`). CI runs the whole `env_list` on one Python and sets `TOX_LABELS=main` on the others; tox reads `TOX_LABELS` as `-m`, and an unknown label fails the run. A scheduled job runs every env, canary included, with `TOXENV=ALL`.
+- **Canary:** `canary-<sdk>-latest` is not in `env_list`. It upgrades only the SDK to its newest release and is run with `-e` on a schedule.
+
 ## Testing and VCR cassettes
 
 Tests use pytest with `pytest-recording` (vcrpy). Tests that hit a provider API are marked `@pytest.mark.vcr` and replay recorded HTTP from cassettes.

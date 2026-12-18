@@ -5,13 +5,14 @@ import os
 from importlib.metadata import version
 
 import pytest
+from packaging.requirements import Requirement
 from opentelemetry.instrumentation.together import TogetherAiInstrumentor
 from opentelemetry.instrumentation.together.utils import (
     TRACELOOP_TRACE_CONTENT,
 )
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import (
-    InMemoryLogExporter,
+    InMemoryLogRecordExporter,
     SimpleLogRecordProcessor,
 )
 from opentelemetry.sdk.metrics import MeterProvider
@@ -21,13 +22,30 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from together import AsyncTogether, Together
 
-# The suite runs once per together major line (see the `test` target in
-# project.json). 1.x replays the v1 cassettes, recorded with the 1.x SDK. 2.x and
-# 3.x share the rewritten SDK, so both replay the v3 cassettes, recorded with 3.x.
+# The suite runs once per together major line (see the lanes in tox.ini). 1.x replays
+# the v1 cassettes, recorded with the 1.x SDK. 2.x and 3.x share the rewritten SDK, so
+# both replay the v3 cassettes, recorded with 3.x.
 TOGETHER_MAJOR = int(version("together").split(".")[0])
 SDK_LINE = "v1" if TOGETHER_MAJOR < 2 else "v3"
 
 pytest_plugins = []
+
+
+def pytest_report_header(config):
+    return f"together {version('together')}"
+
+
+def pytest_sessionstart(session):
+    # Each run, tox-uv's sync puts the locked together back before commands_pre installs
+    # the lane's SDK_PIN, so a run that skips commands_pre (e.g. `tox exec`) would test
+    # the wrong SDK without any error. Fail instead.
+    pin = os.environ.get("SDK_PIN")
+    if not pin:
+        return
+    req = Requirement(pin)
+    installed = version(req.name)
+    if not req.specifier.contains(installed):
+        raise pytest.UsageError(f"{req.name} {installed} is installed, but this lane wants {pin}")
 
 
 @pytest.fixture(scope="function", name="span_exporter")
@@ -45,7 +63,7 @@ def fixture_tracer_provider(span_exporter):
 
 @pytest.fixture(scope="function", name="log_exporter")
 def fixture_log_exporter():
-    exporter = InMemoryLogExporter()
+    exporter = InMemoryLogRecordExporter()
     yield exporter
 
 

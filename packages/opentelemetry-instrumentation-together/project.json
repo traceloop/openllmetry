@@ -51,12 +51,17 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/tools/tox/pyproject.toml",
+        "{workspaceRoot}/tools/tox/uv.lock"
+      ],
       "outputs": [
         "{workspaceRoot}/reports/packages/opentelemetry-instrumentation-together/unittests",
         "{workspaceRoot}/coverage/packages/opentelemetry-instrumentation-together"
       ],
       "options": {
-        "command": "uv run pytest tests/ && uv run --with \"together==2.42.0\" pytest tests/ && uv run --with \"together==1.6.0\" pytest tests/",
+        "command": "uv run --project ../../tools/tox --locked tox p",
         "cwd": "packages/opentelemetry-instrumentation-together"
       }
     },
