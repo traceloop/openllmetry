@@ -88,7 +88,7 @@ def _set_span_attribute(span: Span, key: str, value: Any) -> None:
 
 def _tool_call_ids(message) -> set:
     tool_calls = getattr(message, "tool_calls", None) or []
-    return {tc.get("id") for tc in tool_calls if isinstance(tc, dict) and tc.get("id")}
+    return {tc["id"] for tc in tool_calls if isinstance(tc, dict) and isinstance(tc.get("id"), str)}
 
 
 def _content_to_parts(content, tool_call_ids=frozenset()) -> list[dict]:
@@ -103,7 +103,7 @@ def _content_to_parts(content, tool_call_ids=frozenset()) -> list[dict]:
                     parts.append({"type": "text", "content": block})
             elif isinstance(block, dict):
                 block_type = block.get("type", "")
-                if block_type == "tool_use" and block.get("id") in tool_call_ids:
+                if block_type == "tool_use" and isinstance(block.get("id"), str) and block["id"] in tool_call_ids:
                     # Already recorded as a tool_call part from message.tool_calls.
                     continue
                 if block_type == "text":

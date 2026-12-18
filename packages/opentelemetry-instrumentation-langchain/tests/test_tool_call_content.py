@@ -285,3 +285,15 @@ def test_only_tool_use_blocks_matching_a_tool_call_are_skipped():
     text_parts = [p for p in parts if p["type"] == "text"]
     assert len(text_parts) == 1
     assert json.loads(text_parts[0]["content"])["id"] == "toolu_02"
+
+
+def test_tool_use_block_with_non_string_id_is_kept_without_error():
+    odd_block = dict(_TOOL_USE_BLOCK, id=["toolu_01"])
+    messages = [AIMessage(content=[odd_block], tool_calls=[_TOOL_CALL])]
+
+    parts = _input_messages(messages)[0]["parts"]
+
+    _assert_single_tool_call([p for p in parts if p["type"] == "tool_call"])
+    text_parts = [p for p in parts if p["type"] == "text"]
+    assert len(text_parts) == 1
+    assert json.loads(text_parts[0]["content"])["id"] == ["toolu_01"]
