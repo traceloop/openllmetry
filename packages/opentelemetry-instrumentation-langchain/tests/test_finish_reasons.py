@@ -167,3 +167,101 @@ class TestFinishReasonsSpanAttribute:
         assert "stop" in reasons
         assert "tool_call" in reasons
         assert len(reasons) == 2
+
+
+# ---------- finish reason in response_metadata (e.g. ChatAnthropic) ----------
+
+class TestFinishReasonFromResponseMetadata:
+    """ChatAnthropic and similar chat models leave generation_info empty and
+    report the stop reason only in message.response_metadata."""
+
+    @pytest.fixture(autouse=True)
+    def _send_prompts(self, monkeypatch):
+        monkeypatch.setattr(
+            "opentelemetry.instrumentation.langchain.span_utils.should_send_prompts",
+            lambda: True,
+        )
+
+    @pytest.mark.parametrize("response_metadata,expected", [
+        ({"stop_reason": "tool_use"}, "tool_call"),
+        ({"stop_reason": "end_turn"}, "stop"),
+        ({"stop_reason": "max_tokens"}, "length"),
+        ({"finish_reason": "end_turn", "stop_reason": "end_turn"}, "stop"),
+    ])
+    def test_reason_read_from_response_metadata(self, mock_span, response_metadata, expected):
+        gen = ChatGeneration(message=AIMessage(content="OK", response_metadata=response_metadata))
+        set_chat_response(mock_span, LLMResult(generations=[[gen]]))
+
+        assert mock_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == [expected]
+        output = json.loads(mock_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+        assert output[0]["finish_reason"] == expected
+
+    def test_generation_info_takes_precedence(self, mock_span):
+        gen = ChatGeneration(
+            message=AIMessage(content="OK", response_metadata={"stop_reason": "end_turn"}),
+            generation_info={"finish_reason": "length"},
+        )
+        set_chat_response(mock_span, LLMResult(generations=[[gen]]))
+
+        assert mock_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ["length"]
+
+    def test_recorded_when_prompts_disabled(self, mock_span, monkeypatch):
+        monkeypatch.setattr(
+            "opentelemetry.instrumentation.langchain.span_utils.should_send_prompts",
+            lambda: False,
+        )
+        gen = ChatGeneration(message=AIMessage(content="OK", response_metadata={"stop_reason": "end_turn"}))
+        set_chat_response(mock_span, LLMResult(generations=[[gen]]))
+
+        assert mock_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ["stop"]
+        assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in mock_span.attributes
+
+
+def _anthropic_like_chat_model():
+    from langchain_core.language_models import BaseChatModel
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk, ChatResult
+
+    class AnthropicLikeChatModel(BaseChatModel):
+        """Reports the stop reason the way langchain-anthropic does."""
+
+        @property
+        def _llm_type(self) -> str:
+            return "anthropic-like"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            message = AIMessage(content="It is sunny.", response_metadata={"stop_reason": "end_turn"})
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            yield ChatGenerationChunk(message=AIMessageChunk(content="It is sunny."))
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(content="", response_metadata={"stop_reason": "end_turn"})
+            )
+
+    return AnthropicLikeChatModel()
+
+
+def _chat_span_finish_reasons(span_exporter):
+    chat_spans = [
+        s for s in span_exporter.get_finished_spans()
+        if s.attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == "chat"
+    ]
+    assert len(chat_spans) == 1
+    return chat_spans[0].attributes.get(GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS)
+
+
+def test_response_metadata_finish_reason_on_invoke(instrument_legacy, span_exporter):
+    _anthropic_like_chat_model().invoke("Weather?")
+    assert _chat_span_finish_reasons(span_exporter) == ("stop",)
+
+
+@pytest.mark.asyncio
+async def test_response_metadata_finish_reason_on_ainvoke(instrument_legacy, span_exporter):
+    await _anthropic_like_chat_model().ainvoke("Weather?")
+    assert _chat_span_finish_reasons(span_exporter) == ("stop",)
+
+
+def test_response_metadata_finish_reason_on_stream(instrument_legacy, span_exporter):
+    list(_anthropic_like_chat_model().stream("Weather?"))
+    assert _chat_span_finish_reasons(span_exporter) == ("stop",)

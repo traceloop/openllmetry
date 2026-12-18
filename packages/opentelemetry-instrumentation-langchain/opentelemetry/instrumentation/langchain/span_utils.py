@@ -49,6 +49,16 @@ def _map_finish_reason(reason):
     return _FINISH_REASON_MAP.get(reason, reason)
 
 
+def _get_raw_finish_reason(generation):
+    if generation.generation_info and generation.generation_info.get("finish_reason"):
+        return generation.generation_info["finish_reason"]
+    # Chat models such as ChatAnthropic leave generation_info empty and report
+    # the stop reason only in the message's response_metadata.
+    message = getattr(generation, "message", None)
+    response_metadata = getattr(message, "response_metadata", None) or {}
+    return response_metadata.get("finish_reason") or response_metadata.get("stop_reason")
+
+
 @dataclass
 class SpanHolder:
     span: Span
@@ -322,8 +332,9 @@ def set_chat_response(span: Span, response: LLMResult) -> None:
         for generation in generations:
             # Finish reason — always collect (metadata, not content)
             fr = None
-            if generation.generation_info and generation.generation_info.get("finish_reason"):
-                fr = _map_finish_reason(generation.generation_info["finish_reason"])
+            raw_finish_reason = _get_raw_finish_reason(generation)
+            if raw_finish_reason:
+                fr = _map_finish_reason(raw_finish_reason)
                 if fr not in finish_reasons:
                     finish_reasons.append(fr)
 
