@@ -9,6 +9,7 @@ from opentelemetry.instrumentation.replicate.event_models import (
 )
 from opentelemetry.instrumentation.replicate.utils import (
     dont_throw,
+    output_content,
     should_emit_events,
     should_send_prompts,
 )
@@ -42,7 +43,7 @@ def emit_choice_events(
         for i, generation in enumerate(response):
             emit_event(
                 ChoiceEvent(
-                    index=i, message={"content": generation, "role": "assistant"}
+                    index=i, message={"content": output_content(generation), "role": "assistant"}
                 ),
                 event_logger,
             )
@@ -50,7 +51,7 @@ def emit_choice_events(
     elif isinstance(response, Prediction):
         emit_event(
             ChoiceEvent(
-                index=0, message={"content": response.output, "role": "assistant"}
+                index=0, message={"content": output_content(response.output), "role": "assistant"}
             ),
             event_logger,
         )
