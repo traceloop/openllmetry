@@ -2,6 +2,7 @@
 
 import logging
 import types
+import weakref
 from typing import Collection
 
 from opentelemetry import context as context_api
@@ -58,6 +59,11 @@ WRAPPED_METHODS = [
 
 def is_streaming_response(response):
     return isinstance(response, types.GeneratorType)
+
+
+def _end_span(span):
+    if span.is_recording():
+        span.end()
 
 
 def _build_from_streaming_response(span, event_logger, response):
@@ -152,7 +158,13 @@ def _wrap(
 
     if response:
         if is_streaming_response(response):
-            return _build_from_streaming_response(span, event_logger, response)
+            stream = _build_from_streaming_response(span, event_logger, response)
+            # A caller that never iterates the stream leaves the generator's
+            # finally unrun, and the span open with it. Ending the span when the
+            # generator is collected covers that path; a span that already ended
+            # is left alone.
+            weakref.finalize(stream, _end_span, span)
+            return stream
         else:
             _handle_response(span, event_logger, response)
 
