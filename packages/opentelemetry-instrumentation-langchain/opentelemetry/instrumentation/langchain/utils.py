@@ -20,20 +20,44 @@ EVENT_ATTRIBUTES = {GenAIAttributes.GEN_AI_PROVIDER_NAME: "langchain"}
 
 
 class CallbackFilteredJSONEncoder(json.JSONEncoder):
+    @classmethod
+    def _strip_callbacks(cls, o, _seen=None):
+        if isinstance(o, (dict, list, tuple)):
+            obj_id = id(o)
+            if _seen is None:
+                _seen = set()
+            if obj_id in _seen:
+                return o
+            _seen.add(obj_id)
+            try:
+                if isinstance(o, dict):
+                    return {
+                        k: cls._strip_callbacks(v, _seen)
+                        for k, v in o.items()
+                        if k != "callbacks"
+                    }
+                if isinstance(o, list):
+                    return [cls._strip_callbacks(item, _seen) for item in o]
+                return tuple(cls._strip_callbacks(item, _seen) for item in o)
+            finally:
+                _seen.remove(obj_id)
+        return o
+
+    def iterencode(self, o, _one_shot=False):
+        return super().iterencode(self._strip_callbacks(o), _one_shot=_one_shot)
+
     def default(self, o):
         if isinstance(o, dict):
-            if "callbacks" in o:
-                del o["callbacks"]
-                return o
+            return self._strip_callbacks(o)
 
-        if dataclasses.is_dataclass(o):
-            return dataclasses.asdict(o)
+        if dataclasses.is_dataclass(o) and not isinstance(o, type):
+            return self._strip_callbacks(dataclasses.asdict(o))
 
         if hasattr(o, "to_json"):
-            return o.to_json()
+            return self._strip_callbacks(o.to_json())
 
         if isinstance(o, BaseModel) and hasattr(o, "model_dump"):
-            return o.model_dump()
+            return self._strip_callbacks(o.model_dump())
 
         if isinstance(o, datetime.datetime):
             return o.isoformat()
