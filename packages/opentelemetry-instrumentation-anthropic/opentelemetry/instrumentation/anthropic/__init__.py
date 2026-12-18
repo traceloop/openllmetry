@@ -63,6 +63,12 @@ logger = logging.getLogger(__name__)
 
 _instruments = ("anthropic >= 0.3.11",)
 
+# anthropic >= 1.14 reads this once per client, when the client is constructed,
+# and emits its own span when it is not "false". That span carries the same
+# usage as the one this instrumentation reports, so cost dashboards count every
+# call twice.
+_NATIVE_TRACING_ENV = "ANTHROPIC_OPEN_TELEMETRY"
+
 _instrumented = False
 
 WRAPPED_METHODS = [
@@ -818,6 +824,11 @@ def is_metrics_enabled() -> bool:
 class AnthropicInstrumentor(BaseInstrumentor):
     """An instrumentor for Anthropic's client library."""
 
+    # Whether instrument() is what put the native-tracing default into the
+    # environment. A class attribute: BaseInstrumentor returns a singleton, so
+    # constructing the instrumentor again must not forget this.
+    _native_tracing_disabled = False
+
     def __init__(
         self,
         enrich_token_usage: bool = False,
@@ -858,9 +869,34 @@ class AnthropicInstrumentor(BaseInstrumentor):
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
 
+    def _restore_native_tracing_default(self):
+        if self._native_tracing_disabled:
+            if os.environ.get(_NATIVE_TRACING_ENV) == "false":
+                os.environ.pop(_NATIVE_TRACING_ENV, None)
+            self._native_tracing_disabled = False
+
     def _instrument(self, **kwargs):
         global _instrumented
         _instrumented = True
+
+        # anthropic >= 1.14 emits its own span per API call when a client is
+        # constructed while a global tracer provider is registered. That span
+        # carries the same usage as the one this instrumentation creates, so cost
+        # dashboards count every call twice. The SDK resolves the variable once
+        # per client, so the default has to be in place before clients exist;
+        # setdefault leaves an explicit user setting alone.
+        if _NATIVE_TRACING_ENV not in os.environ:
+            os.environ[_NATIVE_TRACING_ENV] = "false"
+            self._native_tracing_disabled = True
+
+        try:
+            self._install_wrappers(**kwargs)
+        except Exception:
+            _instrumented = False
+            self._restore_native_tracing_default()
+            raise
+
+    def _install_wrappers(self, **kwargs):
         tracer_provider = kwargs.get("tracer_provider")
         tracer = get_tracer(__name__, __version__, tracer_provider)
 
@@ -948,6 +984,13 @@ class AnthropicInstrumentor(BaseInstrumentor):
     def _uninstrument(self, **kwargs):
         global _instrumented
         _instrumented = False
+
+        # Put the environment back the way we found it, so that a client built
+        # after uninstrument() gets the SDK's native tracing again. Only the
+        # default this instrumentor wrote is removed; a value that was already
+        # there, including an explicit "false", stays.
+        self._restore_native_tracing_default()
+
         for wrapped_method in WRAPPED_METHODS:
             wrap_package = wrapped_method.get("package")
             wrap_object = wrapped_method.get("object")
