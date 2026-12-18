@@ -195,6 +195,9 @@ async def aset_input_attributes(span, kwargs):
             )
 
         output_format = kwargs.get("output_format")
+        output_config = kwargs.get("output_config")
+        if not output_format and isinstance(output_config, dict):
+            output_format = output_config.get("format")
         if output_format and isinstance(output_format, dict):
             if output_format.get("type") == "json_schema":
                 schema = output_format.get("schema")
