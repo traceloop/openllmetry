@@ -24,6 +24,7 @@ class AgnoAsyncStream(ObjectProxy):
         start_time,
         duration_histogram: Histogram = None,
         token_histogram: Histogram = None,
+        span_kind: str = TraceloopSpanKindValues.AGENT.value,
     ):
         super().__init__(response)
 
@@ -32,6 +33,7 @@ class AgnoAsyncStream(ObjectProxy):
         self._self_start_time = start_time
         self._self_duration_histogram = duration_histogram
         self._self_token_histogram = token_histogram
+        self._self_span_kind = span_kind
         self._self_events = []
         self._self_final_result = None
         self._self_instrumentation_completed = False
@@ -104,7 +106,7 @@ class AgnoAsyncStream(ObjectProxy):
                     duration,
                     attributes={
                         GenAIAttributes.GEN_AI_SYSTEM: "agno",
-                        SpanAttributes.TRACELOOP_SPAN_KIND: TraceloopSpanKindValues.AGENT.value,
+                        SpanAttributes.TRACELOOP_SPAN_KIND: self._self_span_kind,
                     },
                 )
 
@@ -127,6 +129,7 @@ class AgnoStream(ObjectProxy):
         start_time,
         duration_histogram: Histogram = None,
         token_histogram: Histogram = None,
+        span_kind: str = TraceloopSpanKindValues.AGENT.value,
     ):
         super().__init__(response)
 
@@ -135,6 +138,7 @@ class AgnoStream(ObjectProxy):
         self._self_start_time = start_time
         self._self_duration_histogram = duration_histogram
         self._self_token_histogram = token_histogram
+        self._self_span_kind = span_kind
         self._self_events = []
         self._self_final_result = None
         self._self_instrumentation_completed = False
@@ -207,7 +211,7 @@ class AgnoStream(ObjectProxy):
                     duration,
                     attributes={
                         GenAIAttributes.GEN_AI_SYSTEM: "agno",
-                        SpanAttributes.TRACELOOP_SPAN_KIND: TraceloopSpanKindValues.AGENT.value,
+                        SpanAttributes.TRACELOOP_SPAN_KIND: self._self_span_kind,
                     },
                 )
 
