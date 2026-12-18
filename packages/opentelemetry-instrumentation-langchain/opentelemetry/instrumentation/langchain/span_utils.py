@@ -68,7 +68,7 @@ def _message_type_to_role(message_type: str) -> str:
         return "user"
     elif message_type == "system":
         return "system"
-    elif message_type == "ai":
+    elif message_type in ("ai", "AIMessageChunk"):
         return "assistant"
     elif message_type == "tool":
         return "tool"
