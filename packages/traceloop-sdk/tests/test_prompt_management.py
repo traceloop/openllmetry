@@ -430,4 +430,3 @@ def test_render_messages_with_multimodal_text_missing_variable():
 
     with pytest.raises(Exception, match="Input variables: style are missing"):
         PromptRegistryClient().render_messages(prompt_version, subject="cat")
-        
