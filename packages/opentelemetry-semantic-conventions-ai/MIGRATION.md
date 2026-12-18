@@ -35,6 +35,7 @@ span.set_attribute(GenAIAttributes.GEN_AI_SYSTEM, "openai")
 | `SpanAttributes.LLM_USAGE_COMPLETION_TOKENS` | `GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS` |
 | `SpanAttributes.LLM_USAGE_PROMPT_TOKENS` | `GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS` |
 | `SpanAttributes.LLM_TOKEN_TYPE` | `GenAIAttributes.GEN_AI_TOKEN_TYPE` |
+| `SpanAttributes.LLM_USAGE_TOKEN_TYPE` | `GenAIAttributes.GEN_AI_TOKEN_TYPE` |
 | `SpanAttributes.LLM_REQUEST_FUNCTIONS` | `GenAIAttributes.GEN_AI_TOOL_DEFINITIONS` |
 | `SpanAttributes.LLM_PROMPTS` | `GenAIAttributes.GEN_AI_PROMPT` |
 | `SpanAttributes.LLM_COMPLETIONS` | `GenAIAttributes.GEN_AI_COMPLETION` |
@@ -44,6 +45,11 @@ span.set_attribute(GenAIAttributes.GEN_AI_SYSTEM, "openai")
 > **Note on `LLM_REQUEST_TYPE`**: The old `LLMRequestTypeValues` enum is replaced by
 > `GenAiOperationNameValues` from upstream, or by `GenAICustomOperationName` for
 > project-specific operation names.
+
+> **Note on `LLM_USAGE_TOKEN_TYPE`**: The token type on the `gen_ai.client.token.usage`
+> histogram is `gen_ai.token.type` in the spec. `SpanAttributes.GEN_AI_USAGE_TOKEN_TYPE`
+> (`gen_ai.usage.token_type`) is still defined, but a series keyed on it does not join the
+> ones the other instrumentations record.
 
 ---
 
@@ -76,7 +82,6 @@ span.set_attribute(SpanAttributes.GEN_AI_IS_STREAMING, True)
 | `SpanAttributes.LLM_RESPONSE_STOP_REASON` | `SpanAttributes.GEN_AI_RESPONSE_STOP_REASON` |
 | `SpanAttributes.LLM_CONTENT_COMPLETION_CHUNK` | `SpanAttributes.GEN_AI_CONTENT_COMPLETION_CHUNK` |
 | `SpanAttributes.LLM_USAGE_REASONING_TOKENS` | `SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS` |
-| `SpanAttributes.LLM_USAGE_TOKEN_TYPE` | `SpanAttributes.GEN_AI_USAGE_TOKEN_TYPE` |
 | `SpanAttributes.LLM_USAGE_CACHE_CREATION_INPUT_TOKENS` | `SpanAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS` ¹ |
 | `SpanAttributes.LLM_USAGE_CACHE_READ_INPUT_TOKENS` | `SpanAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS` ¹ |
 | `SpanAttributes.LLM_REQUEST_STRUCTURED_OUTPUT_SCHEMA` | `SpanAttributes.GEN_AI_REQUEST_STRUCTURED_OUTPUT_SCHEMA` |
