@@ -13,6 +13,7 @@ from traceloop.sdk.decorators.base import (
     entity_method,
 )
 from traceloop.sdk.guardrail.model import Guard, InputMapper
+from traceloop.sdk.utils import is_coroutine_function
 from traceloop.sdk.guardrail.on_failure import OnFailureInput, resolve_on_failure
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -94,7 +95,7 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
                 finally:
                     _safe_detach(token)
             return gen_wrapper
-        elif inspect.iscoroutinefunction(fn):
+        elif is_coroutine_function(fn):
             @wraps(fn)
             async def async_wrapper(*args, **kwargs):
                 token = set_conversation_id(conversation_id)
@@ -320,7 +321,7 @@ def guardrail(
     guards_list = list(guards)
 
     def decorator(func: Callable[_P, _R]) -> Callable[_P, _R]:
-        is_async = inspect.iscoroutinefunction(func)
+        is_async = is_coroutine_function(func)
 
         if is_async:
             @wraps(func)
