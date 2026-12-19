@@ -1,4 +1,5 @@
 import pytest
+from unittest import mock
 from unittest.mock import MagicMock
 from pydantic import BaseModel
 
@@ -28,9 +29,8 @@ class StubLLM(BaseLLM):
 @pytest.fixture
 def mock_instrumentor():
     instrumentor = CrewAIInstrumentor()
-    instrumentor.instrument = MagicMock()
-    instrumentor.uninstrument = MagicMock()
-    return instrumentor
+    with mock.patch.object(instrumentor, "instrument"), mock.patch.object(instrumentor, "uninstrument"):
+        yield instrumentor
 
 
 @pytest.fixture

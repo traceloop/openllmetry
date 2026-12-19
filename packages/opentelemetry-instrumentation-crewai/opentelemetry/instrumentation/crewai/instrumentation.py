@@ -16,6 +16,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GenAiOperationNameValues,
     GenAiSystemValues,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import GenAISystem, SpanAttributes, TraceloopSpanKindValues, Meters
 from .crewai_span_attributes import CrewAISpanAttributes, set_span_attribute
 from .utils import _messages_to_otel_input, _response_to_otel_output
@@ -135,6 +136,7 @@ def wrap_kickoff(tracer: Tracer, duration_histogram: Histogram, token_histogram:
             return result
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
+            span.set_attribute(ERROR_TYPE, type(ex).__name__)
             raise
 
 
@@ -186,6 +188,7 @@ def wrap_agent_execute_task(tracer, duration_histogram, token_histogram, wrapped
             return result
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
+            span.set_attribute(ERROR_TYPE, type(ex).__name__)
             raise
 
 
@@ -210,6 +213,7 @@ def wrap_task_execute(tracer, duration_histogram, token_histogram, wrapped, inst
             return result
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
+            span.set_attribute(ERROR_TYPE, type(ex).__name__)
             raise
 
 
@@ -242,6 +246,7 @@ def wrap_llm_call(tracer, duration_histogram, token_histogram, wrapped, instance
             return result
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
+            span.set_attribute(ERROR_TYPE, type(ex).__name__)
             raise
 
 
