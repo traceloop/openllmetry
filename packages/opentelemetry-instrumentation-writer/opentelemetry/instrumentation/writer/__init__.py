@@ -376,6 +376,7 @@ def _wrap(
 
         if span.is_recording():
             span.set_attribute(ERROR_TYPE, type(ex).__name__)
+            span.record_exception(ex)
             span.set_status(Status(StatusCode.ERROR))
 
         span.end()
@@ -478,6 +479,7 @@ async def _awrap(
 
         if span.is_recording():
             span.set_attribute(ERROR_TYPE, type(ex).__name__)
+            span.record_exception(ex)
             span.set_status(Status(StatusCode.ERROR))
 
         span.end()
