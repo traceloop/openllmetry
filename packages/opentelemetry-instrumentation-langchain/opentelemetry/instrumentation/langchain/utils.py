@@ -70,14 +70,15 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
                         )
                     )
             elif isinstance(obj, list):
-                copy = [None] * len(obj)
+                items = list(obj)
+                copy = [None] * len(items)
                 memo[obj_id] = copy
                 setter(copy)
-                for idx in range(len(obj) - 1, -1, -1):
+                for idx in range(len(items) - 1, -1, -1):
                     stack.append(
                         (
                             "visit",
-                            obj[idx],
+                            items[idx],
                             lambda val, lst=copy, i=idx: lst.__setitem__(i, val),
                         )
                     )
@@ -86,13 +87,14 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
                     setter(obj)
                     continue
                 in_progress_tuples.add(obj_id)
-                buf = [None] * len(obj)
+                items = list(obj)
+                buf = [None] * len(items)
                 stack.append(("finalize_tuple", obj_id, buf, setter))
-                for idx in range(len(obj) - 1, -1, -1):
+                for idx in range(len(items) - 1, -1, -1):
                     stack.append(
                         (
                             "visit",
-                            obj[idx],
+                            items[idx],
                             lambda val, lst=buf, i=idx: lst.__setitem__(i, val),
                         )
                     )
