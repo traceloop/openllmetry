@@ -3,12 +3,10 @@
 from types import SimpleNamespace
 
 import pytest
-from opentelemetry.instrumentation.crewai.instrumentation import (
-    wrap_agent_execute_task,
-    wrap_kickoff,
-    wrap_llm_call,
-    wrap_task_execute,
-)
+from crewai import Agent, Crew, Task
+from crewai.llms.base_llm import BaseLLM
+from opentelemetry.instrumentation.crewai import CrewAIInstrumentor
+from opentelemetry.instrumentation.crewai.instrumentation import wrap_llm_call
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -16,11 +14,45 @@ from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import StatusCode
 
 
+class FailingLLM(BaseLLM):
+    """LLM whose calls fail before any provider request is made."""
+
+    def call(self, *args, **kwargs):
+        raise RuntimeError("llm boom")
+
+
 def _tracer_and_exporter():
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    return provider.get_tracer(__name__), exporter
+    return provider, exporter
+
+
+def test_failed_crew_records_error_type():
+    provider, exporter = _tracer_and_exporter()
+    instrumentor = CrewAIInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    try:
+        agent = Agent(
+            role="Researcher",
+            goal="Find facts",
+            backstory="Careful.",
+            llm=FailingLLM(model="stub-model"),
+        )
+        task = Task(description="Find one fact", expected_output="A fact", agent=agent)
+        crew = Crew(agents=[agent], tasks=[task], tracing=False)
+        with pytest.raises(RuntimeError):
+            crew.kickoff()
+    finally:
+        instrumentor.uninstrument()
+
+    error_spans = [span for span in exporter.get_finished_spans() if span.status.status_code is StatusCode.ERROR]
+    names = {span.name for span in error_spans}
+    assert "crewai.workflow" in names
+    assert any(name.endswith(".agent") for name in names)
+    assert any(name.endswith(".task") for name in names)
+    for span in error_spans:
+        assert span.attributes[ERROR_TYPE] == "RuntimeError"
 
 
 def _failing(error):
@@ -30,40 +62,13 @@ def _failing(error):
     return call
 
 
-def _assert_error_span(exporter, name, error_type):
-    (span,) = exporter.get_finished_spans()
-    assert span.name == name
-    assert span.status.status_code is StatusCode.ERROR
-    assert span.attributes[ERROR_TYPE] == error_type
-
-
-def test_failed_kickoff_records_error_type():
-    tracer, exporter = _tracer_and_exporter()
-    wrapper = wrap_kickoff(tracer, None, None)
-    with pytest.raises(RuntimeError):
-        wrapper(_failing(RuntimeError("boom")), SimpleNamespace(), (), {})
-    _assert_error_span(exporter, "crewai.workflow", "RuntimeError")
-
-
-def test_failed_agent_execute_task_records_error_type():
-    tracer, exporter = _tracer_and_exporter()
-    wrapper = wrap_agent_execute_task(tracer, None, None)
-    with pytest.raises(RuntimeError):
-        wrapper(_failing(RuntimeError("boom")), SimpleNamespace(), (), {})
-    _assert_error_span(exporter, "agent.agent", "RuntimeError")
-
-
-def test_failed_task_execute_records_error_type():
-    tracer, exporter = _tracer_and_exporter()
-    wrapper = wrap_task_execute(tracer, None, None)
-    with pytest.raises(RuntimeError):
-        wrapper(_failing(RuntimeError("boom")), SimpleNamespace(), (), {})
-    _assert_error_span(exporter, "task.task", "RuntimeError")
-
-
 def test_failed_llm_call_records_error_type():
-    tracer, exporter = _tracer_and_exporter()
-    wrapper = wrap_llm_call(tracer, None, None)
+    provider, exporter = _tracer_and_exporter()
+    wrapper = wrap_llm_call(provider.get_tracer(__name__), None, None)
     with pytest.raises(RuntimeError):
         wrapper(_failing(RuntimeError("boom")), SimpleNamespace(), (), {})
-    _assert_error_span(exporter, "llm.llm", "RuntimeError")
+
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "llm.llm"
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "RuntimeError"
