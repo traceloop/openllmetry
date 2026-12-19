@@ -6,6 +6,7 @@ import time
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.agno.utils import dont_throw, should_send_prompts
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 from opentelemetry.trace import SpanKind
 from opentelemetry.trace.status import Status, StatusCode
@@ -78,6 +79,7 @@ class _FunctionCallExecuteWrapper:
             except Exception as e:
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
+                span.set_attribute(ERROR_TYPE, type(e).__name__)
                 raise
 
 
@@ -148,4 +150,5 @@ class _FunctionCallAExecuteWrapper:
             except Exception as e:
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
+                span.set_attribute(ERROR_TYPE, type(e).__name__)
                 raise
