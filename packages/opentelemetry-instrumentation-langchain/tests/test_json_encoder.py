@@ -83,3 +83,42 @@ def test_non_basemodel_with_dict_attribute_is_not_called():
 
     result = json.dumps(HasDictDataAttribute(), cls=CallbackFilteredJSONEncoder)
     assert isinstance(json.loads(result), str)
+
+
+def test_strip_callbacks_reuses_memo_for_aliased_dag():
+    node = {"callbacks": ["cb"], "leaf": 1}
+    for _ in range(30):
+        node = {"callbacks": ["cb"], "left": node, "right": node}
+
+    stripped = CallbackFilteredJSONEncoder._strip_callbacks(node)
+    assert "callbacks" not in stripped
+    assert stripped["left"] is stripped["right"]
+
+
+def test_strip_callbacks_preserves_circular_reference_error():
+    cyclic = {"callbacks": ["cb"]}
+    cyclic["self"] = cyclic
+
+    try:
+        json.dumps(cyclic, cls=CallbackFilteredJSONEncoder)
+        raise AssertionError("Expected ValueError for circular reference")
+    except ValueError:
+        pass
+
+
+def test_strip_callbacks_handles_deep_nesting_without_recursion_error():
+    depth = 1500
+    root = {"callbacks": ["cb"], "value": 42}
+    curr = root
+    for _ in range(depth):
+        nxt = {"callbacks": ["cb"]}
+        curr["child"] = nxt
+        curr = nxt
+
+    stripped = CallbackFilteredJSONEncoder._strip_callbacks(root)
+    node = stripped
+    for _ in range(depth):
+        assert "callbacks" not in node
+        node = node["child"]
+    assert "callbacks" not in node
+
