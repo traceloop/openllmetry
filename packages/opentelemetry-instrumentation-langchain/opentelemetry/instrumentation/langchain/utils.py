@@ -20,20 +20,100 @@ EVENT_ATTRIBUTES = {GenAIAttributes.GEN_AI_PROVIDER_NAME: "langchain"}
 
 
 class CallbackFilteredJSONEncoder(json.JSONEncoder):
+    @classmethod
+    def _strip_callbacks(cls, o):
+        if not isinstance(o, (dict, list, tuple)):
+            return o
+
+        memo = {}
+        in_progress_tuples = set()
+        root_holder = [None]
+
+        def assign_root(val):
+            root_holder[0] = val
+
+        stack = [("visit", o, assign_root)]
+
+        while stack:
+            frame = stack.pop()
+            kind = frame[0]
+
+            if kind == "finalize_tuple":
+                _, orig_id, buf, setter = frame
+                result = tuple(buf)
+                in_progress_tuples.discard(orig_id)
+                memo[orig_id] = result
+                setter(result)
+                continue
+
+            _, obj, setter = frame
+            if not isinstance(obj, (dict, list, tuple)):
+                setter(obj)
+                continue
+
+            obj_id = id(obj)
+            if obj_id in memo:
+                setter(memo[obj_id])
+                continue
+
+            if isinstance(obj, dict):
+                copy = {}
+                memo[obj_id] = copy
+                setter(copy)
+                items = [(k, v) for k, v in obj.items() if k != "callbacks"]
+                for k, v in reversed(items):
+                    stack.append(
+                        (
+                            "visit",
+                            v,
+                            lambda val, d=copy, key=k: d.__setitem__(key, val),
+                        )
+                    )
+            elif isinstance(obj, list):
+                copy = [None] * len(obj)
+                memo[obj_id] = copy
+                setter(copy)
+                for idx in range(len(obj) - 1, -1, -1):
+                    stack.append(
+                        (
+                            "visit",
+                            obj[idx],
+                            lambda val, lst=copy, i=idx: lst.__setitem__(i, val),
+                        )
+                    )
+            else:
+                if obj_id in in_progress_tuples:
+                    setter(obj)
+                    continue
+                in_progress_tuples.add(obj_id)
+                buf = [None] * len(obj)
+                stack.append(("finalize_tuple", obj_id, buf, setter))
+                for idx in range(len(obj) - 1, -1, -1):
+                    stack.append(
+                        (
+                            "visit",
+                            obj[idx],
+                            lambda val, lst=buf, i=idx: lst.__setitem__(i, val),
+                        )
+                    )
+
+        return root_holder[0]
+
+    def iterencode(self, o, _one_shot=False):
+        return super().iterencode(self._strip_callbacks(o), _one_shot=_one_shot)
+
     def default(self, o):
         if isinstance(o, dict):
-            if "callbacks" in o:
-                del o["callbacks"]
-                return o
+            return self._strip_callbacks(o)
 
-        if dataclasses.is_dataclass(o):
-            return dataclasses.asdict(o)
+        if dataclasses.is_dataclass(o) and not isinstance(o, type):
+            return self._strip_callbacks(dataclasses.asdict(o))
 
         if hasattr(o, "to_json"):
-            return o.to_json()
+            return self._strip_callbacks(o.to_json())
 
         if isinstance(o, BaseModel) and hasattr(o, "model_dump"):
-            return o.model_dump()
+            return self._strip_callbacks(o.model_dump())
 
         if isinstance(o, datetime.datetime):
             return o.isoformat()
