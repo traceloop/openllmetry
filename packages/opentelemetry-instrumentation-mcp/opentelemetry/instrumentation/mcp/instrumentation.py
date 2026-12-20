@@ -49,7 +49,7 @@ def _is_suppressed() -> bool:
 
 @dataclass
 class _SessionEntry:
-    """One task's open `mcp.client.session` span on a FastMCP client.
+    """One task's FastMCP session, with no span for suppressed entries.
 
     FastMCP's Client is reentrant: nested `async with client` reuses one
     session, so only the outermost entry owns the span and `depth` counts
@@ -302,7 +302,11 @@ class McpInstrumentor(BaseInstrumentor):
             # Keep nested enters balanced above so their exit cannot end an
             # existing outer span. Suppression prevents starting a new one.
             if _is_suppressed():
-                return await wrapped(*args, **kwargs)
+                result = await wrapped(*args, **kwargs)
+                # Record successful entry even without a span. Otherwise its
+                # exit could claim a finished task's still-open session.
+                _client_sessions.setdefault(instance, {})[key] = _SessionEntry(None, None)
+                return result
 
             # Open a root span for the MCP client session and make it current.
             # Guarded, because all of it is this instrumentation's own work: if
@@ -368,6 +372,11 @@ class McpInstrumentor(BaseInstrumentor):
                 # Entered in a task that has since finished, or not at all (the
                 # span failed to open): then there is no span of ours to end.
                 key, entry = _finished_task_entry(sessions)
+            if entry is not None and entry.span is None:
+                entry.depth -= 1
+                if entry.depth == 0:
+                    sessions.pop(key, None)
+                return await wrapped(*args, **kwargs)
             try:
                 # Call the original method first. Its failure reaches the caller:
                 # swallowing it would report a clean teardown for a dead transport.
