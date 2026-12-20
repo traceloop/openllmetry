@@ -482,7 +482,8 @@ async def test_real_fastmcp_concurrent_tasks_share_one_client(span_exporter, cap
 
 
 @pytest.mark.parametrize("key", [_SUPPRESS_INSTRUMENTATION_KEY, SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY])
-async def test_suppressed_entry_preserves_finished_tasks_span(span_exporter, tracer_provider, key):
+@pytest.mark.parametrize("separate_tasks", [False, True])
+async def test_suppressed_entry_preserves_finished_tasks_span(span_exporter, tracer_provider, key, separate_tasks):
     instrumentor = McpInstrumentor()
     tracer = tracer_provider.get_tracer(__name__)
     client = _Client()
@@ -490,10 +491,16 @@ async def test_suppressed_entry_preserves_finished_tasks_span(span_exporter, tra
     try:
         token = context.attach(context.set_value(key, True))
         try:
-            await _enter(instrumentor, tracer, client)
+            if separate_tasks:
+                await asyncio.create_task(_enter(instrumentor, tracer, client))
+            else:
+                await _enter(instrumentor, tracer, client)
         finally:
             context.detach(token)
-        await _exit(instrumentor, tracer, client)
+        if separate_tasks:
+            await asyncio.create_task(_exit(instrumentor, tracer, client))
+        else:
+            await _exit(instrumentor, tracer, client)
         assert not _session_spans(span_exporter)
     finally:
         await _exit(instrumentor, tracer, client)

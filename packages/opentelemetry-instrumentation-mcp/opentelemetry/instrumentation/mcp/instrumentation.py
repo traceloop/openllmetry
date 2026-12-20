@@ -81,7 +81,9 @@ def _finished_task_entry(sessions):
     __aexit__ need not: pytest-asyncio runs a fixture's setup and teardown in
     separate tasks. The enter's task is then done by the time of the exit.
     """
-    for key, entry in sessions.items():
+    # A separate teardown task may have to unwind several completed
+    # setup tasks. Match the most recent entry first, like nested exits.
+    for key, entry in reversed(sessions.items()):
         if key is not None and key.done():
             return key, entry
     return None, None
