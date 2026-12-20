@@ -48,3 +48,25 @@ def test_explicit_custom_llm_provider_is_normalized():
 
 def test_bare_model_falls_back_to_litellm():
     assert _resolve_provider_from_kwargs({"model": "gpt-3.5-turbo"}) == "litellm"
+
+
+@pytest.mark.parametrize(
+    "model,expected",
+    [
+        ("anthropic/claude-x", "anthropic"),
+        ("bedrock/anthropic.claude-3", _Provider.AWS_BEDROCK.value),
+        ("vertex_ai/gemini-1.5-pro", _Provider.GCP_VERTEX_AI.value),
+        ("gpt-3.5-turbo", "litellm"),
+    ],
+)
+def test_provider_resolution_from_positional_model(model, expected):
+    assert _resolve_provider_from_kwargs({}, (model,)) == expected
+
+
+def test_explicit_custom_llm_provider_overrides_positional_model():
+    assert (
+        _resolve_provider_from_kwargs(
+            {"custom_llm_provider": "bedrock"}, ("anthropic/claude-x",)
+        )
+        == _Provider.AWS_BEDROCK.value
+    )
