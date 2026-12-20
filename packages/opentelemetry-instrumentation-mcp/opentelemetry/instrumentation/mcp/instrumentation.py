@@ -645,7 +645,8 @@ def _inject_trace_context(request):
         from mcp.types import RequestParams
 
         params = getattr(request, "params", None)
-        if params is None:
+        needs_params = params is None
+        if needs_params:
             # ping and the un-paginated list calls send params=None. Create the
             # params type the request declares, so it still serializes as its
             # own type and there is a _meta to write into.
@@ -656,7 +657,6 @@ def _inject_trace_context(request):
                 RequestParams,
             )
             params = params_type()
-            request.params = params
         # The MCP SDK only fills _meta when a progress_callback is passed, so an
         # ordinary call has none: create it, and otherwise merge into the
         # existing one (progressToken). Meta allows extra fields.
@@ -664,6 +664,9 @@ def _inject_trace_context(request):
             params.meta = RequestParams.Meta()
         for key, value in carrier.items():
             setattr(params.meta, key, value)
+        if needs_params:
+            # Leave params absent if creating or populating metadata failed.
+            request.params = params
 
 
 def serialize(request, depth=0, max_depth=4):

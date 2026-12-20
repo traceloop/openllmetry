@@ -3,7 +3,12 @@
 import pytest
 from mcp.types import (
     ClientRequest,
+    ListPromptsRequest,
+    ListResourcesRequest,
+    ListResourceTemplatesRequest,
+    ListRootsRequest,
     ListToolsRequest,
+    ServerRequest,
     PaginatedRequestParams,
     PingRequest,
     RequestParams,
@@ -20,30 +25,45 @@ def _wire(request):
     return request.root.model_dump(by_alias=True, exclude_none=True)
 
 
+@pytest.mark.parametrize(
+    "wrapper, model, expected",
+    [
+        (ClientRequest, PingRequest, RequestParams),
+        (ClientRequest, ListToolsRequest, PaginatedRequestParams),
+        (ClientRequest, ListPromptsRequest, PaginatedRequestParams),
+        (ClientRequest, ListResourcesRequest, PaginatedRequestParams),
+        (ClientRequest, ListResourceTemplatesRequest, PaginatedRequestParams),
+        (ServerRequest, ListRootsRequest, RequestParams),
+    ],
+)
 @pytest.mark.asyncio
-async def test_ping_without_params_propagates_context(tracer_provider):
+async def test_without_params_propagates_context(tracer_provider, wrapper, model, expected):
+    tracer = tracer_provider.get_tracer(__name__)
+    send_request = McpInstrumentor().patch_mcp_client(tracer)
+    request = wrapper(model(params=None))
+
+    with tracer.start_as_current_span("caller"):
+        await send_request(_wrapped, None, (request,), {})
+
+    assert type(request.root.params) is expected
+    assert _wire(request)["params"]["_meta"]["traceparent"]
+
+
+@pytest.mark.asyncio
+async def test_failed_meta_creation_keeps_params_absent(tracer_provider, monkeypatch):
     tracer = tracer_provider.get_tracer(__name__)
     send_request = McpInstrumentor().patch_mcp_client(tracer)
     request = ClientRequest(PingRequest())
 
+    def fail():
+        raise RuntimeError("cannot create metadata")
+
+    monkeypatch.setattr(RequestParams, "Meta", fail)
     with tracer.start_as_current_span("caller"):
         await send_request(_wrapped, None, (request,), {})
 
-    assert isinstance(request.root.params, RequestParams)
-    assert _wire(request)["params"]["_meta"]["traceparent"]
-
-
-@pytest.mark.asyncio
-async def test_list_tools_without_params_propagates_context(tracer_provider):
-    tracer = tracer_provider.get_tracer(__name__)
-    send_request = McpInstrumentor().patch_mcp_client(tracer)
-    request = ClientRequest(ListToolsRequest(params=None))
-
-    with tracer.start_as_current_span("caller"):
-        await send_request(_wrapped, None, (request,), {})
-
-    assert isinstance(request.root.params, PaginatedRequestParams)
-    assert _wire(request)["params"]["_meta"]["traceparent"]
+    assert request.root.params is None
+    assert "params" not in _wire(request)
 
 
 @pytest.mark.asyncio
