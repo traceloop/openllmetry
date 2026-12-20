@@ -26,6 +26,7 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
             return o
 
         memo = {}
+        keepalive = []
         in_progress_tuples = set()
         root_holder = [None]
 
@@ -55,6 +56,7 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
             if obj_id in memo:
                 setter(memo[obj_id])
                 continue
+            keepalive.append(obj)
 
             if isinstance(obj, dict):
                 copy = {}
