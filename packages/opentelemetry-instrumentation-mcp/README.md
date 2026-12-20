@@ -32,6 +32,8 @@ To disable logging, set the `TRACELOOP_TRACE_CONTENT` environment variable to `f
 TRACELOOP_TRACE_CONTENT=false
 ```
 
+Regardless of `TRACELOOP_TRACE_CONTENT`, `mcp.resource.uri` always strips URI userinfo, query parameters, and fragments before recording (for example, `db://t?id=5` is recorded as `db://t`) so credentials or signed-URL tokens in resource URIs are never leaked. Consequently, the recorded attribute may not equal the full raw resource URI.
+
 ## Diagnostics
 
 A failure inside this instrumentation never reaches your application: the traced call still goes out, and its result -- or its own exception -- is what the caller sees. Such a failure is logged at `WARNING` on the `opentelemetry.instrumentation.mcp` logger, with the stack at `DEBUG`.

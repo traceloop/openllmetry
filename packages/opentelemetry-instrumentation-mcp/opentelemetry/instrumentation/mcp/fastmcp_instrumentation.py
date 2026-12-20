@@ -156,13 +156,13 @@ class FastMCPInstrumentor:
                     SpanAttributes.TRACELOOP_SPAN_KIND, TraceloopSpanKindValues.TOOL.value
                 )
                 tool_span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_NAME, entity_name)
-                mcp_span.set_attribute(MCP_METHOD_NAME, "tools/call")
-                tool_span.set_attribute(MCP_METHOD_NAME, "tools/call")
-                tool_span.set_attribute(
-                    GEN_AI_OPERATION_NAME, GenAiOperationNameValues.EXECUTE_TOOL.value
-                )
-                if tool_key:
-                    tool_span.set_attribute(GEN_AI_TOOL_NAME, tool_key)
+                for span in (mcp_span, tool_span):
+                    span.set_attribute(MCP_METHOD_NAME, "tools/call")
+                    span.set_attribute(
+                        GEN_AI_OPERATION_NAME, GenAiOperationNameValues.EXECUTE_TOOL.value
+                    )
+                    if tool_key:
+                        span.set_attribute(GEN_AI_TOOL_NAME, tool_key)
                 if server_name:
                     mcp_span.set_attribute(SpanAttributes.TRACELOOP_WORKFLOW_NAME, server_name)
                     tool_span.set_attribute(SpanAttributes.TRACELOOP_WORKFLOW_NAME, server_name)

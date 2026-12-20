@@ -71,9 +71,6 @@ def apply_request_semconv(span: Any, method: Optional[str], params: Any) -> None
             span.set_attribute(GEN_AI_PROMPT_NAME, str(prompt_name))
         return
 
-    if method == "sampling/createMessage":
-        span.set_attribute(GEN_AI_OPERATION_NAME, GenAiOperationNameValues.CHAT.value)
-
 
 def apply_response_semconv(span: Any, method: Optional[str], result: Any) -> None:
     """Attach OpenTelemetry MCP / GenAI response attributes onto `span`."""

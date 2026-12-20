@@ -93,6 +93,8 @@ async def test_upstream_semconv_attributes_and_content_modes(span_exporter, monk
 
     server_mcp_span = next(s for s in spans if s.name == "mcp.server")
     assert server_mcp_span.attributes[MCP_METHOD_NAME] == "tools/call"
+    assert server_mcp_span.attributes[GEN_AI_OPERATION_NAME] == "execute_tool"
+    assert server_mcp_span.attributes[GEN_AI_TOOL_NAME] == "summarize_note"
 
     resource_span = next(s for s in spans if s.name == "resources/read.mcp")
     assert resource_span.attributes[MCP_METHOD_NAME] == "resources/read"
@@ -104,7 +106,7 @@ async def test_upstream_semconv_attributes_and_content_modes(span_exporter, monk
 
     sampling_span = next(s for s in spans if s.name == "sampling/createMessage.mcp")
     assert sampling_span.attributes[MCP_METHOD_NAME] == "sampling/createMessage"
-    assert sampling_span.attributes[GEN_AI_OPERATION_NAME] == "chat"
+    assert GEN_AI_OPERATION_NAME not in sampling_span.attributes
 
     recorded = _all_recorded_text(span_exporter)
     secrets = (
