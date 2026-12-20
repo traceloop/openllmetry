@@ -59,3 +59,32 @@ async def test_aembedding(instrument_legacy, span_exporter):
     spans = span_exporter.get_finished_spans()
     assert [span.name for span in spans] == ["litellm.embeddings"]
     assert spans[0].attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == _EMBEDDINGS
+
+
+def test_embedding_positional_model(instrument_legacy, span_exporter):
+    litellm.embedding(
+        "openai/text-embedding-ada-002",
+        "The quick brown fox",
+        mock_response=[MOCK_EMBEDDING],
+    )
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["litellm.embeddings"]
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "openai/text-embedding-ada-002"
+    assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
+
+
+@pytest.mark.asyncio
+async def test_aembedding_positional_model(instrument_legacy, span_exporter):
+    await litellm.aembedding(
+        "openai/text-embedding-ada-002",
+        "The quick brown fox",
+        mock_response=[MOCK_EMBEDDING],
+    )
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["litellm.embeddings"]
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "openai/text-embedding-ada-002"
+    assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
