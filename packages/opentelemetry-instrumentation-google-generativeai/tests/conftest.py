@@ -13,9 +13,12 @@ from opentelemetry.instrumentation.google_generativeai.utils import (
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import (
-    InMemoryLogExporter,
     SimpleLogRecordProcessor,
 )
+try:  # opentelemetry-sdk >= 1.46.0 renamed InMemoryLogExporter
+    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter as InMemoryLogExporter
+except ImportError:  # opentelemetry-sdk < 1.46.0
+    from opentelemetry.sdk._logs.export import InMemoryLogExporter
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import set_tracer_provider
 from opentelemetry.sdk.trace.export import (

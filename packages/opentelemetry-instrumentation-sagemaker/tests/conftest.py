@@ -8,9 +8,12 @@ from opentelemetry.instrumentation.sagemaker import SageMakerInstrumentor
 from opentelemetry.instrumentation.sagemaker.utils import TRACELOOP_TRACE_CONTENT
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import (
-    InMemoryLogExporter,
     SimpleLogRecordProcessor,
 )
+try:  # opentelemetry-sdk >= 1.46.0 renamed InMemoryLogExporter
+    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter as InMemoryLogExporter
+except ImportError:  # opentelemetry-sdk < 1.46.0
+    from opentelemetry.sdk._logs.export import InMemoryLogExporter
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter

@@ -8,9 +8,12 @@ from opentelemetry.instrumentation.watsonx import WatsonxInstrumentor
 from opentelemetry.instrumentation.watsonx.utils import TRACELOOP_TRACE_CONTENT
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import (
-    InMemoryLogExporter,
     SimpleLogRecordProcessor,
 )
+try:  # opentelemetry-sdk >= 1.46.0 renamed InMemoryLogExporter
+    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter as InMemoryLogExporter
+except ImportError:  # opentelemetry-sdk < 1.46.0
+    from opentelemetry.sdk._logs.export import InMemoryLogExporter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.resources import Resource
