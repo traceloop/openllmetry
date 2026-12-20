@@ -120,6 +120,79 @@ async def test_acompletion_request_attributes(instrument_legacy, span_exporter, 
     _assert_request_attributes(span_exporter, expected_stop)
 
 
+# (extra kwargs, expected max_tokens, expected choice_count, expected top_k; None = absent)
+REQUEST_PARAM_CASES = [
+    ({"max_completion_tokens": 200, "n": 2, "top_k": 5}, 200, 2, 5),
+    ({"max_tokens": 100, "max_completion_tokens": 200, "n": 1}, 100, None, None),
+    ({"max_tokens": None, "max_completion_tokens": 200}, 200, None, None),
+]
+
+
+def _assert_optional_request_params(
+    span_exporter, expected_max_tokens, expected_choice_count, expected_top_k
+):
+    attrs = span_exporter.get_finished_spans()[0].attributes
+
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == expected_max_tokens
+    if expected_choice_count is None:
+        assert GenAIAttributes.GEN_AI_REQUEST_CHOICE_COUNT not in attrs
+    else:
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_CHOICE_COUNT] == expected_choice_count
+    if expected_top_k is None:
+        assert GenAIAttributes.GEN_AI_REQUEST_TOP_K not in attrs
+    else:
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_K] == expected_top_k
+
+
+@pytest.mark.parametrize(
+    "extra_kwargs,expected_max_tokens,expected_choice_count,expected_top_k",
+    REQUEST_PARAM_CASES,
+)
+def test_completion_max_completion_tokens_n_top_k(
+    instrument_legacy,
+    span_exporter,
+    extra_kwargs,
+    expected_max_tokens,
+    expected_choice_count,
+    expected_top_k,
+):
+    litellm.completion(
+        model="gpt-4o",
+        messages=MESSAGES,
+        mock_response="Paris.",
+        **extra_kwargs,
+    )
+
+    _assert_optional_request_params(
+        span_exporter, expected_max_tokens, expected_choice_count, expected_top_k
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra_kwargs,expected_max_tokens,expected_choice_count,expected_top_k",
+    REQUEST_PARAM_CASES,
+)
+async def test_acompletion_max_completion_tokens_n_top_k(
+    instrument_legacy,
+    span_exporter,
+    extra_kwargs,
+    expected_max_tokens,
+    expected_choice_count,
+    expected_top_k,
+):
+    await litellm.acompletion(
+        model="gpt-4o",
+        messages=MESSAGES,
+        mock_response="Paris.",
+        **extra_kwargs,
+    )
+
+    _assert_optional_request_params(
+        span_exporter, expected_max_tokens, expected_choice_count, expected_top_k
+    )
+
+
 @pytest.mark.asyncio
 async def test_acompletion(instrument_legacy, span_exporter):
     await litellm.acompletion(

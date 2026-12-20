@@ -180,11 +180,19 @@ def _set_request_attributes(span, kwargs):
         span, GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE, kwargs.get("temperature")
     )
     _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, kwargs.get("top_p"))
-    _set_span_attribute(
-        span, GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS, kwargs.get("max_tokens")
-    )
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, kwargs.get("top_k"))
+    max_tokens = kwargs.get("max_tokens")
+    if max_tokens is None:
+        max_tokens = kwargs.get("max_completion_tokens")
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS, max_tokens)
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_SEED, kwargs.get("seed"))
+    # The GenAI spec records choice count only when it isn't the default of 1.
+    choice_count = kwargs.get("n")
+    if choice_count is not None and choice_count != 1:
+        _set_span_attribute(
+            span, GenAIAttributes.GEN_AI_REQUEST_CHOICE_COUNT, choice_count
+        )
     stop = kwargs.get("stop")
     if stop:
         if isinstance(stop, str):
