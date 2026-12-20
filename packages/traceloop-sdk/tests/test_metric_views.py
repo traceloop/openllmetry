@@ -79,3 +79,16 @@ def test_init_metrics_exporter_does_not_duplicate_path():
 
     exporter = init_metrics_exporter("http://collector:4318/v1/metrics", {})
     assert exporter._endpoint == "http://collector:4318/v1/metrics"
+
+
+def test_init_metrics_exporter_routes_https_prefixed_host_to_grpc():
+    from unittest.mock import patch
+
+    from traceloop.sdk.metrics import metrics
+
+    endpoint = "https-metrics.internal:4317"
+    with patch.object(metrics, "GRPCExporter") as grpc_exporter:
+        exporter = metrics.init_metrics_exporter(endpoint, {})
+
+    grpc_exporter.assert_called_once_with(endpoint=endpoint, headers={})
+    assert exporter is grpc_exporter.return_value
