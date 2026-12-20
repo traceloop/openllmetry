@@ -420,3 +420,11 @@ class GenAITaskStatus(Enum):
 
     SUCCESS = "success"
     FAILURE = "failure"
+
+
+# Recommended authorization reason codes for record_authorization(); re-exported
+# here so callers can use them without importing the delegation helper module.
+from opentelemetry.semconv_ai.delegation import (  # noqa: E402
+    RECOMMENDED_AUTHORIZATION_REASONS as RECOMMENDED_AUTHORIZATION_REASONS,
+    AuthorizationReason as AuthorizationReason,
+)

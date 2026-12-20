@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import threading
 import traceback
 from collections.abc import Mapping
 from opentelemetry import context as context_api
@@ -23,6 +24,7 @@ _TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 # span attributes in the OTel context under this key. Read through the plain key
 # so this also works with semconv-ai releases that predate the helper module.
 _DELEGATION_CONTEXT_KEY = "traceloop.delegation"
+DELEGATION_CONTEXT_KEY = _DELEGATION_CONTEXT_KEY
 
 
 _DELEGATION_ROOT_PRINCIPAL = _DELEGATION_CONTEXT_KEY + ".root_principal"
@@ -69,16 +71,23 @@ def _validate_delegation_locally(value) -> dict:
             attributes[name] = item
         elif name in _DELEGATION_DIGESTS and isinstance(item, str) and _DELEGATION_DIGEST_RE.fullmatch(item):
             attributes[name] = item
-        elif (
-            name == _DELEGATION_DEPTH
-            and isinstance(item, int)
-            and not isinstance(item, bool)
-            and item >= 0
-        ):
+        elif name == _DELEGATION_DEPTH and isinstance(item, int) and not isinstance(item, bool) and item >= 0:
             attributes[name] = item
     if _DELEGATION_ROOT_PRINCIPAL not in attributes:
         return {}
     return attributes
+
+
+def validate_delegation(value) -> dict:
+    """Return the valid ``traceloop.delegation.*`` attributes contained in ``value``.
+
+    Only the approved names are kept, identifiers must not look like credentials,
+    digests must be ``"<algorithm>:<hex>"`` and depth a non-negative int. Without
+    a valid root principal ``{}`` is returned.
+    """
+    if _validate_delegation_attributes is not None:
+        return dict(_validate_delegation_attributes(value))
+    return _validate_delegation_locally(value)
 
 
 def get_delegation_attributes() -> dict:
@@ -91,10 +100,59 @@ def get_delegation_attributes() -> dict:
     mapping stored under the context key by hand never puts a token on a span.
     Returns an empty dict when the application did not opt in.
     """
-    value = context_api.get_value(_DELEGATION_CONTEXT_KEY)
-    if _validate_delegation_attributes is not None:
-        return dict(_validate_delegation_attributes(value))
-    return _validate_delegation_locally(value)
+    return validate_delegation(context_api.get_value(_DELEGATION_CONTEXT_KEY))
+
+
+# Context key under which a DelegationHandoffCarrier is visible while a handoff
+# runs. Same string as opentelemetry.semconv_ai.delegation.DELEGATION_HANDOFF_CARRIER_KEY;
+# kept as a plain key so this module does not depend on the helper being installed.
+DELEGATION_HANDOFF_CARRIER_KEY = _DELEGATION_CONTEXT_KEY + ".handoff_carrier"
+
+
+class DelegationHandoffCarrier:
+    """Collects a delegation the application attaches while one handoff runs.
+
+    The Agents SDK runs ``on_handoff`` hooks in their own asyncio tasks
+    (``gather_with_cancel`` wraps each coroutine in a Task). Per PEP 567 a Task
+    works on a *copy* of the caller's context, so a delegation the hook attaches
+    is invisible to the task that later creates the next agent's spans. The
+    carrier is a mutable object placed in the handoff span's context: the copy
+    a hook task receives references the same carrier, and
+    ``opentelemetry.semconv_ai.delegation.attach_delegation`` reports what it
+    attaches to it (``detach_delegation`` withdraws it again). When the handoff
+    span ends, the processor closes the carrier and hands the value to the next
+    agent of the same trace.
+
+    The most recent attach that is still attached when the handoff ends wins.
+    Reports that arrive after the handoff ended are ignored, so a long-lived
+    task spawned during the handoff can't change a later agent's authority.
+    """
+
+    __slots__ = ("_lock", "_entries", "_closed")
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._entries = []
+        self._closed = False
+
+    def record(self, token, attributes) -> None:
+        """Remember ``attributes`` attached under ``token`` during the handoff."""
+        with self._lock:
+            if not self._closed:
+                self._entries.append((token, attributes))
+
+    def discard(self, token) -> None:
+        """Forget the attach made under ``token`` (it was detached again)."""
+        with self._lock:
+            self._entries = [entry for entry in self._entries if entry[0] is not token]
+
+    def close(self) -> dict:
+        """Stop collecting and return the validated delegation to hand off, or ``{}``."""
+        with self._lock:
+            self._closed = True
+            value = self._entries[-1][1] if self._entries else None
+            self._entries = []
+        return validate_delegation(value) if value is not None else {}
 
 
 def set_span_attribute(span, name, value):

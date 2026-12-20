@@ -25,9 +25,18 @@ Design rules:
   SPIFFE ID) so a verifier can join the trace to the evidence. It must be an
   identifier: token-shaped values are rejected like everywhere else.
 * **Authorization decisions are explicit.** :func:`record_authorization` lets
-  the application's tool guard record ``allow`` / ``deny`` (plus a short
-  machine-readable reason for a denial) on the current span *before* the tool
-  runs. The library never makes or infers the decision itself.
+  the application's tool guard record ``allow`` / ``deny`` / ``escalate`` (plus
+  a short machine-readable reason code for a denial or an escalation) on the
+  current span *before* the tool runs. The library never makes or infers the
+  decision itself. :class:`AuthorizationReason` lists a small recommended set
+  of reason codes; any other short snake_case code is accepted too.
+* **Handoffs across asyncio tasks.** Frameworks may run handoff callbacks in
+  their own asyncio task, so a context attached there is invisible to the
+  parent task where the next agent's spans start (PEP 567). An instrumentation
+  can put a carrier under :data:`DELEGATION_HANDOFF_CARRIER_KEY` while a
+  handoff runs; :func:`attach_delegation` reports the attached value to it (and
+  :func:`detach_delegation` withdraws it), so the instrumentation can hand the
+  narrowed delegation to the next agent of the same run.
 * **Vendor namespace.** Attributes live under ``traceloop.delegation.*`` until
   the OpenTelemetry GenAI semantic conventions define an equivalent, so they
   can't collide with a future upstream ``gen_ai.*`` definition.
@@ -75,6 +84,46 @@ AUTHZ_DECISION = "traceloop.authz.decision"
 AUTHZ_REASON = "traceloop.authz.reason"
 AUTHZ_ALLOW = "allow"
 AUTHZ_DENY = "deny"
+# The action is held until a human (or another out-of-band approver) decides.
+AUTHZ_ESCALATE = "escalate"
+AUTHZ_DECISIONS = (AUTHZ_ALLOW, AUTHZ_DENY, AUTHZ_ESCALATE)
+
+# Context key an instrumentation may set while a handoff runs. The value is a
+# carrier object with ``record(token, attributes)`` and ``discard(token)``
+# methods; see :func:`attach_delegation`. A plain string so instrumentations
+# can use it without importing this module.
+DELEGATION_HANDOFF_CARRIER_KEY = "traceloop.delegation.handoff_carrier"
+
+
+class AuthorizationReason:
+    """Recommended reason codes for :func:`record_authorization`.
+
+    Using these keeps traces from different applications comparable. They are
+    a recommendation, not a closed set: any short machine-readable code (see
+    :func:`record_authorization`) is still accepted.
+    """
+
+    #: The requested action needs more authority than the delegated scope grants.
+    SCOPE_EXCEEDED = "scope_exceeded"
+    #: The delegation chain is deeper than the policy allows.
+    DEPTH_EXCEEDED = "depth_exceeded"
+    #: The grant / credential that carried the authority was revoked.
+    REVOKED = "revoked"
+    #: The grant / credential that carried the authority has expired.
+    EXPIRED = "expired"
+    #: The agent was contained (quarantined / kill-switched) by a policy.
+    CONTAINED = "contained"
+
+
+RECOMMENDED_AUTHORIZATION_REASONS = frozenset(
+    {
+        AuthorizationReason.SCOPE_EXCEEDED,
+        AuthorizationReason.DEPTH_EXCEEDED,
+        AuthorizationReason.REVOKED,
+        AuthorizationReason.EXPIRED,
+        AuthorizationReason.CONTAINED,
+    }
+)
 
 _HASH_ALGORITHMS = ("sha256", "sha384", "sha512", "blake2b")
 
@@ -83,7 +132,7 @@ _SCOPE_HASH_RE = re.compile(r"(sha256|sha384|sha512|blake2b):[0-9a-f]{32,128}")
 # Three base64url segments separated by dots: the shape of a JWT / JWS.
 _JWT_RE = re.compile(r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$")
 _AUTH_SCHEME_RE = re.compile(r"^(bearer|basic|token|apikey)\s", re.IGNORECASE)
-# Denial reasons are short machine-readable codes such as "scope_exceeded".
+# Denial / escalation reasons are short machine-readable codes such as "scope_exceeded".
 _AUTHZ_REASON_RE = re.compile(r"[a-z0-9_.:-]{1,64}")
 
 
@@ -100,10 +149,7 @@ def _validate_identifier(name: str, value: Any) -> str:
     if len(value) > _MAX_ID_LENGTH:
         raise ValueError(f"{name} must be at most {_MAX_ID_LENGTH} characters")
     if any(ch.isspace() for ch in value) or _AUTH_SCHEME_RE.match(value) or _JWT_RE.match(value):
-        raise ValueError(
-            f"{name} looks like a credential; pass an identifier or reference, "
-            "never a token"
-        )
+        raise ValueError(f"{name} looks like a credential; pass an identifier or reference, never a token")
     return value
 
 
@@ -205,9 +251,7 @@ def build_delegation_attributes(
     if chain_hash is not None:
         attributes[DELEGATION_CHAIN_HASH] = _validate_digest("chain_hash", chain_hash)
     if parent_scope_hash is not None:
-        attributes[DELEGATION_PARENT_SCOPE_HASH] = _validate_digest(
-            "parent_scope_hash", parent_scope_hash
-        )
+        attributes[DELEGATION_PARENT_SCOPE_HASH] = _validate_digest("parent_scope_hash", parent_scope_hash)
     if credential_ref is not None:
         attributes[DELEGATION_CREDENTIAL_REF] = _validate_identifier("credential_ref", credential_ref)
     return MappingProxyType(attributes)
@@ -234,6 +278,13 @@ def attach_delegation(
     When ``scope_hash`` is given and ``parent_scope_hash`` is not, the
     ``scope_hash`` of the enclosing delegation (if any) is recorded as
     ``parent_scope_hash``, so each hop carries its own and its parent's scope.
+
+    When called while an instrumentation has a handoff carrier in the context
+    (see :data:`DELEGATION_HANDOFF_CARRIER_KEY`), for example from an OpenAI
+    Agents ``on_handoff`` hook that the SDK runs in its own asyncio task, the
+    attached value is also reported to that carrier, so the instrumentation can
+    apply it to the next agent's spans even though this task's context is not
+    visible to the task that creates them. Detaching the token withdraws it.
     """
     if scope_hash is not None and parent_scope_hash is None:
         parent_scope_hash = get_delegation_attributes().get(DELEGATION_SCOPE_HASH)
@@ -247,16 +298,38 @@ def attach_delegation(
         parent_scope_hash=parent_scope_hash,
         credential_ref=credential_ref,
     )
-    return context_api.attach(context_api.set_value(DELEGATION_CONTEXT_KEY, attributes))
+    token = context_api.attach(context_api.set_value(DELEGATION_CONTEXT_KEY, attributes))
+    _notify_handoff_carrier("record", token, attributes)
+    return token
 
 
 def detach_delegation(token: object) -> None:
     """Restore the context that was active before :func:`attach_delegation`.
 
+    If the attach was reported to a handoff carrier, it is withdrawn, so a
+    ``with delegation(...)`` block that ends inside a handoff callback does not
+    leak onto the next agent.
+
     Args:
         token: The token returned by :func:`attach_delegation`.
     """
+    _notify_handoff_carrier("discard", token)
     context_api.detach(token)
+
+
+def _notify_handoff_carrier(method: str, *args: Any) -> None:
+    """Call ``method`` on the handoff carrier in the current context, if any.
+
+    The carrier belongs to an instrumentation; a faulty one must never break the
+    application, so errors are swallowed.
+    """
+    carrier = context_api.get_value(DELEGATION_HANDOFF_CARRIER_KEY)
+    if carrier is None:
+        return
+    try:
+        getattr(carrier, method)(*args)
+    except Exception:
+        pass
 
 
 @contextmanager
@@ -300,9 +373,7 @@ def delegation(
 _IDENTIFIER_ATTRIBUTES = frozenset(
     {DELEGATION_ROOT_PRINCIPAL, DELEGATION_CHAIN_ID, DELEGATION_ACTOR, DELEGATION_CREDENTIAL_REF}
 )
-_DIGEST_ATTRIBUTES = frozenset(
-    {DELEGATION_SCOPE_HASH, DELEGATION_CHAIN_HASH, DELEGATION_PARENT_SCOPE_HASH}
-)
+_DIGEST_ATTRIBUTES = frozenset({DELEGATION_SCOPE_HASH, DELEGATION_CHAIN_HASH, DELEGATION_PARENT_SCOPE_HASH})
 
 
 def validate_delegation_attributes(value: Any) -> Mapping[str, Any]:
@@ -358,26 +429,28 @@ def record_authorization(
     and the tool never executes. The library does not make or infer decisions.
 
     Args:
-        decision: ``"allow"`` or ``"deny"``.
-        reason: Optional short machine-readable code for a denial, such as
-            ``"scope_exceeded"`` (lowercase letters, digits and ``_ . : -``,
-            at most 64 characters). Only accepted with ``"deny"``; free-form
-            text is rejected so user input or secrets can't leak into traces.
+        decision: ``"allow"``, ``"deny"`` or ``"escalate"`` (the action is held
+            pending human / out-of-band approval).
+        reason: Optional short machine-readable code for a denial or an
+            escalation, such as ``"scope_exceeded"`` (lowercase letters, digits
+            and ``_ . : -``, at most 64 characters). Prefer the codes in
+            :class:`AuthorizationReason`; other codes of that shape are
+            accepted too. Not accepted with ``"allow"``; free-form text and
+            token-shaped values are rejected so user input or secrets can't
+            leak into traces.
         span: The span to annotate. Defaults to the current span. Nothing is
             recorded when the span is not recording.
 
     Raises:
         ValueError: If ``decision`` or ``reason`` is invalid.
     """
-    if decision not in (AUTHZ_ALLOW, AUTHZ_DENY):
-        raise ValueError("decision must be 'allow' or 'deny'")
+    if not isinstance(decision, str) or decision not in AUTHZ_DECISIONS:
+        raise ValueError("decision must be 'allow', 'deny' or 'escalate'")
     if reason is not None:
-        if decision != AUTHZ_DENY:
-            raise ValueError("reason is only recorded for a 'deny' decision")
-        if not isinstance(reason, str) or not _AUTHZ_REASON_RE.fullmatch(reason):
-            raise ValueError(
-                "reason must be a short machine-readable code such as 'scope_exceeded'"
-            )
+        if decision == AUTHZ_ALLOW:
+            raise ValueError("reason is only recorded for a 'deny' or 'escalate' decision")
+        if not isinstance(reason, str) or not _AUTHZ_REASON_RE.fullmatch(reason) or _JWT_RE.match(reason):
+            raise ValueError("reason must be a short machine-readable code such as 'scope_exceeded'")
     target = span if span is not None else trace.get_current_span()
     if not target.is_recording():
         return

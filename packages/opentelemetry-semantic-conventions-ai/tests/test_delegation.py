@@ -13,8 +13,15 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from opentelemetry.semconv_ai import SpanAttributes
 from opentelemetry.semconv_ai.delegation import (
+    AUTHZ_ALLOW,
     AUTHZ_DECISION,
+    AUTHZ_DECISIONS,
+    AUTHZ_DENY,
+    AUTHZ_ESCALATE,
     AUTHZ_REASON,
+    DELEGATION_HANDOFF_CARRIER_KEY,
+    RECOMMENDED_AUTHORIZATION_REASONS,
+    AuthorizationReason,
     DELEGATION_ACTOR,
     DELEGATION_CHAIN_HASH,
     DELEGATION_CHAIN_ID,
@@ -126,6 +133,7 @@ def test_attach_and_detach_token():
 
 def test_context_isolated_between_asyncio_tasks():
     """Delegation context does not leak between asyncio tasks."""
+
     async def read():
         """Read the delegation attributes from inside a task."""
         return get_delegation_attributes()
@@ -243,8 +251,14 @@ def test_get_returns_nothing_without_a_valid_root_principal(root_principal):
 def test_validate_delegation_attributes_accepts_builder_output():
     """Everything the builder produces passes validation unchanged."""
     built = build_delegation_attributes(
-        "user:42", "dlg_1", SCOPE_HASH, 2, "agent:a", CHAIN_HASH,
-        parent_scope_hash=CHAIN_HASH, credential_ref="txn:1",
+        "user:42",
+        "dlg_1",
+        SCOPE_HASH,
+        2,
+        "agent:a",
+        CHAIN_HASH,
+        parent_scope_hash=CHAIN_HASH,
+        credential_ref="txn:1",
     )
     assert validate_delegation_attributes(built) == dict(built)
     assert validate_delegation_attributes("not-a-mapping") == {}
@@ -335,7 +349,13 @@ def test_record_authorization_without_recording_span_is_a_no_op():
         ("maybe", None),
         (True, None),
         ("allow", "scope_exceeded"),
+        ("Escalate", None),
         ("deny", "User asked for something odd"),
+        ("escalate", "Needs a human to look at this"),
+        ("escalate", JWT_LIKE),
+        ("escalate", "aaaaaaaa.bbbbbbbb.cccccccc"),
+        ("deny", "aaaaaaaa.bbbbbbbb.cccccccc"),
+        ("escalate", ""),
         ("deny", "x" * 65),
         ("deny", "scope_exceeded\n"),
         ("deny", JWT_LIKE),
@@ -343,7 +363,7 @@ def test_record_authorization_without_recording_span_is_a_no_op():
     ],
 )
 def test_record_authorization_rejects_bad_input(tracer, decision, reason):
-    """Unknown decisions, free-text reasons and reasons on 'allow' are rejected."""
+    """Unknown decisions, free-text / token-shaped reasons and reasons on 'allow' are rejected."""
     with tracer.start_as_current_span("tool.call"):
         with pytest.raises(ValueError):
             record_authorization(decision, reason=reason)
@@ -436,3 +456,161 @@ def test_new_arguments_are_keyword_only():
     """parent_scope_hash and credential_ref can't be passed positionally."""
     with pytest.raises(TypeError):
         build_delegation_attributes("user:1", None, None, None, None, None, SCOPE_HASH)
+
+
+def test_escalate_decision_is_recorded(tracer):
+    """'escalate' marks an action held for human approval, with or without a reason code."""
+    with tracer.start_as_current_span("tool.held"):
+        record_authorization("escalate")
+    with tracer.start_as_current_span("tool.held.reason"):
+        record_authorization(AUTHZ_ESCALATE, reason=AuthorizationReason.SCOPE_EXCEEDED)
+    held, held_with_reason = tracer.exporter.get_finished_spans()
+    assert held.attributes == {AUTHZ_DECISION: "escalate"}
+    assert held_with_reason.attributes == {AUTHZ_DECISION: "escalate", AUTHZ_REASON: "scope_exceeded"}
+
+
+def test_decision_constants():
+    """The decision constants are the three accepted values."""
+    assert (AUTHZ_ALLOW, AUTHZ_DENY, AUTHZ_ESCALATE) == ("allow", "deny", "escalate")
+    assert AUTHZ_DECISIONS == (AUTHZ_ALLOW, AUTHZ_DENY, AUTHZ_ESCALATE)
+
+
+def test_recommended_reason_codes():
+    """The recommended set is small, documented and accepted by record_authorization."""
+    assert RECOMMENDED_AUTHORIZATION_REASONS == {
+        "scope_exceeded",
+        "depth_exceeded",
+        "revoked",
+        "expired",
+        "contained",
+    }
+    assert AuthorizationReason.SCOPE_EXCEEDED == "scope_exceeded"
+    assert AuthorizationReason.DEPTH_EXCEEDED == "depth_exceeded"
+    assert AuthorizationReason.REVOKED == "revoked"
+    assert AuthorizationReason.EXPIRED == "expired"
+    assert AuthorizationReason.CONTAINED == "contained"
+    assert isinstance(RECOMMENDED_AUTHORIZATION_REASONS, frozenset)
+
+
+@pytest.mark.parametrize("reason", sorted(RECOMMENDED_AUTHORIZATION_REASONS))
+@pytest.mark.parametrize("decision", ["deny", "escalate"])
+def test_recommended_reasons_are_recorded(tracer, decision, reason):
+    """Every recommended code works for both 'deny' and 'escalate'."""
+    with tracer.start_as_current_span("tool.call"):
+        record_authorization(decision, reason=reason)
+    (span,) = tracer.exporter.get_finished_spans()
+    assert span.attributes == {AUTHZ_DECISION: decision, AUTHZ_REASON: reason}
+
+
+@pytest.mark.parametrize("reason", ["policy:missing", "rate_limited", "tenant.mismatch", "budget-exceeded"])
+def test_other_reason_codes_are_still_accepted(tracer, reason):
+    """The recommended set is not a closed list: existing callers keep working."""
+    with tracer.start_as_current_span("tool.call"):
+        record_authorization("deny", reason=reason)
+    (span,) = tracer.exporter.get_finished_spans()
+    assert span.attributes[AUTHZ_REASON] == reason
+
+
+def test_reason_codes_are_reexported_from_the_package():
+    """AuthorizationReason and the recommended set are importable from semconv_ai."""
+    import opentelemetry.semconv_ai as semconv_ai
+
+    assert semconv_ai.AuthorizationReason is AuthorizationReason
+    assert semconv_ai.RECOMMENDED_AUTHORIZATION_REASONS is RECOMMENDED_AUTHORIZATION_REASONS
+
+
+class _Carrier:
+    """Records what attach_delegation / detach_delegation report."""
+
+    def __init__(self):
+        self.recorded = []
+        self.discarded = []
+
+    def record(self, token, attributes):
+        self.recorded.append((token, attributes))
+
+    def discard(self, token):
+        self.discarded.append(token)
+
+
+def _with_carrier(carrier):
+    return context_api.attach(context_api.set_value(DELEGATION_HANDOFF_CARRIER_KEY, carrier))
+
+
+def test_attach_reports_to_handoff_carrier_and_detach_withdraws():
+    """attach_delegation tells the carrier what it attached; detach withdraws the same token."""
+    carrier = _Carrier()
+    outer = _with_carrier(carrier)
+    try:
+        token = attach_delegation("user:42", actor="agent:billing", scope_hash=SCOPE_HASH)
+        ((reported_token, attributes),) = carrier.recorded
+        assert reported_token is token
+        assert dict(attributes) == dict(get_delegation_attributes())
+        detach_delegation(token)
+        assert carrier.discarded == [token]
+    finally:
+        context_api.detach(outer)
+
+
+def test_delegation_block_inside_carrier_is_recorded_then_withdrawn():
+    """A with-block reports on entry and withdraws on exit."""
+    carrier = _Carrier()
+    outer = _with_carrier(carrier)
+    try:
+        with delegation("user:42"):
+            assert len(carrier.recorded) == 1
+            assert carrier.discarded == []
+        assert carrier.discarded == [carrier.recorded[0][0]]
+    finally:
+        context_api.detach(outer)
+
+
+def test_carrier_is_shared_with_child_tasks():
+    """A Task copies the context, but the copy references the same carrier object."""
+    carrier = _Carrier()
+
+    async def hook():
+        attach_delegation("user:42", actor="agent:billing")
+
+    async def main():
+        outer = _with_carrier(carrier)
+        try:
+            await asyncio.ensure_future(hook())
+            # The child's attach is invisible here (PEP 567) ...
+            assert get_delegation_attributes() == {}
+        finally:
+            context_api.detach(outer)
+
+    asyncio.run(main())
+    # ... but the carrier saw it.
+    ((_, attributes),) = carrier.recorded
+    assert attributes[DELEGATION_ACTOR] == "agent:billing"
+
+
+def test_faulty_carrier_never_breaks_the_application():
+    """A carrier that raises or lacks the methods is ignored."""
+
+    class Broken:
+        def record(self, token, attributes):
+            raise RuntimeError("boom")
+
+    for carrier in (Broken(), object()):
+        outer = _with_carrier(carrier)
+        try:
+            with delegation("user:42"):
+                assert get_delegation_attributes()[DELEGATION_ROOT_PRINCIPAL] == "user:42"
+            assert get_delegation_attributes() == {}
+        finally:
+            context_api.detach(outer)
+
+
+def test_invalid_delegation_is_not_reported_to_the_carrier():
+    """Validation fails before anything is attached or reported."""
+    carrier = _Carrier()
+    outer = _with_carrier(carrier)
+    try:
+        with pytest.raises(ValueError):
+            attach_delegation("Bearer secret")
+        assert carrier.recorded == []
+    finally:
+        context_api.detach(outer)
