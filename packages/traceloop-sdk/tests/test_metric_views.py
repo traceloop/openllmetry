@@ -1,5 +1,7 @@
 """Tests for the histogram views returned by ``metric_views()``."""
 
+import pytest
+
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.semconv_ai import Meters
@@ -74,10 +76,19 @@ def test_token_usage_uses_semconv_token_buckets():
     assert bounds == TOKEN_USAGE_BOUNDARIES
 
 
-def test_init_metrics_exporter_does_not_duplicate_path():
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://collector:4318",
+        "http://collector:4318/",
+        "http://collector:4318/v1/metrics",
+        "http://collector:4318/v1/metrics/",
+    ],
+)
+def test_init_metrics_exporter_normalizes_http_path(endpoint):
     from traceloop.sdk.metrics.metrics import init_metrics_exporter
 
-    exporter = init_metrics_exporter("http://collector:4318/v1/metrics", {})
+    exporter = init_metrics_exporter(endpoint, {})
     assert exporter._endpoint == "http://collector:4318/v1/metrics"
 
 
