@@ -9,22 +9,11 @@ from opentelemetry.instrumentation.langchain.config import Config
 from opentelemetry.instrumentation.langchain.utils import TRACELOOP_TRACE_CONTENT
 from opentelemetry.instrumentation.langchain.version import __version__
 from opentelemetry.instrumentation.openai import OpenAIInstrumentor
-try:  # opentelemetry-sdk >= 1.46
-    from opentelemetry.sdk.logs import LoggerProvider
-    from opentelemetry.sdk.logs.export import (
-        InMemoryLogRecordExporter,
-        SimpleLogRecordProcessor,
-    )
-except ImportError:  # opentelemetry-sdk < 1.46
-    from opentelemetry.sdk._logs import LoggerProvider
-    from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
-
-    try:  # opentelemetry-sdk 1.39 - 1.45
-        from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
-    except ImportError:  # opentelemetry-sdk < 1.39
-        from opentelemetry.sdk._logs.export import (
-            InMemoryLogExporter as InMemoryLogRecordExporter,
-        )
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import (
+    InMemoryLogRecordExporter,
+    SimpleLogRecordProcessor,
+)
 from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider
 from opentelemetry.sdk.metrics.export import (
     AggregationTemporality,

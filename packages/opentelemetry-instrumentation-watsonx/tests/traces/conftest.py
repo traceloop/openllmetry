@@ -6,22 +6,11 @@ import pytest
 from opentelemetry import trace
 from opentelemetry.instrumentation.watsonx import WatsonxInstrumentor
 from opentelemetry.instrumentation.watsonx.utils import TRACELOOP_TRACE_CONTENT
-try:  # opentelemetry-sdk >= 1.46
-    from opentelemetry.sdk.logs import LoggerProvider
-    from opentelemetry.sdk.logs.export import (
-        InMemoryLogRecordExporter,
-        SimpleLogRecordProcessor,
-    )
-except ImportError:  # opentelemetry-sdk < 1.46
-    from opentelemetry.sdk._logs import LoggerProvider
-    from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
-
-    try:  # opentelemetry-sdk 1.39 - 1.45
-        from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
-    except ImportError:  # opentelemetry-sdk < 1.39
-        from opentelemetry.sdk._logs.export import (
-            InMemoryLogExporter as InMemoryLogRecordExporter,
-        )
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import (
+    InMemoryLogRecordExporter,
+    SimpleLogRecordProcessor,
+)
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
