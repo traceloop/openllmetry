@@ -40,6 +40,13 @@ _instruments = ("mcp >= 1.6.0",)
 logger = logging.getLogger(__name__)
 
 
+def _is_suppressed() -> bool:
+    return bool(
+        context.get_value(_SUPPRESS_INSTRUMENTATION_KEY)
+        or context.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY)
+    )
+
+
 @dataclass
 class _SessionEntry:
     """One task's open `mcp.client.session` span on a FastMCP client.
@@ -248,9 +255,7 @@ class McpInstrumentor(BaseInstrumentor):
             # Other instrumentations return to the wrapped call when either
             # suppression key is set; do the same so no span is opened and no
             # trace context is injected into the outgoing request.
-            if context.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context.get_value(
-                SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
-            ):
+            if _is_suppressed():
                 return await wrapped(*args, **kwargs)
             method = None
             params = None
@@ -293,6 +298,11 @@ class McpInstrumentor(BaseInstrumentor):
                     # so it must not count as an open entry.
                     entry.depth -= 1
                     raise
+
+            # Keep nested enters balanced above so their exit cannot end an
+            # existing outer span. Suppression prevents starting a new one.
+            if _is_suppressed():
+                return await wrapped(*args, **kwargs)
 
             # Open a root span for the MCP client session and make it current.
             # Guarded, because all of it is this instrumentation's own work: if
@@ -767,6 +777,9 @@ class InstrumentedStreamWriter(ObjectProxy):  # type: ignore
         return await self.__wrapped__.__aexit__(exc_type, exc_value, traceback)
 
     async def send(self, item: Any) -> Any:
+        if _is_suppressed():
+            return await self.__wrapped__.send(item)
+
         from mcp.types import JSONRPCMessage, JSONRPCRequest
 
         # All span work happens up front, inside the guard: a failure costs the
