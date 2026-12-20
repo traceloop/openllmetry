@@ -1,6 +1,8 @@
 import json
 import logging
 import types
+from collections.abc import Mapping
+
 import openai
 import pydantic
 from importlib.metadata import version
@@ -34,6 +36,44 @@ _RESPONSE_FORMAT_OUTPUT_TYPES = {
 
 _PYDANTIC_VERSION = version("pydantic")
 
+# Request headers whose values are recorded as sent. Every other header is recorded by name
+# with its value redacted, so a credential under a name nobody anticipated is never exported.
+_SAFE_HEADER_NAMES = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "content-type",
+        "openai-beta",
+        "traceparent",
+        "tracestate",
+        "user-agent",
+        "x-client-request-id",
+        "x-request-id",
+        # Headers the openai SDK adds about itself. They are named one by one, not by their
+        # x-stainless- prefix, so a credential sent under that prefix is still redacted.
+        "x-stainless-arch",
+        "x-stainless-async",
+        "x-stainless-custom-event-handler",
+        "x-stainless-custom-poll-interval",
+        "x-stainless-helper-method",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-poll-helper",
+        "x-stainless-raw-response",
+        "x-stainless-read-timeout",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-stream-helper",
+        "x-stainless-timeout",
+    }
+)
+# A value in an HTTP auth scheme is a credential whatever the header is called.
+_CREDENTIAL_VALUE_PREFIXES = ("bearer ", "basic ")
+_REDACTED = "[REDACTED]"
+
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +86,26 @@ def _set_span_attribute(span, name, value):
         return
 
     span.set_attribute(name, value)
+
+
+def _is_safe_header(name, value):
+    # Only a str value can be checked for an auth scheme; bytes or any other type is redacted.
+    if not isinstance(name, str) or not isinstance(value, str):
+        return False
+    if name.lower() not in _SAFE_HEADER_NAMES:
+        return False
+    return not (isinstance(value, str) and value.lstrip().lower().startswith(_CREDENTIAL_VALUE_PREFIXES))
+
+
+def _redact_headers(headers):
+    """Return a copy of request headers safe to record.
+
+    All header names are kept. Values are kept only for headers known to carry no
+    credential; every other value is replaced with a placeholder.
+    """
+    if not isinstance(headers, Mapping):
+        return None
+    return {name: value if _is_safe_header(name, value) else _REDACTED for name, value in headers.items()}
 
 
 def _set_client_attributes(span, instance):
@@ -180,7 +240,7 @@ def _set_request_attributes(span, kwargs, instance=None):
         span, GenAIAttributes.GEN_AI_REQUEST_PRESENCE_PENALTY, kwargs.get("presence_penalty")
     )
     _set_span_attribute(span, SpanAttributes.GEN_AI_USER, kwargs.get("user"))
-    headers = kwargs.get("extra_headers") or kwargs.get("headers")
+    headers = _redact_headers(kwargs.get("extra_headers") or kwargs.get("headers"))
     if headers is not None:
         _set_span_attribute(span, SpanAttributes.GEN_AI_HEADERS, str(headers))
     _set_span_attribute(
