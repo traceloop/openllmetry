@@ -9,9 +9,9 @@ from opentelemetry.instrumentation.openai import OpenAIInstrumentor
 from opentelemetry.instrumentation.openai.shared.config import Config
 from opentelemetry.instrumentation.openai.utils import TRACELOOP_TRACE_CONTENT
 from opentelemetry.instrumentation.openai.version import __version__
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import (
-    InMemoryLogExporter,
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import (
+    InMemoryLogRecordExporter,
     SimpleLogRecordProcessor,
 )
 from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider
@@ -23,6 +23,8 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from .vcr_filters import FILTERED_REQUEST_HEADERS, scrub_response_headers
 
 pytest_plugins = []
 
@@ -102,7 +104,7 @@ def fixture_tracer_provider(span_exporter):
 
 @pytest.fixture(scope="function", name="log_exporter")
 def fixture_log_exporter():
-    exporter = InMemoryLogExporter()
+    exporter = InMemoryLogRecordExporter()
     yield exporter
 
 
@@ -197,11 +199,8 @@ def clear_exporter(span_exporter):
 
 @pytest.fixture(scope="module")
 def vcr_config():
-    return {"filter_headers": [
-        "authorization",
-        "api-key",
-        "openai-organization",
-        "openai-project",
-        "set-cookie",
-        "x-request-id",
-    ]}
+    return {
+        "filter_headers": FILTERED_REQUEST_HEADERS,
+        "before_record_response": scrub_response_headers,
+        "decode_compressed_response": True,
+    }

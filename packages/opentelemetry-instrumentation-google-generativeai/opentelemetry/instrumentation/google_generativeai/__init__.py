@@ -32,6 +32,7 @@ from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY, u
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     Meters,
@@ -259,6 +260,7 @@ async def _awrap(
     try:
         response = await wrapped(*args, **kwargs)
     except Exception as e:
+        span.set_attribute(ERROR_TYPE, type(e).__name__)
         span.record_exception(e)
         span.set_status(StatusCode.ERROR)
         span.end()
@@ -338,6 +340,7 @@ def _wrap(
     try:
         response = wrapped(*args, **kwargs)
     except Exception as e:
+        span.set_attribute(ERROR_TYPE, type(e).__name__)
         span.record_exception(e)
         span.set_status(StatusCode.ERROR)
         span.end()
