@@ -21,7 +21,7 @@ import importlib.util
 if importlib.util.find_spec("opentelemetry.logs") is None:
     import opentelemetry._logs
     sys.modules["opentelemetry.logs"] = opentelemetry._logs
-EXPECTED = sys.modules["opentelemetry.logs"]
+EXPECTED = importlib.import_module("opentelemetry.logs")
 sys.modules["opentelemetry._logs"] = None
 """
 
