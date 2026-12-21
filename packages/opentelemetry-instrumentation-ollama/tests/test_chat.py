@@ -4,7 +4,7 @@ import pytest
 from opentelemetry.instrumentation.ollama.span_utils import (
     set_model_response_attributes,
 )
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )

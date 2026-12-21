@@ -22,6 +22,7 @@ from opentelemetry.instrumentation.openai.shared.event_emitter import (
 
 @pytest.fixture
 def mock_event_logger():
+    # Stands in for the OTel event logger, not the API: there is no provider response to record.
     logger = MagicMock()
     with patch(
         "opentelemetry.instrumentation.openai.shared.event_emitter.Config"

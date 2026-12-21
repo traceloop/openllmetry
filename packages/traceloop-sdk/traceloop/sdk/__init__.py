@@ -3,19 +3,19 @@ import sys
 import warnings
 from pathlib import Path
 
-from typing import Callable, List, Optional, Set, Union
+from typing import Any, Callable, List, Optional, Set, Union
 from colorama import Fore
 from opentelemetry.sdk.trace import SpanProcessor, ReadableSpan
 from opentelemetry.sdk.trace.sampling import Sampler
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.sdk.metrics.export import MetricExporter
-from opentelemetry.sdk._logs.export import LogExporter
 from opentelemetry.sdk.resources import SERVICE_NAME
 from opentelemetry.propagators.textmap import TextMapPropagator
 from opentelemetry.util.re import parse_env_headers
 
 from traceloop.sdk.images.image_uploader import ImageUploader
 from traceloop.sdk.metrics.metrics import MetricsWrapper
+from traceloop.sdk.logging._compat import LogRecordExporter
 from traceloop.sdk.logging.logging import LoggerWrapper
 from traceloop.sdk.instruments import Instruments
 from traceloop.sdk.config import (
@@ -58,14 +58,14 @@ class Traceloop:
         exporter: Optional[SpanExporter] = None,
         metrics_exporter: MetricExporter = None,
         metrics_headers: Dict[str, str] = None,
-        logging_exporter: LogExporter = None,
+        logging_exporter: LogRecordExporter = None,
         logging_headers: Dict[str, str] = None,
         processor: Optional[Union[SpanProcessor, List[SpanProcessor]]] = None,
         propagator: TextMapPropagator = None,
         sampler: Optional[Sampler] = None,
         traceloop_sync_enabled: bool = False,
         should_enrich_metrics: bool = True,
-        resource_attributes: dict = {},
+        resource_attributes: Optional[Dict[str, Any]] = None,
         instruments: Optional[Set[Instruments]] = None,
         block_instruments: Optional[Set[Instruments]] = None,
         image_uploader: Optional[ImageUploader] = None,
@@ -201,7 +201,7 @@ class Traceloop:
         print(Fore.RESET)
 
         # Tracer init
-        resource_attributes.update({SERVICE_NAME: app_name})
+        resource_attributes = {**(resource_attributes or {}), SERVICE_NAME: app_name}
         TracerWrapper.set_static_params(
             resource_attributes, enable_content_tracing, api_endpoint, headers
         )
