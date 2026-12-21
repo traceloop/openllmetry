@@ -3,6 +3,8 @@
 import asyncio
 from unittest.mock import MagicMock
 
+import pytest
+
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -112,14 +114,53 @@ def test_failed_session_records_workflow_error_type():
         async def fake_aexit(self, exc_type, exc_val, exc_tb):
             return False
 
+        original_aexit = rw._original_methods["__aexit__"]
         rw._original_methods["__aexit__"] = fake_aexit
-        error = RuntimeError("boom")
-        asyncio.run(
-            RealtimeSession.__aexit__(session, RuntimeError, error, None)
-        )
+        try:
+            error = RuntimeError("boom")
+            asyncio.run(
+                RealtimeSession.__aexit__(session, RuntimeError, error, None)
+            )
+        finally:
+            rw._original_methods["__aexit__"] = original_aexit
     finally:
         rw.unwrap_realtime_session()
 
     (span,) = exporter.get_finished_spans()
     assert span.name == "Realtime Session"
     assert span.attributes[ERROR_TYPE] == "RuntimeError"
+
+
+def test_cleanup_runs_when_sdk_exit_raises():
+    from agents.realtime.session import RealtimeSession
+
+    from opentelemetry.instrumentation.openai_agents import _realtime_wrappers as rw
+
+    tracer, exporter = _tracer_and_exporter()
+    rw.unwrap_realtime_session()
+    rw.wrap_realtime_session(tracer)
+    try:
+        class FakeSession:
+            pass
+
+        session = FakeSession()
+        state = RealtimeTracingState(tracer)
+        state.start_workflow_span("Test Agent")
+        rw._tracing_states[id(session)] = state
+
+        async def fake_aexit(self, exc_type, exc_val, exc_tb):
+            raise RuntimeError("exit failed")
+
+        original_aexit = rw._original_methods["__aexit__"]
+        rw._original_methods["__aexit__"] = fake_aexit
+        try:
+            with pytest.raises(RuntimeError, match="exit failed"):
+                asyncio.run(RealtimeSession.__aexit__(session, None, None, None))
+            assert id(session) not in rw._tracing_states
+        finally:
+            rw._original_methods["__aexit__"] = original_aexit
+    finally:
+        rw.unwrap_realtime_session()
+
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "Realtime Session"

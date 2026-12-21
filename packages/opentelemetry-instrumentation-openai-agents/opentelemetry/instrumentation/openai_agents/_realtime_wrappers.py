@@ -512,27 +512,26 @@ def wrap_realtime_session(tracer: Tracer):
 
     async def traced_aexit(self, exc_type, exc_val, exc_tb):
         """Wrapped __aexit__ that ends the workflow span."""
-        result = await _original_methods["__aexit__"](self, exc_type, exc_val, exc_tb)
-
         try:
-            session_id = id(self)
-            state = _tracing_states.get(session_id)
+            return await _original_methods["__aexit__"](self, exc_type, exc_val, exc_tb)
+        finally:
+            try:
+                session_id = id(self)
+                state = _tracing_states.get(session_id)
 
-            if state:
-                if exc_type and state.workflow_span:
-                    state.workflow_span.set_attribute(
-                        ErrorAttributes.ERROR_TYPE, exc_type.__name__
-                    )
-                state.cleanup()
-                state.end_workflow_span(error=exc_val if exc_type else None)
-                del _tracing_states[session_id]
-        except Exception:
-            logger.debug(
-                "Failed to clean up realtime tracing in traced_aexit",
-                exc_info=True,
-            )
-
-        return result
+                if state:
+                    if exc_type and state.workflow_span:
+                        state.workflow_span.set_attribute(
+                            ErrorAttributes.ERROR_TYPE, exc_type.__name__
+                        )
+                    state.cleanup()
+                    state.end_workflow_span(error=exc_val if exc_type else None)
+                    del _tracing_states[session_id]
+            except Exception:
+                logger.debug(
+                    "Failed to clean up realtime tracing in traced_aexit",
+                    exc_info=True,
+                )
 
     @dont_throw
     async def traced_put_event(self, event):
