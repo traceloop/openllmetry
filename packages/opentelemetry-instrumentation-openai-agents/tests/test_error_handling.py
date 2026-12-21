@@ -55,6 +55,35 @@ def test_failed_span_records_error_type():
     assert tool_span.attributes[ERROR_TYPE] == "RuntimeError"
 
 
+def test_failed_span_with_sdk_span_error_records_error_type():
+    from agents import FunctionSpanData
+    from agents.tracing import SpanError
+
+    tracer, exporter = _tracer_and_exporter()
+    processor = OpenTelemetryTracingProcessor(tracer)
+
+    mock_trace = MagicMock()
+    mock_trace.trace_id = "err-trace"
+    processor.on_trace_start(mock_trace)
+
+    span_data = FunctionSpanData(name="fail_tool", input="", output="")
+    span = MockAgentSpan(
+        span_data,
+        error=SpanError(
+            message="Error getting response",
+            data={"error": "APIConnectionError"},
+        ),
+    )
+    processor.on_span_start(span)
+    processor.on_span_end(span)
+    processor.on_trace_end(mock_trace)
+
+    spans = exporter.get_finished_spans()
+    tool_span = next(s for s in spans if s.name == "fail_tool.tool")
+    assert tool_span.status.status_code is StatusCode.ERROR
+    assert tool_span.attributes[ERROR_TYPE] == "SpanError"
+
+
 def test_failed_tool_span_records_error_type():
     tracer, exporter = _tracer_and_exporter()
     state = RealtimeTracingState(tracer)
