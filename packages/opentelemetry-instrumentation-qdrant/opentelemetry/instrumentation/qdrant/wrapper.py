@@ -5,6 +5,7 @@ from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
 )
 from opentelemetry.trace import SpanKind
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
 
 
@@ -70,10 +71,19 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
         elif method in ["search_batch", "query_batch_points", "recommend_batch", "discover_batch"]:
             _set_batch_search_attributes(span, args, kwargs, method)
 
-        response = wrapped(*args, **kwargs)
+        try:
+            response = wrapped(*args, **kwargs)
+        except Exception as error:
+            _record_error_type(span, error)
+            raise
         if response:
             span.set_status(Status(StatusCode.OK))
     return response
+
+
+@dont_throw
+def _record_error_type(span, error):
+    span.set_attribute(ERROR_TYPE, type(error).__name__)
 
 
 @dont_throw
