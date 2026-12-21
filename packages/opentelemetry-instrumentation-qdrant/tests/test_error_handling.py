@@ -49,6 +49,24 @@ def test_failed_async_call_records_error_type(exporter):
     assert any(event.name == "exception" for event in span.events)
 
 
+def test_cancelled_async_call_records_error_type(exporter):
+    error = asyncio.CancelledError()
+
+    async def cancel(*args, **kwargs):
+        raise error
+
+    tracer = trace.get_tracer(__name__)
+    with pytest.raises(asyncio.CancelledError) as raised:
+        asyncio.run(
+            _awrap(tracer, TO_WRAP)(cancel, None, ("test_collection",), {"limit": 1})
+        )
+
+    assert raised.value is error
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "qdrant.search"
+    assert span.attributes[ERROR_TYPE] == "CancelledError"
+
+
 def test_failed_instrumented_async_client_records_error_type(exporter):
     from qdrant_client import AsyncQdrantClient
 
