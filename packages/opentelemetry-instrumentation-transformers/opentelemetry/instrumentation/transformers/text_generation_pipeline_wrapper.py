@@ -16,6 +16,7 @@ from opentelemetry.instrumentation.transformers.utils import (
     with_tracer_wrapper,
 )
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
 )
@@ -61,7 +62,11 @@ def text_generation_pipeline_wrapper(
     with tracer.start_as_current_span(name) as span:
         _handle_input(span, event_logger, instance, args, kwargs)
 
-        response = wrapped(*args, **kwargs)
+        try:
+            response = wrapped(*args, **kwargs)
+        except Exception as error:
+            _record_error_type(span, error)
+            raise
 
         if response:
             _handle_response(span, event_logger, response)
@@ -69,3 +74,8 @@ def text_generation_pipeline_wrapper(
                 span.set_status(Status(StatusCode.OK))
 
         return response
+
+
+@dont_throw
+def _record_error_type(span, error):
+    span.set_attribute(ERROR_TYPE, type(error).__name__)
