@@ -128,6 +128,7 @@ def test_failed_session_records_workflow_error_type():
 
     (span,) = exporter.get_finished_spans()
     assert span.name == "Realtime Session"
+    assert span.status.status_code is StatusCode.ERROR
     assert span.attributes[ERROR_TYPE] == "RuntimeError"
 
 
@@ -164,3 +165,5 @@ def test_cleanup_runs_when_sdk_exit_raises():
 
     (span,) = exporter.get_finished_spans()
     assert span.name == "Realtime Session"
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "RuntimeError"
