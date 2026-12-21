@@ -1,5 +1,6 @@
 """Regression tests for error.type on failed OpenAI Agents spans."""
 
+import asyncio
 from unittest.mock import MagicMock
 
 from opentelemetry.sdk.trace import TracerProvider
@@ -89,3 +90,36 @@ def test_recorded_error_sets_error_type():
 
     attrs = state.agent_spans["Voice Assistant"].attributes
     assert attrs[ERROR_TYPE] == "RuntimeError"
+
+
+def test_failed_session_records_workflow_error_type():
+    from agents.realtime.session import RealtimeSession
+
+    from opentelemetry.instrumentation.openai_agents import _realtime_wrappers as rw
+
+    tracer, exporter = _tracer_and_exporter()
+    rw.unwrap_realtime_session()
+    rw.wrap_realtime_session(tracer)
+    try:
+        class FakeSession:
+            pass
+
+        session = FakeSession()
+        state = RealtimeTracingState(tracer)
+        state.start_workflow_span("Test Agent")
+        rw._tracing_states[id(session)] = state
+
+        async def fake_aexit(self, exc_type, exc_val, exc_tb):
+            return False
+
+        rw._original_methods["__aexit__"] = fake_aexit
+        error = RuntimeError("boom")
+        asyncio.run(
+            RealtimeSession.__aexit__(session, RuntimeError, error, None)
+        )
+    finally:
+        rw.unwrap_realtime_session()
+
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "Realtime Session"
+    assert span.attributes[ERROR_TYPE] == "RuntimeError"

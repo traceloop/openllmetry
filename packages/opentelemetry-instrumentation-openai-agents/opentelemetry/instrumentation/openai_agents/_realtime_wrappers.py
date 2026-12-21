@@ -519,6 +519,10 @@ def wrap_realtime_session(tracer: Tracer):
             state = _tracing_states.get(session_id)
 
             if state:
+                if exc_type and state.workflow_span:
+                    state.workflow_span.set_attribute(
+                        ErrorAttributes.ERROR_TYPE, exc_type.__name__
+                    )
                 state.cleanup()
                 state.end_workflow_span(error=exc_val if exc_type else None)
                 del _tracing_states[session_id]
