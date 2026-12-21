@@ -74,7 +74,7 @@ async def _awrap(tracer, to_wrap, wrapped, instance, args, kwargs):
 
         try:
             response = await wrapped(*args, **kwargs)
-        except Exception as error:
+        except BaseException as error:
             _record_error_type(span, error)
             raise
         if response:
