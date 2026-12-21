@@ -1,0 +1,91 @@
+"""Regression tests for error.type on failed OpenAI Agents spans."""
+
+from unittest.mock import MagicMock
+
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.trace import StatusCode
+
+from opentelemetry.instrumentation.openai_agents._hooks import (
+    OpenTelemetryTracingProcessor,
+)
+from opentelemetry.instrumentation.openai_agents._realtime_wrappers import (
+    RealtimeTracingState,
+)
+
+
+class MockAgentSpan:
+    def __init__(self, span_data, trace_id="err-trace", error=None):
+        self.span_data = span_data
+        self.trace_id = trace_id
+        self.error = error
+
+
+def _tracer_and_exporter():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    return provider.get_tracer(__name__), exporter
+
+
+def test_failed_span_records_error_type():
+    from agents import FunctionSpanData
+
+    tracer, exporter = _tracer_and_exporter()
+    processor = OpenTelemetryTracingProcessor(tracer)
+
+    mock_trace = MagicMock()
+    mock_trace.trace_id = "err-trace"
+    processor.on_trace_start(mock_trace)
+
+    span_data = FunctionSpanData(name="fail_tool", input="", output="")
+    span = MockAgentSpan(span_data, error=RuntimeError("boom"))
+    processor.on_span_start(span)
+    processor.on_span_end(span)
+    processor.on_trace_end(mock_trace)
+
+    spans = exporter.get_finished_spans()
+    tool_span = next(s for s in spans if s.name == "fail_tool.tool")
+    assert tool_span.status.status_code is StatusCode.ERROR
+    assert tool_span.attributes[ERROR_TYPE] == "RuntimeError"
+
+
+def test_failed_tool_span_records_error_type():
+    tracer, exporter = _tracer_and_exporter()
+    state = RealtimeTracingState(tracer)
+    state.start_workflow_span("Test Agent")
+    state.start_tool_span("get_weather")
+
+    state.end_tool_span("get_weather", error=RuntimeError("boom"))
+
+    spans = exporter.get_finished_spans()
+    tool_span = next(s for s in spans if s.name == "get_weather.tool")
+    assert tool_span.status.status_code is StatusCode.ERROR
+    assert tool_span.attributes[ERROR_TYPE] == "RuntimeError"
+
+
+def test_failed_workflow_span_records_error_type():
+    tracer, exporter = _tracer_and_exporter()
+    state = RealtimeTracingState(tracer)
+    state.start_workflow_span("Test Agent")
+
+    state.end_workflow_span(error=RuntimeError("boom"))
+
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "Realtime Session"
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "RuntimeError"
+
+
+def test_recorded_error_sets_error_type():
+    tracer, _ = _tracer_and_exporter()
+    state = RealtimeTracingState(tracer)
+    state.start_workflow_span("Test Agent")
+    state.start_agent_span("Voice Assistant")
+
+    state.record_error(RuntimeError("Connection timeout"))
+
+    attrs = state.agent_spans["Voice Assistant"].attributes
+    assert attrs[ERROR_TYPE] == "RuntimeError"
