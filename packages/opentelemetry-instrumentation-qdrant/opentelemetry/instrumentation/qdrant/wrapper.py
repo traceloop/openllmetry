@@ -1,4 +1,7 @@
+import logging
+
 from opentelemetry import context as context_api
+from opentelemetry.instrumentation.qdrant.config import Config
 from opentelemetry.instrumentation.qdrant.utils import dont_throw
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.instrumentation.utils import (
@@ -7,6 +10,8 @@ from opentelemetry.instrumentation.utils import (
 from opentelemetry.trace import SpanKind
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
+
+logger = logging.getLogger(__name__)
 
 
 def _set_span_attribute(span, name, value):
@@ -113,9 +118,21 @@ def _set_request_attributes(span, method, args, kwargs):
         _set_batch_search_attributes(span, args, kwargs, method)
 
 
-@dont_throw
 def _record_error_type(span, error):
-    span.set_attribute(ERROR_TYPE, type(error).__name__)
+    try:
+        span.set_attribute(ERROR_TYPE, type(error).__name__)
+    except Exception as trace_error:
+        # Do not format the active provider exception chain in debug logs.
+        logger.debug(
+            "OpenLLMetry failed to trace in %s, error: %s",
+            "_record_error_type",
+            type(trace_error).__name__,
+        )
+        if Config.exception_logger:
+            try:
+                Config.exception_logger(trace_error)
+            except Exception:
+                logger.debug("OpenLLMetry exception_logger failed")
 
 
 @dont_throw
