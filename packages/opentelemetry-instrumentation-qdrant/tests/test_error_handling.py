@@ -1,6 +1,7 @@
 """Regression tests for error recording on failed Qdrant spans."""
 
 import asyncio
+import logging
 
 import pytest
 from opentelemetry import trace
@@ -128,6 +129,23 @@ def test_failed_async_call_keeps_original_error_when_exception_logger_fails(
         )
 
     assert raised.value is error
+
+
+def test_error_type_failure_does_not_log_provider_exception(caplog):
+    error = ValueError("secret provider detail")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(ValueError) as raised:
+            _wrap(_FailingTracer(), TO_WRAP)(
+                fail, None, ("test_collection",), {"limit": 1}
+            )
+
+    assert raised.value is error
+    assert "OpenLLMetry failed to trace in _record_error_type" in caplog.text
+    assert "secret provider detail" not in caplog.text
 
 
 def test_failed_instrumented_async_client_records_error_type(exporter):
