@@ -132,6 +132,9 @@ class RealtimeTracingState:
         """End the workflow span."""
         if self.workflow_span:
             if error:
+                self.workflow_span.set_attribute(
+                    ErrorAttributes.ERROR_TYPE, type(error).__name__
+                )
                 self.workflow_span.set_status(Status(StatusCode.ERROR, str(error)))
             else:
                 self.workflow_span.set_status(Status(StatusCode.OK))
@@ -193,6 +196,7 @@ class RealtimeTracingState:
         if error and agent_name in self.agent_spans:
             span = self.agent_spans[agent_name]
             span.set_attribute(ErrorAttributes.ERROR_MESSAGE, str(error))
+            span.set_attribute(ErrorAttributes.ERROR_TYPE, type(error).__name__)
 
     def start_tool_span(self, tool_name: str, agent_name: Optional[str] = None):
         """Start a tool span."""
@@ -223,6 +227,7 @@ class RealtimeTracingState:
                 result = output if isinstance(output, str) else json.dumps(output, default=str)
                 span.set_attribute(GenAIAttributes.GEN_AI_TOOL_CALL_RESULT, result)
             if error:
+                span.set_attribute(ErrorAttributes.ERROR_TYPE, type(error).__name__)
                 span.set_status(Status(StatusCode.ERROR, str(error)))
             else:
                 span.set_status(Status(StatusCode.OK))
@@ -287,8 +292,12 @@ class RealtimeTracingState:
         if self.current_agent_name and self.current_agent_name in self.agent_spans:
             span = self.agent_spans[self.current_agent_name]
             span.set_attribute(ErrorAttributes.ERROR_MESSAGE, error_str)
+            span.set_attribute(ErrorAttributes.ERROR_TYPE, type(error).__name__)
         elif self.workflow_span:
             self.workflow_span.set_attribute(ErrorAttributes.ERROR_MESSAGE, error_str)
+            self.workflow_span.set_attribute(
+                ErrorAttributes.ERROR_TYPE, type(error).__name__
+            )
 
     def record_prompt(self, role: str, content: str):
         """Record a prompt message - buffers it for the LLM span."""
