@@ -84,6 +84,78 @@ def test_failed_span_with_sdk_span_error_records_error_type():
     assert tool_span.attributes[ERROR_TYPE] == "SpanError"
 
 
+class FalsyError(Exception):
+    def __bool__(self):
+        return False
+
+
+class UnprintableError(Exception):
+    def __str__(self):
+        raise ValueError("cannot format")
+
+
+def test_failed_span_with_falsy_exception_records_error_type():
+    tracer, exporter = _tracer_and_exporter()
+    state = RealtimeTracingState(tracer)
+    state.start_workflow_span("Test Agent")
+
+    state.end_workflow_span(error=FalsyError("boom"))
+
+    (span,) = exporter.get_finished_spans()
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "FalsyError"
+
+
+def test_cleanup_handles_unprintable_exception():
+    tracer, exporter = _tracer_and_exporter()
+    state = RealtimeTracingState(tracer)
+    state.start_workflow_span("Test Agent")
+
+    state.cleanup(error=UnprintableError("boom"))
+
+    (span,) = exporter.get_finished_spans()
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "UnprintableError"
+    assert span.status.description == "UnprintableError"
+    assert state.workflow_span is None
+
+
+def test_cleanup_removes_state_when_finalization_raises(monkeypatch):
+    from agents.realtime.session import RealtimeSession
+
+    from opentelemetry.instrumentation.openai_agents import _realtime_wrappers as rw
+
+    tracer, _ = _tracer_and_exporter()
+    rw.unwrap_realtime_session()
+    rw.wrap_realtime_session(tracer)
+    try:
+        class FakeSession:
+            pass
+
+        session = FakeSession()
+        state = RealtimeTracingState(tracer)
+        state.start_workflow_span("Test Agent")
+        monkeypatch.setattr(
+            state,
+            "cleanup",
+            lambda **kwargs: (_ for _ in ()).throw(RuntimeError("cleanup failed")),
+        )
+        rw._tracing_states[id(session)] = state
+
+        async def fake_aexit(self, exc_type, exc_val, exc_tb):
+            return False
+
+        original_aexit = rw._original_methods["__aexit__"]
+        rw._original_methods["__aexit__"] = fake_aexit
+        try:
+            asyncio.run(RealtimeSession.__aexit__(session, None, None, None))
+            assert id(session) not in rw._tracing_states
+        finally:
+            rw._original_methods["__aexit__"] = original_aexit
+    finally:
+        rw.unwrap_realtime_session()
+
+
 def test_failed_tool_span_records_error_type():
     tracer, exporter = _tracer_and_exporter()
     state = RealtimeTracingState(tracer)
