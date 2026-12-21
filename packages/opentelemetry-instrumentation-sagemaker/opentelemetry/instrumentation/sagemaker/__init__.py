@@ -5,7 +5,7 @@ from functools import wraps
 from typing import Collection, Optional
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.sagemaker._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.sagemaker.config import Config
 from opentelemetry.instrumentation.sagemaker.event_emitter import (

@@ -5,7 +5,7 @@ import os
 from typing import Collection, List, Optional, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.alephalpha._logs_compat import Logger, get_logger
 from opentelemetry.instrumentation.alephalpha.config import Config
 from opentelemetry.instrumentation.alephalpha.event_emitter import emit_event
 from opentelemetry.instrumentation.alephalpha.event_models import (

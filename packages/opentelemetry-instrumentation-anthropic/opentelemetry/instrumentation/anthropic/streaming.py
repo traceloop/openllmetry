@@ -2,7 +2,7 @@ import logging
 import time
 from typing import Optional
 
-from opentelemetry._logs import Logger
+from opentelemetry.instrumentation.anthropic._logs_compat import Logger
 from opentelemetry.instrumentation.anthropic.config import Config
 from opentelemetry.instrumentation.anthropic.event_emitter import (
     emit_streaming_response_events,

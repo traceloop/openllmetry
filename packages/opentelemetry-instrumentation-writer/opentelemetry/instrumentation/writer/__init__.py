@@ -5,7 +5,7 @@ import os
 import time
 from typing import Collection, Union
 
-from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.writer._logs_compat import Logger, get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import (_SUPPRESS_INSTRUMENTATION_KEY,
                                                  unwrap)

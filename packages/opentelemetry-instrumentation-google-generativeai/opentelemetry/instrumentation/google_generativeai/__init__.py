@@ -8,7 +8,7 @@ from typing import Collection
 
 from google.genai.types import GenerateContentResponse
 from opentelemetry import context as context_api
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.google_generativeai._logs_compat import get_logger
 from opentelemetry.instrumentation.google_generativeai.config import Config
 from opentelemetry.instrumentation.google_generativeai.event_emitter import (
     emit_choice_events,

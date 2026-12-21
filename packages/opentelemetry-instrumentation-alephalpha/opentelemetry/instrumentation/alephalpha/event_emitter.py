@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Union
 
-from opentelemetry._logs import LogRecord
+from opentelemetry.instrumentation.alephalpha._logs_compat import LogRecord
 from opentelemetry.instrumentation.alephalpha.event_models import (
     CompletionEvent,
     PromptEvent,
