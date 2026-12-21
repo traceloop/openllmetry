@@ -131,15 +131,23 @@ class RealtimeTracingState:
     def end_workflow_span(self, error: Optional[BaseException] = None):
         """End the workflow span."""
         if self.workflow_span:
-            if error:
-                self.workflow_span.set_attribute(
-                    ErrorAttributes.ERROR_TYPE, type(error).__name__
-                )
-                self.workflow_span.set_status(Status(StatusCode.ERROR, str(error)))
-            else:
-                self.workflow_span.set_status(Status(StatusCode.OK))
-            self.workflow_span.end()
-            self.workflow_span = None
+            try:
+                if error is not None:
+                    self.workflow_span.set_attribute(
+                        ErrorAttributes.ERROR_TYPE, type(error).__name__
+                    )
+                    try:
+                        description = str(error)
+                    except Exception:
+                        description = type(error).__name__
+                    self.workflow_span.set_status(
+                        Status(StatusCode.ERROR, description)
+                    )
+                else:
+                    self.workflow_span.set_status(Status(StatusCode.OK))
+            finally:
+                self.workflow_span.end()
+                self.workflow_span = None
 
     def _get_parent_context(self, agent_name: Optional[str] = None):
         """Get parent context from agent spans or workflow span.
@@ -521,13 +529,15 @@ def wrap_realtime_session(tracer: Tracer):
                 state = _tracing_states.get(session_id)
 
                 if state:
-                    error = (
-                        exit_error
-                        if exit_error is not None
-                        else (exc_val if exc_type else None)
-                    )
-                    state.cleanup(error=error)
-                    del _tracing_states[session_id]
+                    try:
+                        error = (
+                            exit_error
+                            if exit_error is not None
+                            else (exc_val if exc_type else None)
+                        )
+                        state.cleanup(error=error)
+                    finally:
+                        _tracing_states.pop(session_id, None)
             except Exception:
                 logger.debug(
                     "Failed to clean up realtime tracing in traced_aexit",
