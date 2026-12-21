@@ -38,7 +38,12 @@ import pkgutil
 
 package = importlib.import_module(PACKAGE)
 for module in pkgutil.walk_packages(package.__path__, PACKAGE + "."):
-    importlib.import_module(module.name)
+    try:
+        importlib.import_module(module.name)
+    except ModuleNotFoundError as error:
+        # Skip modules whose optional dependency is not installed, but fail on the logs API.
+        if (error.name or "").startswith(("opentelemetry._logs", "opentelemetry.logs")):
+            raise
 
 compat = importlib.import_module(PACKAGE + "._logs_compat")
 for name in ("Logger", "LogRecord", "get_logger"):
