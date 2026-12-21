@@ -1020,8 +1020,13 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
     def _finish_span(self, otel_span, span):
         """Set the span status, end it, and detach the context tokens attached for it."""
         if hasattr(span, "error") and span.error:
-            otel_span.set_attribute(ERROR_TYPE, type(span.error).__name__)
-            otel_span.set_status(Status(StatusCode.ERROR, str(span.error)))
+            error = span.error
+            # The Agents SDK stores failures as SpanError TypedDicts, not exceptions.
+            error_type = (
+                "SpanError" if isinstance(error, dict) else type(error).__name__
+            )
+            otel_span.set_attribute(ERROR_TYPE, error_type)
+            otel_span.set_status(Status(StatusCode.ERROR, str(error)))
         else:
             otel_span.set_status(Status(StatusCode.OK))
 
