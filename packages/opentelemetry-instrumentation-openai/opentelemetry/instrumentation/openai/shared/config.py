@@ -1,6 +1,6 @@
 from typing import Awaitable, Callable, Optional, Union
 
-from opentelemetry._logs import Logger
+from opentelemetry.instrumentation.openai._logs_compat import Logger
 
 
 class Config:

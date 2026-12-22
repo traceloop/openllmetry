@@ -2,7 +2,8 @@ import json
 import os
 import warnings
 import pytest
-from unittest.mock import patch
+from types import MappingProxyType
+from unittest.mock import MagicMock, patch
 from openai import OpenAI
 from traceloop.sdk import Traceloop
 from traceloop.sdk.config import is_content_tracing_enabled
@@ -40,6 +41,26 @@ def isolated_tracer_wrapper():
     TracerWrapper.endpoint = saved_endpoint
     TracerWrapper.headers = saved_headers
     TracerWrapper.set_disabled(saved_disabled)
+
+
+def test_init_does_not_mutate_resource_attributes(isolated_tracer_wrapper):
+    attrs = {"team": "core"}
+    with patch("traceloop.sdk.TracerWrapper") as mock_wrapper:
+        Traceloop.init(app_name="svc", exporter=MagicMock(), resource_attributes=attrs)
+        Traceloop.init(
+            app_name="svc",
+            exporter=MagicMock(),
+            resource_attributes=MappingProxyType(attrs),
+        )
+        Traceloop.init(app_name="svc", exporter=MagicMock())
+    assert attrs == {"team": "core"}
+    assert mock_wrapper.set_static_params.call_args_list[0].args[0] == {
+        "team": "core",
+        "service.name": "svc",
+    }
+    assert mock_wrapper.set_static_params.call_args_list[2].args[0] == {
+        "service.name": "svc",
+    }
 
 
 @pytest.fixture

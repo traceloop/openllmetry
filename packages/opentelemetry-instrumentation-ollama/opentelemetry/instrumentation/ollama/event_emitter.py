@@ -13,7 +13,7 @@ from opentelemetry.instrumentation.ollama.utils import (
     should_emit_events,
     should_send_prompts,
 )
-from opentelemetry._logs import LogRecord
+from opentelemetry.instrumentation.ollama._logs_compat import LogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
