@@ -230,6 +230,9 @@ class Traceloop:
             metrics_headers = (
                 os.getenv("TRACELOOP_METRICS_HEADERS") or metrics_headers or headers
             )
+            if isinstance(metrics_headers, str):
+                # liberal, like the gRPC exporter, to keep values with spaces.
+                metrics_headers = parse_env_headers(metrics_headers, liberal=True)
             if metrics_exporter or processor:
                 print(Fore.GREEN + "Traceloop exporting metrics to a custom exporter")
 
@@ -243,6 +246,8 @@ class Traceloop:
             logging_headers = (
                 os.getenv("TRACELOOP_LOGGING_HEADERS") or logging_headers or headers
             )
+            if isinstance(logging_headers, str):
+                logging_headers = parse_env_headers(logging_headers, liberal=True)
             if logging_exporter or processor:
                 print(Fore.GREEN + "Traceloop exporting logs to a custom exporter")
 

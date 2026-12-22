@@ -113,6 +113,31 @@ class TestInitSpansExporter:
             mock.assert_called_once_with(endpoint=expected_endpoint, headers={}, insecure=insecure)
 
 
+@pytest.mark.parametrize("signal", ["METRICS", "LOGGING"])
+def test_signal_headers_env_var_is_parsed(monkeypatch, signal):
+    """The OTLP HTTP exporters need a mapping, so a raw string crashed init()."""
+    monkeypatch.setenv("TRACELOOP_HEADERS", "x-api-key=traces")
+    monkeypatch.setenv(
+        f"TRACELOOP_{signal}_HEADERS", "Authorization=Bearer secret,x-team=core"
+    )
+    monkeypatch.setenv("TRACELOOP_LOGGING_ENABLED", "true")
+    with patch("traceloop.sdk.TracerWrapper"), patch(
+        "traceloop.sdk.MetricsWrapper"
+    ) as metrics, patch("traceloop.sdk.LoggerWrapper") as logs:
+        Traceloop.init(app_name="svc", api_endpoint="http://localhost:4318")
+
+    headers = {
+        "METRICS": metrics.set_static_params.call_args.args[2],
+        "LOGGING": logs.set_static_params.call_args.args[2],
+    }
+    assert headers.pop(signal) == {
+        "authorization": "Bearer secret",
+        "x-team": "core",
+    }
+    # The other signal still falls back to TRACELOOP_HEADERS.
+    assert list(headers.values()) == [{"x-api-key": "traces"}]
+
+
 @pytest.mark.vcr
 def test_resource_attributes(exporter, openai_client):
     openai_client.chat.completions.create(
