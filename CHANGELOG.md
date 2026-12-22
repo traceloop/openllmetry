@@ -1,3 +1,27 @@
+## v0.64.2 (2026-12-22)
+
+### Fix
+
+- **instrumentation**: support opentelemetry-api 1.46 logs API location (#4975)
+- **writer**: record error.type on failed spans (#4873)
+- **sagemaker**: end the stream span on early exit or a mid-stream error (#4652)
+- **anthropic**: record the structured output schema from output_config (#4794)
+- **openai**: redact credential headers before recording gen_ai.headers (#4843)
+- **cohere**: handle None token counters and embedding choice events (#4515)
+- **litellm**: tag token usage with gen_ai.token.type (#4533)
+- **litellm**: record seed, stop sequences and penalty request attributes (#4607)
+- **google-generativeai**: record error.type on failed spans (#4879)
+- **cohere**: record error.type on failed spans (#4874)
+- **voyageai**: record error.type on failed spans (#4880)
+- **milvus**: capture span attributes for positionally-passed arguments (#4707)
+- **lancedb**: capture span attributes for positionally-passed arguments (#4695)
+- **voyageai**: capture span attributes for positionally-passed arguments (#4694)
+- **litellm**: normalize the remaining LiteLLM provider prefixes to OTel gen_ai.provider.name values (#4407)
+- **sagemaker**: set gen_ai.provider.name on sagemaker spans (#4847)
+- **bedrock**: keep tool calls and finish reason on streamed Nova invoke_model (#4631)
+- **openai**: record request seed, stop sequences and output type on chat spans (#4859)
+- **anthropic**: strip NotGiven/Omit sentinels from request kwargs before telemetry (#4862)
+
 ## v0.64.1 (2026-12-14)
 
 ### Fix
