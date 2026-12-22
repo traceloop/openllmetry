@@ -178,10 +178,8 @@ def wrap_agent_execute_task(tracer, duration_histogram, token_histogram, wrapped
             set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, str(instance.llm.model))
             set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, str(instance.llm.model))
             summary = instance._token_process.get_summary()
-            if summary.prompt_tokens:
-                set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, summary.prompt_tokens)
-            if summary.completion_tokens:
-                set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, summary.completion_tokens)
+            set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, summary.prompt_tokens)
+            set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, summary.completion_tokens)
             span.set_status(Status(StatusCode.OK))
             return result
         except Exception as ex:
