@@ -6,6 +6,7 @@ from opentelemetry.metrics import Histogram
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import ObjectProxy
@@ -51,6 +52,7 @@ class AgnoAsyncStream(ObjectProxy):
                 if self._self_span and self._self_span.is_recording():
                     self._self_span.set_status(Status(StatusCode.ERROR, str(e)))
                     self._self_span.record_exception(e)
+                    self._self_span.set_attribute(ERROR_TYPE, type(e).__name__)
                     self._self_span.end()
                 self._self_instrumentation_completed = True
             raise
@@ -154,6 +156,7 @@ class AgnoStream(ObjectProxy):
                 if self._self_span and self._self_span.is_recording():
                     self._self_span.set_status(Status(StatusCode.ERROR, str(e)))
                     self._self_span.record_exception(e)
+                    self._self_span.set_attribute(ERROR_TYPE, type(e).__name__)
                     self._self_span.end()
                 self._self_instrumentation_completed = True
             raise

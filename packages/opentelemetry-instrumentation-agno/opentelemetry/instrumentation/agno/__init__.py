@@ -22,6 +22,7 @@ from opentelemetry.metrics import get_meter
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import Meters, SpanAttributes, TraceloopSpanKindValues
 from opentelemetry.trace import get_tracer, SpanKind
 from opentelemetry.trace.status import Status, StatusCode
@@ -204,6 +205,7 @@ class _AgentRunWrapper:
             except Exception as e:
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
+                span.set_attribute(ERROR_TYPE, type(e).__name__)
                 span.end()
                 raise
         else:
@@ -283,6 +285,7 @@ class _AgentRunWrapper:
                 except Exception as e:
                     span.set_status(Status(StatusCode.ERROR, str(e)))
                     span.record_exception(e)
+                    span.set_attribute(ERROR_TYPE, type(e).__name__)
                     raise
 
 
@@ -353,6 +356,7 @@ class _AgentARunWrapper:
             except Exception as e:
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
+                span.set_attribute(ERROR_TYPE, type(e).__name__)
                 span.end()
                 raise
         else:
@@ -433,6 +437,7 @@ class _AgentARunWrapper:
                     except Exception as e:
                         span.set_status(Status(StatusCode.ERROR, str(e)))
                         span.record_exception(e)
+                        span.set_attribute(ERROR_TYPE, type(e).__name__)
                         raise
 
             return async_wrapper()
@@ -508,6 +513,7 @@ class _TeamRunWrapper:
             except Exception as e:
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
+                span.set_attribute(ERROR_TYPE, type(e).__name__)
                 raise
 
 
@@ -581,4 +587,5 @@ class _TeamARunWrapper:
             except Exception as e:
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
+                span.set_attribute(ERROR_TYPE, type(e).__name__)
                 raise
