@@ -9,7 +9,7 @@ from importlib.metadata import version
 from packaging import version as pkg_version
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger
+from opentelemetry.instrumentation.openai._logs_compat import Logger
 from opentelemetry.instrumentation.openai.shared.config import Config
 
 import openai
