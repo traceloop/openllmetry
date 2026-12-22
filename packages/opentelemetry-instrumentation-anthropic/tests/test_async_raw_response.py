@@ -5,6 +5,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from opentelemetry.instrumentation.anthropic import (
     _ahandle_response,
     _aset_token_usage,
@@ -119,3 +121,31 @@ def test_handle_response_emits_choice_for_raw_response(monkeypatch):
 
     (choice,) = _choice_events(event_logger)
     assert choice.body["message"]["content"] == "Hello"
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
+async def test_async_with_streaming_response_records_response_and_usage(
+    instrument_legacy, async_anthropic_client, span_exporter
+):
+    async with async_anthropic_client.messages.with_streaming_response.create(
+        max_tokens=1024,
+        messages=[
+            {
+                "role": "user",
+                "content": "Tell me a joke about OpenTelemetry",
+            }
+        ],
+        model="claude-haiku-4-5-20251001",
+    ) as response:
+        message = await response.parse()
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["anthropic.chat"]
+    anthropic_span = spans[0]
+    assert anthropic_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "claude-haiku-4-5-20251001"
+    assert anthropic_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_ID] == message.id
+    assert anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == message.usage.input_tokens
+    assert anthropic_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == message.usage.output_tokens
+    assert message.usage.input_tokens > 0
+    assert message.usage.output_tokens > 0
