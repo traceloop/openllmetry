@@ -288,6 +288,8 @@ def _map_content_block(block):
         image_url = block.get("image_url")
         if isinstance(image_url, dict):
             url = image_url.get("url", "")
+        elif isinstance(image_url, str):
+            url = image_url
         if url.startswith("data:"):
             # Parse data URI: data:<mime_type>;base64,<content>
             try:

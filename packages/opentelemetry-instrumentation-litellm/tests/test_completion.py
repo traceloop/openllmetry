@@ -137,6 +137,60 @@ async def test_acompletion(instrument_legacy, span_exporter):
     ]
 
 
+# litellm accepts image_url as a plain string as well as {"url": ...}.
+IMAGE_MESSAGES = [
+    {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "What is in these images?"},
+            {"type": "image_url", "image_url": "https://example.com/cat.png"},
+            {"type": "image_url", "image_url": "data:image/png;base64,iVBORw0KGgo="},
+            {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+        ],
+    }
+]
+
+URI_PART = {"type": "uri", "modality": "image", "uri": "https://example.com/cat.png"}
+BLOB_PART = {
+    "type": "blob",
+    "modality": "image",
+    "mime_type": "image/png",
+    "content": "iVBORw0KGgo=",
+}
+# The string and dict forms map to the same parts.
+IMAGE_PARTS = [
+    {"type": "text", "content": "What is in these images?"},
+    URI_PART,
+    BLOB_PART,
+    URI_PART,
+    BLOB_PART,
+]
+
+
+def test_completion_records_string_image_url(instrument_legacy, span_exporter):
+    litellm.completion(
+        model="gpt-4o",
+        messages=IMAGE_MESSAGES,
+        mock_response="Two cats.",
+    )
+
+    attrs = span_exporter.get_finished_spans()[0].attributes
+    assert _input_messages(attrs)[0]["parts"] == IMAGE_PARTS
+
+
+@pytest.mark.asyncio
+async def test_acompletion_records_string_image_url(instrument_legacy, span_exporter):
+    await litellm.acompletion(
+        model="gpt-4o",
+        messages=IMAGE_MESSAGES,
+        mock_response="Two cats.",
+    )
+
+    attrs = span_exporter.get_finished_spans()[0].attributes
+    assert _input_messages(attrs)[0]["parts"] == IMAGE_PARTS
+
+
 def test_completion_serializes_input_tool_calls(instrument_legacy, span_exporter):
     """An assistant turn carrying tool_calls (and null content) must serialize the
     tool calls on the input side, not collapse to a bare role. Regression for input
