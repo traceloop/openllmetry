@@ -32,7 +32,7 @@ To disable logging, set the `TRACELOOP_TRACE_CONTENT` environment variable to `f
 TRACELOOP_TRACE_CONTENT=false
 ```
 
-Regardless of `TRACELOOP_TRACE_CONTENT`, `mcp.resource.uri` always strips URI userinfo, query parameters, and fragments before recording (for example, `db://t?id=5` is recorded as `db://t`) so credentials or signed-URL tokens in resource URIs are never leaked. Consequently, the recorded attribute may not equal the full raw resource URI.
+Regardless of `TRACELOOP_TRACE_CONTENT`, the `mcp.resource.uri` attribute strips URI userinfo, query parameters, and fragments while preserving the URI path (for example, `db://t?id=5` is recorded as `db://t`), so recorded `mcp.resource.uri` values exclude embedded credentials or signed-URL tokens and may not equal the full raw resource URI. When content capture is enabled (the default), `traceloop.entity.input` can still record the raw request URI; set `TRACELOOP_TRACE_CONTENT=false` to keep raw URIs out of span content.
 
 ## Diagnostics
 
