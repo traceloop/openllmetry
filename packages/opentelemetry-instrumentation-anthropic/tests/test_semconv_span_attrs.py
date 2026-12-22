@@ -38,6 +38,7 @@ from opentelemetry.instrumentation.anthropic.span_utils import (
     set_streaming_response_attributes,
 )
 from opentelemetry.instrumentation.anthropic.utils import TRACELOOP_TRACE_CONTENT
+from opentelemetry.semconv_ai import SpanAttributes
 
 
 @pytest.fixture(autouse=True)
@@ -264,6 +265,39 @@ def test_tool_use_only_content_produces_only_tool_call_parts():
     # Only tool_call parts, no text parts
     assert all(p["type"] == "tool_call" for p in assistant_msg["parts"])
     assert len(assistant_msg["parts"]) == 1
+
+
+@pytest.mark.parametrize(
+    "request_kwargs",
+    [
+        {"output_format": {"type": "json_schema", "schema": {"type": "object"}}},
+        {"output_config": {"format": {"type": "json_schema", "schema": {"type": "object"}}}},
+        {"output_config": {"effort": "low", "format": {"type": "json_schema", "schema": {"type": "object"}}}},
+    ],
+    ids=["output_format", "output_config", "output_config_with_effort"],
+)
+def test_structured_output_schema_attribute(request_kwargs):
+    span = make_span()
+    kwargs = {
+        "model": "claude-sonnet-4-5",
+        "messages": [{"role": "user", "content": "Hi"}],
+        **request_kwargs,
+    }
+    asyncio.run(aset_input_attributes(span, kwargs))
+
+    assert json.loads(span.attributes[SpanAttributes.GEN_AI_REQUEST_STRUCTURED_OUTPUT_SCHEMA]) == {"type": "object"}
+
+
+def test_no_structured_output_schema_without_format():
+    span = make_span()
+    kwargs = {
+        "model": "claude-sonnet-4-5",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "output_config": {"effort": "low"},
+    }
+    asyncio.run(aset_input_attributes(span, kwargs))
+
+    assert SpanAttributes.GEN_AI_REQUEST_STRUCTURED_OUTPUT_SCHEMA not in span.attributes
 
 
 # ---------------------------------------------------------------------------
@@ -1060,6 +1094,31 @@ def test_streaming_finish_reason_none_does_not_set_span_attr():
     set_streaming_response_attributes(span, events)
 
     assert GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS not in span.attributes
+
+
+@pytest.mark.parametrize("trace_content", ["true", "false"])
+def test_streaming_empty_content_finish_reasons_from_message_delta(trace_content):
+    """A streamed turn with no content blocks still carries its stop_reason on
+    message_delta; it must be recorded as gen_ai.response.finish_reasons."""
+    from opentelemetry.instrumentation.anthropic.streaming import (
+        _handle_streaming_response,
+        _process_response_item,
+    )
+
+    os.environ[TRACELOOP_TRACE_CONTENT] = trace_content
+    complete_response = {"events": [], "model": "", "usage": {}, "id": ""}
+    message_delta = SimpleNamespace(
+        type="message_delta",
+        delta=SimpleNamespace(stop_reason="end_turn"),
+        usage={"output_tokens": 4},
+    )
+    _process_response_item(message_delta, complete_response)
+
+    span = make_span()
+    _handle_streaming_response(span, None, complete_response)
+
+    assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ["stop"]
+    assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in span.attributes
 
 
 # ---------------------------------------------------------------------------

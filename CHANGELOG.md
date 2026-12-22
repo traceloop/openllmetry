@@ -1,3 +1,19 @@
+## v0.64.1 (2026-12-14)
+
+### Fix
+
+- **sdk**: do not mutate the caller's resource_attributes (#4878)
+- **anthropic**: keep stream finish_reasons when the response has no content blocks (#4861)
+- **mcp**: record every content block on the mcp client tool span (#4860)
+- **anthropic**: stop tracing cached raw/streaming accessors after uninstrument (#4864)
+- **openai**: honour language-model suppression key in responses wrappers (#4865)
+- **openai**: use call_id as the Responses tool call id (#4632)
+- **mistralai**: record gen_ai.response.finish_reasons and request parameters on chat spans (#4742)
+- **mistralai**: keep streams usable as context managers (#4510)
+- **mistralai**: record prompts passed as plain dict messages (#4509)
+- **sdk**: support opentelemetry-sdk 1.46 logs API (#4825)
+- **transformers**: import LogRecord from the public logs API for SDK 1.46 (#4821)
+
 ## v0.64.0 (2026-12-10)
 
 ### Feat

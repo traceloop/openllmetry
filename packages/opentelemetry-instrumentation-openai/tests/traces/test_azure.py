@@ -2,7 +2,7 @@ import json
 
 import pytest
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
