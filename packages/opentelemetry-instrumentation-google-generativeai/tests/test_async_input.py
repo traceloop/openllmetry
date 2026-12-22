@@ -291,6 +291,37 @@ async def test_sdk_content_message_body(instrument_with_content, logger_provider
     assert log.log_record.body == {"content": _SINGLE_DICT}
 
 
+@pytest.mark.parametrize("positional", [False, True], ids=["keyword", "positional"])
+def test_message_roles(instrument_with_content, logger_provider, log_exporter, positional):
+    from google.genai import types
+    from opentelemetry.instrumentation.google_generativeai.event_emitter import emit_message_events
+
+    prompts = ("Hi", types.Content(role="model"), {"role": "model"}, types.Content())
+    args, kwargs = ((prompts,), {}) if positional else ((), {"contents": prompts})
+    emit_message_events(args, kwargs, logger_provider.get_logger(__name__))
+
+    assert [log.log_record.event_name for log in log_exporter.get_finished_logs()] == [
+        "gen_ai.user.message",
+        "gen_ai.assistant.message",
+        "gen_ai.assistant.message",
+        "gen_ai.user.message",
+    ]
+
+
+def test_nested_sdk_parts_in_message_body(instrument_with_content, logger_provider, log_exporter):
+    from google.genai import types
+    from opentelemetry.instrumentation.google_generativeai.event_emitter import emit_message_events
+
+    part = types.Part(text="Hi")
+    image = {"inline_data": {"data": b"\xff", "mime_type": "image/png"}}
+    content = {"parts": [part, image]}
+    emit_message_events((), {"contents": content}, logger_provider.get_logger(__name__))
+
+    log, = log_exporter.get_finished_logs()
+    assert log.log_record.body == {"content": {"parts": [{"text": "Hi"}, image]}}
+    assert content["parts"][0] is part
+
+
 def test_sdk_content_omitted_without_capture(instrument_with_no_content, logger_provider, log_exporter):
     from opentelemetry.instrumentation.google_generativeai.event_emitter import emit_message_events
 
