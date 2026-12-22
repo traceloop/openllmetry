@@ -51,19 +51,18 @@ def emit_choice_events(
     elif isinstance(response, Prediction):
         emit_event(
             ChoiceEvent(
-                index=0, message={"content": output_content(response.output), "role": "assistant"}
+                index=0, message={"content": response.output, "role": "assistant"}
             ),
             event_logger,
         )
-    # Handle replicate.stream responses built from _build_from_streaming_response
-    elif isinstance(response, str):
-        emit_event(
-            ChoiceEvent(index=0, message={"content": response, "role": "assistant"}),
-            event_logger,
-        )
+    # Handle replicate.stream responses built from _build_from_streaming_response,
+    # and single outputs such as a FileOutput from replicate.run
     else:
-        raise ValueError(
-            "It wasn't possible to emit the choice events due to an unsupported response type"
+        emit_event(
+            ChoiceEvent(
+                index=0, message={"content": output_content(response), "role": "assistant"}
+            ),
+            event_logger,
         )
 
 
