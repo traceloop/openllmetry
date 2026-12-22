@@ -322,6 +322,19 @@ def test_nested_sdk_parts_in_message_body(instrument_with_content, logger_provid
     assert content["parts"][0] is part
 
 
+@pytest.mark.parametrize("role, category", [("custom role", "user"), ("model", "assistant")])
+def test_message_role_without_capture(instrument_with_no_content, logger_provider, log_exporter, role, category):
+    from opentelemetry.instrumentation.google_generativeai.event_emitter import emit_message_events
+
+    content = {"role": role, "parts": [{"text": "Hi"}]}
+    emit_message_events((), {"contents": content}, logger_provider.get_logger(__name__))
+
+    log, = log_exporter.get_finished_logs()
+    assert log.log_record.event_name == f"gen_ai.{category}.message"
+    assert "role" not in log.log_record.body
+    assert "content" not in log.log_record.body
+
+
 def test_sdk_content_omitted_without_capture(instrument_with_no_content, logger_provider, log_exporter):
     from opentelemetry.instrumentation.google_generativeai.event_emitter import emit_message_events
 

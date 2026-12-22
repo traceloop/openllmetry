@@ -130,6 +130,8 @@ def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
         del body["tool_calls"]
 
     if not should_send_prompts():
+        # A custom role can contain caller-supplied text.
+        body.pop("role", None)
         del body["content"]
 
         if body.get("tool_calls") is not None:
