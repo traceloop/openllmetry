@@ -4,6 +4,7 @@ import logging
 import os
 import time
 import warnings
+from collections.abc import Iterator
 from typing import Callable, Collection, Optional, Union
 
 from opentelemetry import context as context_api
@@ -366,6 +367,29 @@ async def _create_async_stream_processor(
         span.end()
 
 
+def _materialize_one_shot_iterables(kwargs):
+    """Telemetry reads the request before the SDK does, so a generator would reach
+    the API empty. Turn one-shot iterables into lists that both can read. The
+    caller's own dicts are copied, never changed."""
+    messages = kwargs.get("messages")
+    if isinstance(messages, Iterator):
+        # Copy each dict as it is read, as the SDK does, in case one is reused.
+        messages = [dict(m) if isinstance(m, dict) else m for m in messages]
+    if not isinstance(messages, (list, tuple)):
+        return
+    result = []
+    for message in messages:
+        if isinstance(message, dict):
+            lists = {
+                key: list(message[key])
+                for key in ("content", "tool_calls")
+                if isinstance(message.get(key), Iterator)
+            }
+            message = {**message, **lists} if lists else message
+        result.append(message)
+    kwargs["messages"] = result
+
+
 def _handle_input(span, kwargs, event_logger):
     set_model_input_attributes(span, kwargs)
     if should_emit_events() and event_logger:
@@ -400,6 +424,8 @@ def _wrap(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
         return wrapped(*args, **kwargs)
+
+    _materialize_one_shot_iterables(kwargs)
 
     llm_model = kwargs.get("model", "")
     span = tracer.start_span(
@@ -487,6 +513,8 @@ async def _awrap(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
         return await wrapped(*args, **kwargs)
+
+    _materialize_one_shot_iterables(kwargs)
 
     llm_model = kwargs.get("model", "")
     span = tracer.start_span(
