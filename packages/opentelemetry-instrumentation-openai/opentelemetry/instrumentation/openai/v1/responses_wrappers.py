@@ -1,10 +1,9 @@
-import copy
 import logging
 import pydantic
 import re
 import threading
 import time
-from typing import Any, AsyncIterator, Iterator, Optional, Union
+from typing import Any, Optional, Union
 from collections import OrderedDict
 
 from openai import AsyncStream, Stream
@@ -102,7 +101,7 @@ logger = logging.getLogger(__name__)
 SPAN_NAME = "openai.response"
 
 
-def _sanitize_sentinel_values(kwargs: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_sentinel_values(kwargs: dict) -> dict:
     """Remove OpenAI sentinel values (NOT_GIVEN, Omit) from kwargs.
 
     OpenAI SDK uses sentinel objects for unset optional parameters.
@@ -466,11 +465,7 @@ def _set_responses_json_messages(traced_response: TracedData, span: Span):
 
     # Build output messages
     output_messages = []
-    # A custom raw.parse(to=...) stream can filter out the terminal response.completed event
-    # (see ResponseStream.__iter__) and leave output_blocks empty even though output_text was
-    # still accumulated from forwarded response.output_text.delta events; report the text we
-    # actually have instead of dropping it because there are no output blocks to go with it.
-    if traced_response.output_blocks or traced_response.output_text:
+    if traced_response.output_blocks:
         parts = []
         if traced_response.output_text:
             parts.append({"type": "text", "content": traced_response.output_text})
@@ -577,29 +572,13 @@ def _create_response_stream(
     request_kwargs: dict[str, Any],
     instance: Any,
     context: Context,
-    shared: Optional[dict[str, Any]] = None,
     started_here: bool = False,
 ) -> Union[Stream, AsyncStream, "ResponseStream"]:
     """Wrap response in a traced ResponseStream.
 
     If tracing setup fails, the span ends with an error status and the stream is returned
-    untraced. `shared`, when given, lets more than one Stream parsed from the same raw HTTP
-    response (see _instrument_raw_response_stream_parser) share one span and one TracedData
-    instead of each getting its own span for the same response.
+    untraced.
     """
-    if shared is not None and "span" in shared:
-        # A sibling parse() of the same raw response already created the span and the
-        # TracedData accumulator; reuse both instead of exporting a second span.
-        return ResponseStream(
-            span=shared["span"],
-            response=response,
-            start_time=start_time,
-            request_kwargs=request_kwargs,
-            tracer=tracer,
-            traced_data=shared["traced_data"],
-            shared_lifecycle=shared["lifecycle"],
-            started_here=started_here,
-        )
     span = None
     try:
         span = tracer.start_span(
@@ -613,19 +592,14 @@ def _create_response_stream(
             prepare_kwargs_for_shared_attributes(request_kwargs),
             instance,
         )
-        stream = ResponseStream(
+        return ResponseStream(
             span=span,
             response=response,
             start_time=start_time,
             request_kwargs=request_kwargs,
             tracer=tracer,
-            shared_lifecycle=shared["lifecycle"] if shared is not None else None,
             started_here=started_here,
         )
-        if shared is not None:
-            shared["span"] = span
-            shared["traced_data"] = stream._traced_data
-        return stream
     except Exception as e:
         if span is None:
             # start_span() itself failed (e.g. a broken sampler): there is no span to end,
@@ -653,35 +627,21 @@ def _instrument_raw_response_stream_parser(
         return
     existing_post_parser = options.post_parser
     context = context_api.get_current()
-    # trace_stream below is read later by the caller's raw.parse(), not at request time, so a
-    # shallow copy here would still let a caller that mutates nested request content (e.g.
-    # appending to its own `input` list) between create() and parse() change what the span
-    # reports. Snapshot now, while it still matches what was actually sent.
-    try:
-        snapshotted_kwargs = copy.deepcopy(request_kwargs)
-    except Exception:
-        snapshotted_kwargs = request_kwargs
-    # The SDK caches parse() per `to=` type (see LegacyAPIResponse.parse), so a caller that
-    # calls both raw.parse() and raw.parse(to=CustomResponseStream) on the same raw response
-    # invokes this post_parser once per type, each producing its own Stream over the same
-    # HTTP response. Every one of those shares this span and TracedData accumulator instead
-    # of getting its own, so parsing to two types can't export two spans for one HTTP
-    # response, and whichever type the caller actually consumes still contributes its data.
-    shared: dict[str, Any] = {"lifecycle": _SharedResponseStreamLifecycle()}
 
     def trace_stream(parsed_response: Any) -> Any:
         if callable(existing_post_parser):
             parsed_response = existing_post_parser(parsed_response)
-        if not isinstance(parsed_response, (Stream, AsyncStream)):
+        # A custom raw.parse(to=...) stream class keeps its own iteration and stays untraced. The
+        # SDK caches parse() per `to` type, so the default stream is wrapped at most once.
+        if type(parsed_response) not in (Stream, AsyncStream):
             return parsed_response
         return _create_response_stream(
             tracer=tracer,
             response=parsed_response,
             start_time=start_time,
-            request_kwargs=snapshotted_kwargs,
+            request_kwargs=request_kwargs,
             instance=instance,
             context=context,
-            shared=shared,
             started_here=started_here,
         )
 
@@ -1239,48 +1199,6 @@ async def async_responses_cancel_wrapper(
     return response
 
 
-class _SharedResponseStreamLifecycle:
-    """Coordinates ending one span across every ResponseStream built from the same raw
-    HTTP response.
-
-    A caller can call raw.parse() more than once with a different `to` type; the SDK
-    caches parse() per type (LegacyAPIResponse.parse keys its cache on `to`), so each
-    type gets its own Stream object wrapping the same underlying response. Every
-    ResponseStream created from one of those shares one lifecycle, so the span ends
-    exactly once, only after every sibling has reached a terminal state (consumed,
-    errored, or closed) -- not as soon as whichever one finishes first, which could be
-    an unused, never-iterated sibling with none of the caller's actual data. The first
-    error any sibling hits is latched here too: a sibling that errors while another is
-    still pending can't end the span itself, so without this, whichever sibling later
-    closes cleanly and actually triggers the end would report OK, losing the error.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._pending = 0
-        self._finalized = False
-        self._error: Optional[Exception] = None
-
-    def register(self) -> None:
-        with self._lock:
-            self._pending += 1
-
-    def release(self, error: Optional[Exception] = None) -> tuple[bool, Optional[Exception]]:
-        """Call once a sibling reaches a terminal state, passing the error it hit, if
-        any. The first element is True at most once overall: for whichever call brings
-        every registered sibling to zero. The second element is the first error any
-        sibling has reported so far (via this or an earlier call), not necessarily the
-        one this call passed in."""
-        with self._lock:
-            if error is not None and self._error is None:
-                self._error = error
-            self._pending -= 1
-            if self._pending > 0 or self._finalized:
-                return False, self._error
-            self._finalized = True
-            return True, self._error
-
-
 class ResponseStream(ObjectProxy):
     """Proxy class for streaming responses to capture telemetry data"""
 
@@ -1289,18 +1207,16 @@ class ResponseStream(ObjectProxy):
     _request_kwargs = None
     _tracer = None
     _traced_data = None
-    _shared_lifecycle = None
 
     def __init__(
         self,
-        span: Span,
-        response: Any,
-        start_time: Optional[int] = None,
-        request_kwargs: Optional[dict[str, Any]] = None,
-        tracer: Optional[Tracer] = None,
-        traced_data: Optional[TracedData] = None,
-        shared_lifecycle: Optional[_SharedResponseStreamLifecycle] = None,
-        started_here: bool = False,
+        span,
+        response,
+        start_time=None,
+        request_kwargs=None,
+        tracer=None,
+        traced_data=None,
+        started_here=False,
     ):
         super().__init__(response)
         self._span = span
@@ -1308,11 +1224,6 @@ class ResponseStream(ObjectProxy):
         # Filter sentinel values (defensive, in case called directly without prior filtering)
         self._request_kwargs = _sanitize_sentinel_values(request_kwargs or {})
         self._tracer = tracer
-        # Set when another Stream parsed from the same raw HTTP response already shares
-        # this span (see _SharedResponseStreamLifecycle and _create_response_stream).
-        self._shared_lifecycle = shared_lifecycle
-        if self._shared_lifecycle is not None:
-            self._shared_lifecycle.register()
         self._traced_data = traced_data or TracedData(
             start_time=start_time,
             response_id="",
@@ -1396,27 +1307,9 @@ class ResponseStream(ObjectProxy):
         if hasattr(self.__wrapped__, "aclose"):
             return await self.__wrapped__.aclose()
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self):
         """Synchronous iterator"""
-        # Not `return self`: iterating the wrapped stream keeps the own __iter__ of a custom
-        # raw.parse(to=...) stream class, which __next__ would bypass.
-        try:
-            for chunk in self.__wrapped__:
-                self._process_chunk(chunk)
-                yield chunk
-        except GeneratorExit:
-            # Closing this generator (e.g. `it = iter(stream); next(it); it.close()`) throws
-            # GeneratorExit at the suspended yield above. GeneratorExit is not an Exception
-            # subclass, so it would otherwise skip both the except Exception branch and the
-            # else exhaustion path below, leaving the span open and the SDK stream connected.
-            # Mirror what explicitly calling close() on this proxy already does.
-            self.close()
-            raise
-        except Exception as e:
-            self._handle_exception(e)
-            raise
-        else:
-            self._process_complete_response()
+        return self
 
     def __next__(self):
         """Synchronous iteration"""
@@ -1432,25 +1325,9 @@ class ResponseStream(ObjectProxy):
             self._process_chunk(chunk)
             return chunk
 
-    async def __aiter__(self) -> AsyncIterator[Any]:
+    def __aiter__(self):
         """Async iterator"""
-        # Same as __iter__: not `return self`.
-        try:
-            async for chunk in self.__wrapped__:
-                self._process_chunk(chunk)
-                yield chunk
-        except GeneratorExit:
-            # Same as __iter__: aclose() on this async generator throws GeneratorExit at the
-            # suspended yield above, which would otherwise skip both except Exception and the
-            # else exhaustion path. Awaiting cleanup here is fine: aclose() only requires that
-            # we not yield another value before returning or re-raising.
-            await self.aclose()
-            raise
-        except Exception as e:
-            self._handle_exception(e)
-            raise
-        else:
-            self._process_complete_response()
+        return self
 
     async def __anext__(self):
         """Async iteration"""
@@ -1466,7 +1343,7 @@ class ResponseStream(ObjectProxy):
             self._process_chunk(chunk)
             return chunk
 
-    def _process_chunk(self, chunk: Any) -> None:
+    def _process_chunk(self, chunk):
         """Process a streaming chunk"""
         if hasattr(chunk, "type"):
             if chunk.type == "response.output_text.delta":
@@ -1482,30 +1359,12 @@ class ResponseStream(ObjectProxy):
         if hasattr(chunk, "response") and chunk.response:
             self._complete_response_data = chunk.response
 
-    def _release_shared_lifecycle(
-        self, error: Optional[Exception] = None
-    ) -> tuple[bool, Optional[Exception]]:
-        """Release this stream's slot in the span's lifecycle, reporting an error if
-        this terminal event was one. Returns (should_finalize, error):
-        should_finalize is always True for a stream with no shared lifecycle (the
-        common case), and true for a shared one only once every sibling parsed from
-        the same raw HTTP response has also reached a terminal state. error is the
-        first error any sibling has reported so far, including this call's, which can
-        differ from the error this specific call passed in -- an earlier sibling can
-        error while this one later closes cleanly, and that earlier error must still
-        decide the span's status. Call at most once per terminal event;
-        _shared_lifecycle.release() is not idempotent."""
-        if self._shared_lifecycle is None:
-            return True, error
-        return self._shared_lifecycle.release(error)
-
     @dont_throw
-    def _process_complete_response(self) -> None:
+    def _process_complete_response(self):
         """Process the complete response and emit span"""
         with self._cleanup_lock:
             if self._cleanup_completed:
                 return
-            self._cleanup_completed = True
 
             try:
                 if self._complete_response_data:
@@ -1513,6 +1372,7 @@ class ResponseStream(ObjectProxy):
 
                     self._traced_data.response_id = parsed_response.id
                     self._traced_data.response_model = parsed_response.model
+                    self._traced_data.output_text = self._output_text
                     self._traced_data.response_status = parsed_response.status
                     self._traced_data.incomplete_reason = (
                         getattr(parsed_response.incomplete_details, "reason", None)
@@ -1535,75 +1395,47 @@ class ResponseStream(ObjectProxy):
                     )
                     _record_traced_data(parsed_response.id, self._traced_data, finished)
 
-                # A custom raw.parse(to=...) stream can filter out the terminal
-                # response.completed event above (see __iter__'s docstring) while still
-                # forwarding response.output_text.delta events. Keep whatever text we
-                # actually observed instead of silently leaving it at its initial "".
-                self._traced_data.output_text = self._output_text
-
-                should_finalize, shared_error = self._release_shared_lifecycle()
-                if should_finalize:
-                    if shared_error is not None:
-                        # This stream finished cleanly, but a sibling parsed from the
-                        # same raw response errored earlier while another sibling was
-                        # still pending, so it couldn't end the span itself (see
-                        # _SharedResponseStreamLifecycle). Report that error now
-                        # instead of ending the shared span with OK.
-                        self._span.set_attribute(ERROR_TYPE, shared_error.__class__.__name__)
-                        self._span.record_exception(shared_error)
-                        self._span.set_status(StatusCode.ERROR, str(shared_error))
-                    else:
-                        set_data_attributes(self._traced_data, self._span)
-                        self._span.set_status(StatusCode.OK)
-                    self._span.end()
+                set_data_attributes(self._traced_data, self._span)
+                self._span.set_status(StatusCode.OK)
+                self._span.end()
+                self._cleanup_completed = True
 
             except Exception as e:
-                should_finalize, shared_error = self._release_shared_lifecycle(e)
-                if should_finalize and self._span and self._span.is_recording():
-                    error = shared_error if shared_error is not None else e
-                    self._span.set_attribute(ERROR_TYPE, error.__class__.__name__)
-                    self._span.set_status(StatusCode.ERROR, str(error))
+                if self._span and self._span.is_recording():
+                    self._span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+                    self._span.set_status(StatusCode.ERROR, str(e))
                     self._span.end()
+                self._cleanup_completed = True
 
     @dont_throw
-    def _handle_exception(self, exception: Exception) -> None:
+    def _handle_exception(self, exception):
         """Handle exceptions during streaming"""
         with self._cleanup_lock:
             if self._cleanup_completed:
                 return
-            self._cleanup_completed = True
 
-            should_finalize, shared_error = self._release_shared_lifecycle(exception)
-            if should_finalize and self._span and self._span.is_recording():
-                error = shared_error if shared_error is not None else exception
-                self._span.set_attribute(ERROR_TYPE, error.__class__.__name__)
-                self._span.record_exception(error)
-                self._span.set_status(StatusCode.ERROR, str(error))
+            if self._span and self._span.is_recording():
+                self._span.set_attribute(ERROR_TYPE, exception.__class__.__name__)
+                self._span.record_exception(exception)
+                self._span.set_status(StatusCode.ERROR, str(exception))
                 self._span.end()
 
+            self._cleanup_completed = True
+
     @dont_throw
-    def _ensure_cleanup(self) -> None:
+    def _ensure_cleanup(self):
         """Ensure cleanup happens even if stream is not fully consumed"""
         with self._cleanup_lock:
             if self._cleanup_completed:
                 return
-            self._cleanup_completed = True
 
             try:
-                should_finalize, shared_error = self._release_shared_lifecycle()
-                if should_finalize and self._span and self._span.is_recording():
-                    if shared_error is not None:
-                        # This stream closed cleanly, but a sibling parsed from the
-                        # same raw response errored earlier while another sibling was
-                        # still pending (see _process_complete_response). Report that
-                        # error instead of ending the shared span with OK.
-                        self._span.set_attribute(ERROR_TYPE, shared_error.__class__.__name__)
-                        self._span.record_exception(shared_error)
-                        self._span.set_status(StatusCode.ERROR, str(shared_error))
-                    else:
-                        set_data_attributes(self._traced_data, self._span)
-                        self._span.set_status(StatusCode.OK)
+                if self._span and self._span.is_recording():
+                    set_data_attributes(self._traced_data, self._span)
+                    self._span.set_status(StatusCode.OK)
                     self._span.end()
-            except Exception:
-                pass
 
+                self._cleanup_completed = True
+
+            except Exception:
+                self._cleanup_completed = True
