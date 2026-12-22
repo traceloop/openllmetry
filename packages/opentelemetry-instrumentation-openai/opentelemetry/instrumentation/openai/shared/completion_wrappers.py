@@ -224,9 +224,13 @@ def _build_from_streaming_response(span, request_kwargs, response):
                 _set_completions(span, complete_response.get("choices"))
 
         span.set_status(Status(StatusCode.OK))
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
     finally:
-        if span.is_recording():
-            span.end()
+        span.end()
 
 
 @dont_throw
@@ -248,9 +252,13 @@ async def _abuild_from_streaming_response(span, request_kwargs, response):
                 _set_completions(span, complete_response.get("choices"))
 
         span.set_status(Status(StatusCode.OK))
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
     finally:
-        if span.is_recording():
-            span.end()
+        span.end()
 
 
 def _emit_streaming_response_events(complete_response):

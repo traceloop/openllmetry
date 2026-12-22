@@ -2,6 +2,8 @@ import gc
 from unittest.mock import patch
 
 import httpx
+from openai import AsyncOpenAI, OpenAI
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 import pytest
 from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
@@ -443,6 +445,53 @@ def test_completion_streaming_exception_during_consumption(
     assert spans[0].end_time is not None
 
 
+_STREAM_CHUNK = (
+    b'data: {"id":"cmpl-1","object":"text_completion","created":1,"model":"davinci-002",'
+    b'"choices":[{"text":"Hi","index":0,"logprobs":null,"finish_reason":null}]}\n\n'
+)
+
+
+class _BrokenStream(httpx.SyncByteStream):
+    def __iter__(self):
+        yield _STREAM_CHUNK
+        raise httpx.ReadError("connection dropped")
+
+
+class _AsyncBrokenStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield _STREAM_CHUNK
+        raise httpx.ReadError("connection dropped")
+
+
+def _broken_stream_response(stream):
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=stream)
+
+
+def _assert_stream_error_span(spans):
+    assert [span.name for span in spans] == ["openai.completion"]
+    span = spans[0]
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.attributes.get(ERROR_TYPE) == "ReadError"
+    assert [event.name for event in span.events] == ["exception"]
+
+
+def test_completion_streaming_error_during_iteration(instrument_legacy, span_exporter, log_exporter):
+    client = OpenAI(
+        api_key="test-key",
+        max_retries=0,
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(lambda request: _broken_stream_response(_BrokenStream()))
+        ),
+    )
+    response = client.completions.create(model="davinci-002", prompt="Tell me a joke", stream=True)
+
+    with pytest.raises(httpx.ReadError):
+        for _ in response:
+            pass
+
+    _assert_stream_error_span(span_exporter.get_finished_spans())
+
+
 @pytest.mark.vcr
 def test_completion_streaming_with_events_with_content(
     instrument_with_content, span_exporter, log_exporter, openai_client
@@ -617,6 +666,24 @@ async def test_async_completion_streaming_early_close(
     assert [span.name for span in spans] == [
         "openai.completion",
     ]
+
+
+@pytest.mark.asyncio
+async def test_async_completion_streaming_error_during_iteration(instrument_legacy, span_exporter, log_exporter):
+    client = AsyncOpenAI(
+        api_key="test-key",
+        max_retries=0,
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: _broken_stream_response(_AsyncBrokenStream()))
+        ),
+    )
+    response = await client.completions.create(model="davinci-002", prompt="Tell me a joke", stream=True)
+
+    with pytest.raises(httpx.ReadError):
+        async for _ in response:
+            pass
+
+    _assert_stream_error_span(span_exporter.get_finished_spans())
 
 
 @pytest.mark.vcr
