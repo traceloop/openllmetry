@@ -48,42 +48,23 @@ def test_completion_attributes_record_file_output_urls(monkeypatch):
     )
 
 
-def test_choice_event_keeps_structured_prediction_output(monkeypatch):
-    from replicate.prediction import Prediction
-
+def test_choice_event_records_single_file_output_url(monkeypatch):
     monkeypatch.setattr(Config, "use_legacy_attributes", False)
     monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
     event_logger = MagicMock()
-    prediction = MagicMock(spec=Prediction)
-    prediction.output = ["a", {"image": _FileOutput("https://replicate.delivery/a.png")}]
 
-    emit_choice_events(prediction, event_logger)
+    emit_choice_events(_FileOutput("https://replicate.delivery/a.webp"), event_logger)
 
     (call,) = event_logger.emit.call_args_list
-    assert call.args[0].body["message"]["content"] == [
-        "a",
-        {"image": "https://replicate.delivery/a.png"},
-    ]
+    assert call.args[0].body["message"]["content"] == "https://replicate.delivery/a.webp"
 
 
-def test_completion_attributes_record_structured_items_as_strings(monkeypatch):
+def test_completion_attribute_records_single_file_output_url(monkeypatch):
     monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
     span = MagicMock()
 
-    set_response_attributes(span, [{"image": _FileOutput("https://replicate.delivery/a.png")}])
+    set_response_attributes(span, _FileOutput("https://replicate.delivery/a.webp"))
 
     span.set_attribute.assert_called_once_with(
-        f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content",
-        '{"image": "https://replicate.delivery/a.png"}',
-    )
-
-
-def test_completion_attributes_keep_primitive_arrays(monkeypatch):
-    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
-    span = MagicMock()
-
-    set_response_attributes(span, [["red", "blue"]])
-
-    span.set_attribute.assert_called_once_with(
-        f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content", ["red", "blue"]
+        f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content", "https://replicate.delivery/a.webp"
     )
