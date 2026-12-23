@@ -105,7 +105,7 @@ def set_query_response(span, scores_metric, shared_attributes, response):
         span.set_attribute(SpanAttributes.VECTOR_DB_QUERY_TOP_SCORE, max(scores))
 
     for match in matches:
-        if scores_metric and match.get("score"):
+        if scores_metric and match.get("score") is not None:
             scores_metric.record(match.get("score"), shared_attributes)
 
         span.add_event(
