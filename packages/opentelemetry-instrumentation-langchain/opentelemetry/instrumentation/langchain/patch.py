@@ -4,11 +4,12 @@ import json
 import logging
 from opentelemetry import context as context_api
 from opentelemetry import trace
-from opentelemetry.trace import Tracer, Span, SpanKind, Status, StatusCode
+from opentelemetry.trace import Tracer, Span, SpanKind
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import GenAiOperationNameValues
 from opentelemetry.semconv_ai import GenAICustomOperationName, SpanAttributes
 from opentelemetry.instrumentation.langchain.span_utils import SpanHolder
+from opentelemetry.instrumentation.langchain.utils import record_error
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -152,8 +153,7 @@ def create_graph_invocation_wrapper(tracer: Tracer, is_async: bool = False):
             for item in wrapped(*args, **kwargs):
                 yield item
         except BaseException as e:
-            graph_span.set_status(Status(StatusCode.ERROR, str(e)))
-            graph_span.record_exception(e)
+            record_error(graph_span, e)
             raise
         finally:
             graph_span.end()
@@ -194,8 +194,7 @@ def create_graph_invocation_wrapper(tracer: Tracer, is_async: bool = False):
             async for item in wrapped(*args, **kwargs):
                 yield item
         except BaseException as e:
-            graph_span.set_status(Status(StatusCode.ERROR, str(e)))
-            graph_span.record_exception(e)
+            record_error(graph_span, e)
             raise
         finally:
             graph_span.end()
@@ -343,7 +342,12 @@ def create_middleware_hook_wrapper(tracer: Tracer, hook_name: str):
         middleware_name = instance.__class__.__name__
         span_name = f"execute_task {middleware_name}.{hook_name}"
 
-        with tracer.start_as_current_span(span_name, kind=SpanKind.INTERNAL) as span:
+        with tracer.start_as_current_span(
+            span_name,
+            kind=SpanKind.INTERNAL,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
             _set_middleware_span_attributes(span, middleware_name, hook_name)
 
             try:
@@ -352,7 +356,7 @@ def create_middleware_hook_wrapper(tracer: Tracer, hook_name: str):
                 return result
             except Exception as e:
                 span.set_attribute(SpanAttributes.GEN_AI_TASK_STATUS, "failure")
-                span.record_exception(e)
+                record_error(span, e)
                 raise
 
     return wrapper
@@ -373,7 +377,12 @@ def create_async_middleware_hook_wrapper(tracer: Tracer, hook_name: str):
         middleware_name = instance.__class__.__name__
         span_name = f"execute_task {middleware_name}.{hook_name}"
 
-        with tracer.start_as_current_span(span_name, kind=SpanKind.INTERNAL) as span:
+        with tracer.start_as_current_span(
+            span_name,
+            kind=SpanKind.INTERNAL,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
             _set_middleware_span_attributes(span, middleware_name, hook_name)
 
             try:
@@ -382,7 +391,7 @@ def create_async_middleware_hook_wrapper(tracer: Tracer, hook_name: str):
                 return result
             except Exception as e:
                 span.set_attribute(SpanAttributes.GEN_AI_TASK_STATUS, "failure")
-                span.record_exception(e)
+                record_error(span, e)
                 raise
 
     return async_wrapper
