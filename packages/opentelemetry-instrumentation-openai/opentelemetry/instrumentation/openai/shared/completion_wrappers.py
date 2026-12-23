@@ -261,6 +261,7 @@ async def _abuild_from_streaming_response(span, request_kwargs, response):
         span.end()
 
 
+@dont_throw
 def _emit_streaming_response_events(complete_response):
     for i, choice in enumerate(complete_response["choices"]):
         emit_event(

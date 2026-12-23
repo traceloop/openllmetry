@@ -493,6 +493,27 @@ def test_completion_streaming_error_during_iteration(instrument_legacy, span_exp
 
 
 @pytest.mark.vcr
+@pytest.mark.default_cassette("test_completion_streaming.yaml")
+def test_completion_streaming_event_failure_does_not_affect_app(
+    instrument_with_content, span_exporter, mock_openai_client
+):
+    with patch(
+        "opentelemetry.instrumentation.openai.shared.completion_wrappers.emit_event",
+        side_effect=RuntimeError("log pipeline broke"),
+    ):
+        response = mock_openai_client.completions.create(
+            model="davinci-002",
+            prompt="Tell me a joke about opentelemetry",
+            stream=True,
+        )
+        assert list(response)
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["openai.completion"]
+    assert spans[0].status.status_code == StatusCode.OK
+
+
+@pytest.mark.vcr
 def test_completion_streaming_with_events_with_content(
     instrument_with_content, span_exporter, log_exporter, openai_client
 ):
@@ -684,6 +705,28 @@ async def test_async_completion_streaming_error_during_iteration(instrument_lega
             pass
 
     _assert_stream_error_span(span_exporter.get_finished_spans())
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_async_completion_streaming.yaml")
+@pytest.mark.asyncio
+async def test_async_completion_streaming_event_failure_does_not_affect_app(
+    instrument_with_content, span_exporter, async_openai_client
+):
+    with patch(
+        "opentelemetry.instrumentation.openai.shared.completion_wrappers.emit_event",
+        side_effect=RuntimeError("log pipeline broke"),
+    ):
+        response = await async_openai_client.completions.create(
+            model="davinci-002",
+            prompt="Tell me a joke about opentelemetry",
+            stream=True,
+        )
+        assert [chunk async for chunk in response]
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["openai.completion"]
+    assert spans[0].status.status_code == StatusCode.OK
 
 
 @pytest.mark.vcr
