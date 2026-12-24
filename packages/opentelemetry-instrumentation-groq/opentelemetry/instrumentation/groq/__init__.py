@@ -372,20 +372,17 @@ def _materialize_one_shot_iterables(kwargs):
     the API empty. Turn one-shot iterables into lists that both can read. The
     caller's own dicts are copied, never changed."""
     messages = kwargs.get("messages")
-    if isinstance(messages, Iterator):
-        # Copy each dict as it is read, as the SDK does, in case one is reused.
-        messages = [dict(m) if isinstance(m, dict) else m for m in messages]
-    if not isinstance(messages, (list, tuple)):
+    if not isinstance(messages, (list, tuple, Iterator)):
         return
     result = []
+    # Like the SDK, read each message completely before the next one: a generator
+    # may reuse a dict, or its content may depend on the current message.
     for message in messages:
         if isinstance(message, dict):
-            lists = {
-                key: list(message[key])
-                for key in ("content", "tool_calls")
-                if isinstance(message.get(key), Iterator)
-            }
-            message = {**message, **lists} if lists else message
+            message = dict(message)
+            for key in ("content", "tool_calls"):
+                if isinstance(message.get(key), Iterator):
+                    message[key] = [dict(i) if isinstance(i, dict) else i for i in message[key]]
         result.append(message)
     kwargs["messages"] = result
 
@@ -425,8 +422,6 @@ def _wrap(
     ):
         return wrapped(*args, **kwargs)
 
-    _materialize_one_shot_iterables(kwargs)
-
     llm_model = kwargs.get("model", "")
     span = tracer.start_span(
         f"{_CHAT} {llm_model}",
@@ -438,10 +433,10 @@ def _wrap(
         },
     )
 
-    _handle_input(span, kwargs, event_logger)
-
     start_time = time.time()
     try:
+        _materialize_one_shot_iterables(kwargs)
+        _handle_input(span, kwargs, event_logger)
         response = wrapped(*args, **kwargs)
     except Exception as e:
         _record_error_duration(duration_histogram, start_time, e)
@@ -514,8 +509,6 @@ async def _awrap(
     ):
         return await wrapped(*args, **kwargs)
 
-    _materialize_one_shot_iterables(kwargs)
-
     llm_model = kwargs.get("model", "")
     span = tracer.start_span(
         f"{_CHAT} {llm_model}",
@@ -527,11 +520,10 @@ async def _awrap(
         },
     )
 
-    _handle_input(span, kwargs, event_logger)
-
     start_time = time.time()
-
     try:
+        _materialize_one_shot_iterables(kwargs)
+        _handle_input(span, kwargs, event_logger)
         response = await wrapped(*args, **kwargs)
     except Exception as e:
         _record_error_duration(duration_histogram, start_time, e)

@@ -9,6 +9,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import Meters, SpanAttributes
+from opentelemetry.trace import StatusCode
 
 GEN_AI_IS_STREAMING = SpanAttributes.GEN_AI_IS_STREAMING
 GEN_AI_USAGE_TOTAL_TOKENS = SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS
@@ -524,6 +525,47 @@ def test_one_shot_iterables_are_sent(request, instrumentation):
     client.chat.completions.create(model=MODEL, messages=_one_shot_messages())
 
     assert sent[0]["messages"] == SENT_MESSAGES
+
+
+def _late_bound_messages():
+    for text in ("first", "second"):
+        yield {"role": "user", "content": ({"type": "text", "text": text} for _ in range(1))}
+
+
+def _reused_part_message():
+    def parts():
+        part = {"type": "text"}
+        for text in ("first", "second"):
+            part["text"] = text
+            yield part
+
+    return [{"role": "user", "content": parts()}]
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_chat_legacy.yaml")
+@pytest.mark.parametrize("make_messages", [_late_bound_messages, _reused_part_message])
+def test_one_shot_iterables_are_read_in_order(instrument_legacy, make_messages):
+    sent = []
+    http_client = httpx.Client(event_hooks={"request": [lambda r: sent.append(json.loads(r.content))]})
+    client = Groq(api_key=os.environ["GROQ_API_KEY"], http_client=http_client)
+
+    client.chat.completions.create(model=MODEL, messages=make_messages())
+
+    texts = [part["text"] for message in sent[0]["messages"] for part in message["content"]]
+    assert texts == ["first", "second"]
+
+
+def test_failing_iterable_is_recorded_on_the_span(instrument_legacy, span_exporter):
+    def messages():
+        yield {"role": "user", "content": "hi"}
+        raise ValueError("no more messages")
+
+    with pytest.raises(ValueError, match="no more messages"):
+        Groq(api_key="test").chat.completions.create(model=MODEL, messages=messages())
+
+    span = _get_groq_span(span_exporter.get_finished_spans())
+    assert span.status.status_code == StatusCode.ERROR
 
 
 @pytest.mark.vcr
