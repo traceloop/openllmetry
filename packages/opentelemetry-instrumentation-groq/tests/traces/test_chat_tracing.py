@@ -1,10 +1,15 @@
 import json
+import os
+
+import httpx
 import pytest
+from groq import AsyncGroq, Groq
 from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import Meters, SpanAttributes
+from opentelemetry.trace import StatusCode
 
 GEN_AI_IS_STREAMING = SpanAttributes.GEN_AI_IS_STREAMING
 GEN_AI_USAGE_TOTAL_TOKENS = SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS
@@ -485,3 +490,129 @@ def test_chat_streaming_with_events_with_no_content(
         "message": {},
     }
     assert_message_in_logs(logs[1], "gen_ai.choice", choice_event)
+
+
+# ---------------------------------------------------------------------------
+# One-shot iterables: telemetry must not empty them before the SDK sends them.
+# The recorded response is replayed; the assertion is on the outgoing request.
+# ---------------------------------------------------------------------------
+
+TEXT = {"type": "text", "text": "hi"}
+TOOL_CALL = {"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+SENT_MESSAGES = [
+    {"role": "user", "content": [TEXT]},
+    {"role": "assistant", "tool_calls": [TOOL_CALL]},
+]
+
+
+def _one_shot_messages():
+    messages = [
+        {"role": "user", "content": (part for part in [TEXT])},
+        {"role": "assistant", "tool_calls": (call for call in [TOOL_CALL])},
+    ]
+    return (message for message in messages)
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_chat_legacy.yaml")
+@pytest.mark.parametrize("instrumentation", ["instrument_legacy", "instrument_with_content"])
+def test_one_shot_iterables_are_sent(request, instrumentation):
+    request.getfixturevalue(instrumentation)
+    sent = []
+    http_client = httpx.Client(event_hooks={"request": [lambda r: sent.append(json.loads(r.content))]})
+    client = Groq(api_key=os.environ["GROQ_API_KEY"], http_client=http_client)
+
+    client.chat.completions.create(model=MODEL, messages=_one_shot_messages())
+
+    assert sent[0]["messages"] == SENT_MESSAGES
+
+
+def _late_bound_messages():
+    for text in ("first", "second"):
+        yield {"role": "user", "content": ({"type": "text", "text": text} for _ in range(1))}
+
+
+def _reused_content_list():
+    content = []
+    for text in ("first", "second"):
+        content[:] = [{"type": "text", "text": text}]
+        yield {"role": "user", "content": content}
+
+
+class _SharedIterator:
+    """Iterable, but no iterator itself: every loop continues the same one."""
+
+    def __init__(self, items):
+        self._items = iter(items)
+
+    def __iter__(self):
+        return self._items
+
+
+def _shared_iterator_messages():
+    contents = [_SharedIterator([{"type": "text", "text": text}]) for text in ("first", "second")]
+    return _SharedIterator([{"role": "user", "content": content} for content in contents])
+
+
+def _reused_part_message():
+    def parts():
+        part = {"type": "text"}
+        for text in ("first", "second"):
+            part["text"] = text
+            yield part
+
+    return [{"role": "user", "content": parts()}]
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_chat_legacy.yaml")
+@pytest.mark.parametrize(
+    "make_messages", [_late_bound_messages, _reused_part_message, _reused_content_list, _shared_iterator_messages]
+)
+def test_one_shot_iterables_are_read_in_order(instrument_with_content, make_messages):
+    sent = []
+    http_client = httpx.Client(event_hooks={"request": [lambda r: sent.append(json.loads(r.content))]})
+    client = Groq(api_key=os.environ["GROQ_API_KEY"], http_client=http_client)
+
+    client.chat.completions.create(model=MODEL, messages=make_messages())
+
+    texts = [part["text"] for message in sent[0]["messages"] for part in message["content"]]
+    assert texts == ["first", "second"]
+
+
+def _failing_messages():
+    yield {"role": "user", "content": "hi"}
+    raise ValueError("no more messages")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_failing_iterable_is_recorded_on_the_span(instrument_legacy, span_exporter, is_async):
+    with pytest.raises(ValueError, match="no more messages"):
+        if is_async:
+            await AsyncGroq(api_key="test").chat.completions.create(model=MODEL, messages=_failing_messages())
+        else:
+            Groq(api_key="test").chat.completions.create(model=MODEL, messages=_failing_messages())
+
+    span = _get_groq_span(span_exporter.get_finished_spans())
+    assert span.status.status_code == StatusCode.ERROR
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_async_chat_legacy.yaml")
+@pytest.mark.asyncio
+async def test_one_shot_iterables_are_sent_async(instrument_legacy, span_exporter):
+    sent = []
+
+    async def capture(r):
+        sent.append(json.loads(r.content))
+
+    http_client = httpx.AsyncClient(event_hooks={"request": [capture]})
+    client = AsyncGroq(api_key=os.environ["GROQ_API_KEY"], http_client=http_client)
+
+    await client.chat.completions.create(model=MODEL, messages=_one_shot_messages())
+
+    assert sent[0]["messages"] == SENT_MESSAGES
+    span = _get_groq_span(span_exporter.get_finished_spans())
+    messages = json.loads(span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+    assert [part["type"] for message in messages for part in message["parts"]] == ["text", "tool_call"]

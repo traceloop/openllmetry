@@ -4,6 +4,7 @@ import logging
 import os
 import time
 import warnings
+from collections.abc import Iterable
 from typing import Callable, Collection, Optional, Union
 
 from opentelemetry import context as context_api
@@ -366,6 +367,30 @@ async def _create_async_stream_processor(
         span.end()
 
 
+def _read_items(value):
+    """The items of an iterable as a list, with each dict copied as it is read."""
+    if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
+        return value
+    return [dict(item) if isinstance(item, dict) else item for item in value]
+
+
+def _materialize_one_shot_iterables(kwargs):
+    """Telemetry reads the request before the SDK does, so a generator would reach
+    the API empty. Turn the iterables into lists that both can read. The caller's
+    own objects are copied, never changed."""
+    messages = kwargs.get("messages")
+    if isinstance(messages, (str, bytes, dict)) or not isinstance(messages, Iterable):
+        return
+    result = []
+    # Like the SDK, read each message completely before the next one: a generator
+    # may reuse a dict, or its content may depend on the current message.
+    for message in messages:
+        if isinstance(message, dict):
+            message = {k: _read_items(v) if k in ("content", "tool_calls") else v for k, v in message.items()}
+        result.append(message)
+    kwargs["messages"] = result
+
+
 def _handle_input(span, kwargs, event_logger):
     set_model_input_attributes(span, kwargs)
     if should_emit_events() and event_logger:
@@ -412,10 +437,11 @@ def _wrap(
         },
     )
 
-    _handle_input(span, kwargs, event_logger)
-
-    start_time = time.time()
+    start_time = None
     try:
+        _materialize_one_shot_iterables(kwargs)
+        _handle_input(span, kwargs, event_logger)
+        start_time = time.time()
         response = wrapped(*args, **kwargs)
     except Exception as e:
         _record_error_duration(duration_histogram, start_time, e)
@@ -499,11 +525,11 @@ async def _awrap(
         },
     )
 
-    _handle_input(span, kwargs, event_logger)
-
-    start_time = time.time()
-
+    start_time = None
     try:
+        _materialize_one_shot_iterables(kwargs)
+        _handle_input(span, kwargs, event_logger)
+        start_time = time.time()
         response = await wrapped(*args, **kwargs)
     except Exception as e:
         _record_error_duration(duration_histogram, start_time, e)
