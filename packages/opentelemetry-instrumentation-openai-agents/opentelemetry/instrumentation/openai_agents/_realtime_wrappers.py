@@ -128,15 +128,26 @@ class RealtimeTracingState:
         )
         return self.workflow_span
 
-    def end_workflow_span(self, error: Optional[Exception] = None):
+    def end_workflow_span(self, error: Optional[BaseException] = None):
         """End the workflow span."""
         if self.workflow_span:
-            if error:
-                self.workflow_span.set_status(Status(StatusCode.ERROR, str(error)))
-            else:
-                self.workflow_span.set_status(Status(StatusCode.OK))
-            self.workflow_span.end()
-            self.workflow_span = None
+            try:
+                if error is not None:
+                    self.workflow_span.set_attribute(
+                        ErrorAttributes.ERROR_TYPE, type(error).__name__
+                    )
+                    try:
+                        description = str(error)
+                    except Exception:
+                        description = type(error).__name__
+                    self.workflow_span.set_status(
+                        Status(StatusCode.ERROR, description)
+                    )
+                else:
+                    self.workflow_span.set_status(Status(StatusCode.OK))
+            finally:
+                self.workflow_span.end()
+                self.workflow_span = None
 
     def _get_parent_context(self, agent_name: Optional[str] = None):
         """Get parent context from agent spans or workflow span.
@@ -193,6 +204,7 @@ class RealtimeTracingState:
         if error and agent_name in self.agent_spans:
             span = self.agent_spans[agent_name]
             span.set_attribute(ErrorAttributes.ERROR_MESSAGE, str(error))
+            span.set_attribute(ErrorAttributes.ERROR_TYPE, type(error).__name__)
 
     def start_tool_span(self, tool_name: str, agent_name: Optional[str] = None):
         """Start a tool span."""
@@ -223,6 +235,7 @@ class RealtimeTracingState:
                 result = output if isinstance(output, str) else json.dumps(output, default=str)
                 span.set_attribute(GenAIAttributes.GEN_AI_TOOL_CALL_RESULT, result)
             if error:
+                span.set_attribute(ErrorAttributes.ERROR_TYPE, type(error).__name__)
                 span.set_status(Status(StatusCode.ERROR, str(error)))
             else:
                 span.set_status(Status(StatusCode.OK))
@@ -287,8 +300,12 @@ class RealtimeTracingState:
         if self.current_agent_name and self.current_agent_name in self.agent_spans:
             span = self.agent_spans[self.current_agent_name]
             span.set_attribute(ErrorAttributes.ERROR_MESSAGE, error_str)
+            span.set_attribute(ErrorAttributes.ERROR_TYPE, type(error).__name__)
         elif self.workflow_span:
             self.workflow_span.set_attribute(ErrorAttributes.ERROR_MESSAGE, error_str)
+            self.workflow_span.set_attribute(
+                ErrorAttributes.ERROR_TYPE, type(error).__name__
+            )
 
     def record_prompt(self, role: str, content: str):
         """Record a prompt message - buffers it for the LLM span."""
@@ -423,7 +440,7 @@ class RealtimeTracingState:
         self.llm_call_index += 1
         return span
 
-    def cleanup(self):
+    def cleanup(self, error: Optional[BaseException] = None):
         """Clean up any remaining spans."""
         for span in list(self.tool_spans.values()):
             span.set_status(Status(StatusCode.OK))
@@ -441,10 +458,7 @@ class RealtimeTracingState:
         self.agent_spans.clear()
         self.agent_span_contexts.clear()
 
-        if self.workflow_span:
-            self.workflow_span.set_status(Status(StatusCode.OK))
-            self.workflow_span.end()
-            self.workflow_span = None
+        self.end_workflow_span(error=error)
 
 
 def wrap_realtime_session(tracer: Tracer):
@@ -503,23 +517,32 @@ def wrap_realtime_session(tracer: Tracer):
 
     async def traced_aexit(self, exc_type, exc_val, exc_tb):
         """Wrapped __aexit__ that ends the workflow span."""
-        result = await _original_methods["__aexit__"](self, exc_type, exc_val, exc_tb)
-
+        exit_error = None
         try:
-            session_id = id(self)
-            state = _tracing_states.get(session_id)
+            return await _original_methods["__aexit__"](self, exc_type, exc_val, exc_tb)
+        except BaseException as error:
+            exit_error = error
+            raise
+        finally:
+            try:
+                session_id = id(self)
+                state = _tracing_states.get(session_id)
 
-            if state:
-                state.cleanup()
-                state.end_workflow_span(error=exc_val if exc_type else None)
-                del _tracing_states[session_id]
-        except Exception:
-            logger.debug(
-                "Failed to clean up realtime tracing in traced_aexit",
-                exc_info=True,
-            )
-
-        return result
+                if state:
+                    try:
+                        error = (
+                            exit_error
+                            if exit_error is not None
+                            else (exc_val if exc_type else None)
+                        )
+                        state.cleanup(error=error)
+                    finally:
+                        _tracing_states.pop(session_id, None)
+            except Exception:
+                logger.debug(
+                    "Failed to clean up realtime tracing in traced_aexit",
+                    exc_info=True,
+                )
 
     @dont_throw
     async def traced_put_event(self, event):
