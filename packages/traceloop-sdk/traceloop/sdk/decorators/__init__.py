@@ -4,7 +4,7 @@ import concurrent.futures
 import warnings
 import inspect
 import types
-from contextlib import contextmanager
+from contextlib import aclosing
 from functools import wraps
 
 from opentelemetry import context as context_api
@@ -24,8 +24,6 @@ F = TypeVar("F", bound=Callable[..., Any])
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
-_CONVERSATION_CALLER = context_api.create_key("conversation_caller")
-
 __all__ = [
     "conversation",
     "task",
@@ -37,6 +35,59 @@ __all__ = [
     "aagent",
     "atool",
 ]
+
+
+def _iterate_in_context(gen, gen_ctx):
+    """Drive a sync generator one step at a time inside its own context.
+
+    As in ``base._handle_generator``, ``gen_ctx`` is attached only while a step
+    runs, and the context at the end of a step is carried into the next one.
+    ``send()``, ``throw()`` and ``close()`` are forwarded in the same context.
+    """
+    def step(advance, *args):
+        nonlocal gen_ctx
+        token, added = _attach_step(gen_ctx)
+        try:
+            return advance(*args)
+        finally:
+            gen_ctx = _detach_step(token, added)
+
+    try:
+        item = step(next, gen)
+        while True:
+            try:
+                value = yield item
+            except GeneratorExit:
+                raise
+            except BaseException as exc:
+                item = step(gen.throw, exc)
+            else:
+                item = step(gen.send, value)
+    except StopIteration as stop:
+        return stop.value
+    finally:
+        step(gen.close)
+
+
+async def _aiterate_in_context(gen, gen_ctx):
+    """Async version of ``_iterate_in_context``, without send/throw forwarding."""
+    async def step(advance):
+        nonlocal gen_ctx
+        token, added = _attach_step(gen_ctx)
+        try:
+            return await advance()
+        finally:
+            gen_ctx = _detach_step(token, added)
+
+    try:
+        while True:
+            try:
+                item = await step(gen.__anext__)
+            except StopAsyncIteration:
+                return
+            yield item
+    finally:
+        await step(gen.aclose)
 
 
 def conversation(conversation_id: str) -> Callable[[F], F]:
@@ -61,89 +112,20 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
     """
     from traceloop.sdk.tracing.tracing import set_conversation_id
 
-    def generator_step(ctx=None):
-        # A conversation has no span of its own. Inherit the caller's current
-        # parent and properties on each step, keeping only generator-local values.
-        local = {"conversation_id": conversation_id}
-
-        def local_values(current, caller):
-            # Compare by identity: context values can be arbitrary user objects.
-            # A value already set locally stays local if the caller shares it.
-            return {
-                key: value
-                for key, value in current.items()
-                if key != _CONVERSATION_CALLER
-                and (value is not caller.get(key) or (key in local and value is local[key]))
-            }
-
-        if ctx is not None:
-            local = local_values(ctx, context_api.get_current())
-
-        @contextmanager
-        def step():
-            nonlocal local
-            caller = context_api.get_current()
-            ctx = context_api.Context({**caller, **local, _CONVERSATION_CALLER: caller})
-            token, added = _attach_step(ctx)
-            try:
-                yield
-            finally:
-                current = _detach_step(token, added)
-                # Closing a span opened before a yield can restore an earlier
-                # step's context. Compare against the caller from that step.
-                local = local_values(current, current.get(_CONVERSATION_CALLER, caller))
-
-        return step
-
-    def consume(gen, step, *, prime=False):
-        # Delegate send, throw and close under the same context as next().
-        try:
-            if prime:
-                # The wrapper consumes this first yield, leaving close(), send()
-                # and throw() ready to reach the already suspended generator.
-                item = None
-            else:
-                with step():
-                    item = next(gen)
-            while True:
-                try:
-                    value = yield item
-                except GeneratorExit:
-                    raise
-                except BaseException as exc:
-                    with step():
-                        item = gen.throw(exc)
-                else:
-                    with step():
-                        item = gen.send(value)
-        except StopIteration as stop:
-            return stop.value
-        finally:
-            with step():
-                gen.close()
-
     def decorator(fn: F) -> F:
         if inspect.isasyncgenfunction(fn):
             @wraps(fn)
             async def async_gen_wrapper(*args, **kwargs):
-                step = generator_step()
-                gen = fn(*args, **kwargs)
-                try:
-                    while True:
-                        with step():
-                            try:
-                                item = await anext(gen)
-                            except StopAsyncIteration:
-                                return
+                gen_ctx = context_api.set_value("conversation_id", conversation_id)
+                async with aclosing(_aiterate_in_context(fn(*args, **kwargs), gen_ctx)) as items:
+                    async for item in items:
                         yield item
-                finally:
-                    with step():
-                        await gen.aclose()
             return async_gen_wrapper
         elif inspect.isgeneratorfunction(fn):
             @wraps(fn)
             def gen_wrapper(*args, **kwargs):
-                return (yield from consume(fn(*args, **kwargs), generator_step()))
+                gen_ctx = context_api.set_value("conversation_id", conversation_id)
+                return (yield from _iterate_in_context(fn(*args, **kwargs), gen_ctx))
             return gen_wrapper
         elif inspect.iscoroutinefunction(fn):
             @wraps(fn)
@@ -160,20 +142,12 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
                 token = set_conversation_id(conversation_id)
                 try:
                     res = fn(*args, **kwargs)
-                    if not isinstance(res, types.GeneratorType):
-                        return res
-                    # @workflow can return a generator from a plain function.
-                    # Capture its context before restoring the caller's.
-                    ctx = context_api.get_current()
+                    if isinstance(res, types.GeneratorType):
+                        # @workflow returns a generator from a plain function.
+                        return _iterate_in_context(res, context_api.get_current())
+                    return res
                 finally:
                     _safe_detach(token)
-                # @workflow primes its generator for cleanup before the first
-                # item. A fresh generator must still reject an initial send(value).
-                prime = inspect.getgeneratorstate(res) == inspect.GEN_SUSPENDED
-                wrapped = consume(res, generator_step(ctx), prime=prime)
-                if prime:
-                    next(wrapped)
-                return wrapped
             return sync_wrapper
 
     return decorator

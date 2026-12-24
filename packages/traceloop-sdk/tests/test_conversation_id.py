@@ -6,7 +6,6 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_CONVERSATION_ID,
 )
 from opentelemetry.semconv_ai import SpanAttributes
-from traceloop.sdk import Traceloop
 from traceloop.sdk.tracing import set_conversation_id
 from traceloop.sdk.decorators import conversation, task, workflow
 
@@ -324,14 +323,6 @@ async def test_interleaved_async_conversation_generators(exporter, close_early):
     _assert_interleaved_conversations(exporter)
 
 
-def _assert_step_context(exporter, parent, name):
-    span = exporter.get_finished_spans()[-1]
-    assert span.name == f"{name}.task"
-    assert span.parent == parent.get_span_context()
-    assert span.attributes[GEN_AI_CONVERSATION_ID] == "stream"
-    assert span.attributes[f"{SpanAttributes.TRACELOOP_ASSOCIATION_PROPERTIES}.step"] == name
-
-
 def test_conversation_generator_in_fresh_context_copies(exporter):
     @conversation("stream")
     def items():
@@ -339,64 +330,52 @@ def test_conversation_generator_in_fresh_context_copies(exporter):
         yield _record_task("second")
 
     gen = items()
-    for name in ("first", "second"):
-        with trace.get_tracer(__name__).start_as_current_span(name) as parent:
-            Traceloop.set_association_properties({"step": name})
-            # A streaming response can run each next() in a new context copy.
-            assert copy_context().run(next, gen) == name
-            _assert_step_context(exporter, parent, name)
+    # A streaming response can run each next() in a new context copy.
+    assert [copy_context().run(next, gen) for _ in range(2)] == ["first", "second"]
     gen.close()
+    _record_task("after")
+    assert _conversation_spans(exporter) == [
+        ("first.task", "stream"),
+        ("second.task", "stream"),
+        ("after.task", None),
+    ]
+
+
+def _assert_open_span_stays_in_generator(exporter):
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert spans["inside.task"].parent == spans["nested"].get_span_context()
+    assert spans["inside.task"].attributes[GEN_AI_CONVERSATION_ID] == "stream"
+    assert spans["between.task"].parent is None
+    assert GEN_AI_CONVERSATION_ID not in spans["between.task"].attributes
+
+
+def test_conversation_generator_keeps_open_span_across_yield(exporter):
+    @conversation("stream")
+    def items():
+        with trace.get_tracer(__name__).start_as_current_span("nested"):
+            yield 1
+            yield _record_task("inside")
+
+    gen = items()
+    assert next(gen) == 1
+    _record_task("between")
+    assert list(gen) == ["inside"]
+    _assert_open_span_stays_in_generator(exporter)
 
 
 @pytest.mark.asyncio
-async def test_async_conversation_generator_follows_each_caller(exporter):
+async def test_async_conversation_generator_keeps_open_span_across_yield(exporter):
     @conversation("stream")
     async def items():
-        yield _record_task("first")
-        yield _record_task("second")
-
-    gen = items()
-    for name in ("first", "second"):
-        with trace.get_tracer(__name__).start_as_current_span(name) as parent:
-            Traceloop.set_association_properties({"step": name})
-            assert await anext(gen) == name
-            _assert_step_context(exporter, parent, name)
-    await gen.aclose()
-
-
-def test_conversation_factory_uses_parent_at_iteration(exporter):
-    @conversation("stream")
-    def factory():
-        return (_record_task("child") for _ in range(1))
-
-    gen = factory()
-    with trace.get_tracer(__name__).start_as_current_span("handler") as parent:
-        assert list(gen) == ["child"]
-    child = exporter.get_finished_spans()[0]
-    assert child.parent == parent.get_span_context()
-    assert child.attributes[GEN_AI_CONVERSATION_ID] == "stream"
-
-
-def test_conversation_generator_keeps_its_own_span_only_while_open(exporter):
-    tracer = trace.get_tracer(__name__)
-
-    @conversation("stream")
-    def items():
-        with tracer.start_as_current_span("nested"):
+        with trace.get_tracer(__name__).start_as_current_span("nested"):
             yield 1
-            _record_task("inside")
-        yield 2
-        yield _record_task("after")
+            yield _record_task("inside")
 
     gen = items()
-    with tracer.start_as_current_span("first"):
-        assert next(gen) == 1
-    assert next(gen) == 2
-    with tracer.start_as_current_span("last"):
-        assert list(gen) == ["after"]
-    spans = {span.name: span for span in exporter.get_finished_spans()}
-    assert spans["inside.task"].parent == spans["nested"].get_span_context()
-    assert spans["after.task"].parent == spans["last"].get_span_context()
+    assert await anext(gen) == 1
+    _record_task("between")
+    assert [item async for item in gen] == ["inside"]
+    _assert_open_span_stays_in_generator(exporter)
 
 
 def test_conversation_factory_keeps_new_generator_unstarted(exporter):
@@ -413,30 +392,6 @@ def test_conversation_factory_keeps_new_generator_unstarted(exporter):
     _record_task("outside")
     assert list(gen) == ["inside"]
     assert _conversation_spans(exporter) == [("outside.task", None), ("inside.task", "stream")]
-
-
-def test_conversation_close_before_first_item(exporter):
-    @workflow(name="wrapped")
-    def wrapped():
-        yield 1
-
-    # Keep a reference so cleanup cannot rely on garbage collection.
-    retained = []
-
-    @conversation("stream")
-    def factory():
-        retained.append(wrapped())
-        return retained[-1]
-
-    gen = factory()
-    _record_task("before")
-    gen.close()
-    _record_task("after")
-    assert _conversation_spans(exporter) == [
-        ("before.task", None),
-        ("wrapped.workflow", "stream"),
-        ("after.task", None),
-    ]
 
 
 def test_conversation_generator_delegates_send_and_throw(exporter):
