@@ -102,3 +102,37 @@ async def test_astreaming_completion(instrument_legacy, span_exporter):
     assert output[0]["parts"] == [{"type": "text", "content": "one two three"}]
     assert output[0]["finish_reason"] == "stop"
     assert attrs[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop",)
+
+
+def test_streaming_completion_positional_model(instrument_legacy, span_exporter):
+    stream = litellm.completion(
+        "anthropic/claude-x",
+        MESSAGES,
+        stream=True,
+        mock_response="one two",
+    )
+    assert list(stream)
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["litellm.chat"]
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "anthropic/claude-x"
+    assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "anthropic"
+
+
+@pytest.mark.asyncio
+async def test_astreaming_completion_positional_model(instrument_legacy, span_exporter):
+    stream = await litellm.acompletion(
+        "anthropic/claude-x",
+        MESSAGES,
+        stream=True,
+        mock_response="one two",
+    )
+    chunks = [chunk async for chunk in stream]
+    assert chunks
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["litellm.chat"]
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "anthropic/claude-x"
+    assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "anthropic"

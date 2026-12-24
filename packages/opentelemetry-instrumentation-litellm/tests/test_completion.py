@@ -16,7 +16,7 @@ from opentelemetry.instrumentation.litellm import (
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
-from opentelemetry.semconv_ai import LLMRequestTypeValues, SpanAttributes
+from opentelemetry.semconv_ai import LLMRequestTypeValues, Meters, SpanAttributes
 
 MESSAGES = [{"role": "user", "content": "What is the capital of France?"}]
 
@@ -351,3 +351,93 @@ def test_tool_definitions_captured(instrument_legacy, span_exporter):
             },
         }
     ]
+
+
+def _exception_metric_points(metric_reader):
+    metrics_data = metric_reader.get_metrics_data()
+    return [
+        dp
+        for rm in metrics_data.resource_metrics
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+        if metric.name == Meters.LLM_COMPLETIONS_EXCEPTIONS
+        for dp in metric.data.data_points
+    ]
+
+
+class _FailingCustomLLM(litellm.CustomLLM):
+    def completion(self, *args, **kwargs):
+        raise RuntimeError("boom")
+
+    async def acompletion(self, *args, **kwargs):
+        raise RuntimeError("boom")
+
+
+@pytest.fixture
+def failing_custom_llm():
+    previous = litellm.custom_provider_map
+    litellm.custom_provider_map = [
+        {"provider": "myfail", "custom_handler": _FailingCustomLLM()}
+    ]
+    yield
+    litellm.custom_provider_map = previous
+
+
+def test_completion_positional_model(instrument_legacy, span_exporter):
+    litellm.completion("anthropic/claude-x", MESSAGES, mock_response="x")
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["litellm.chat"]
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "anthropic/claude-x"
+    assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "anthropic"
+    assert _output_messages(attrs)[0]["parts"] == [{"type": "text", "content": "x"}]
+
+
+@pytest.mark.asyncio
+async def test_acompletion_positional_model(instrument_legacy, span_exporter):
+    await litellm.acompletion("anthropic/claude-x", MESSAGES, mock_response="x")
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["litellm.chat"]
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "anthropic/claude-x"
+    assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "anthropic"
+    assert _output_messages(attrs)[0]["parts"] == [{"type": "text", "content": "x"}]
+
+
+def test_completion_positional_model_exception_resolves_provider(
+    instrument_legacy, span_exporter, metric_reader, failing_custom_llm
+):
+    with pytest.raises(Exception):
+        litellm.completion("myfail/model-1", MESSAGES)
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["litellm.chat"]
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "myfail/model-1"
+    assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "myfail"
+
+    points = _exception_metric_points(metric_reader)
+    assert len(points) == 1
+    assert points[0].attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "myfail"
+    assert points[0].attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "myfail/model-1"
+
+
+@pytest.mark.asyncio
+async def test_acompletion_positional_model_exception_resolves_provider(
+    instrument_legacy, span_exporter, metric_reader, failing_custom_llm
+):
+    with pytest.raises(Exception):
+        await litellm.acompletion("myfail/model-1", MESSAGES)
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["litellm.chat"]
+    attrs = spans[0].attributes
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "myfail/model-1"
+    assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "myfail"
+
+    points = _exception_metric_points(metric_reader)
+    assert len(points) == 1
+    assert points[0].attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "myfail"
+    assert points[0].attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "myfail/model-1"

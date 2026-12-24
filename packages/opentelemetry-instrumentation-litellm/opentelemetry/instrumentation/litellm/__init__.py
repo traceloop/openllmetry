@@ -145,12 +145,12 @@ def _resolve_provider_from_response(response):
     return None
 
 
-def _resolve_provider_from_kwargs(kwargs):
+def _resolve_provider_from_kwargs(kwargs, args=()):
     provider = kwargs.get("custom_llm_provider")
     if provider:
         return _normalize_provider(provider)
-    model = kwargs.get("model") or ""
-    if "/" in model:
+    model = _get_model(args, kwargs) or ""
+    if isinstance(model, str) and "/" in model:
         return _normalize_provider(model.split("/", 1)[0])
     return LITELLM_PROVIDER
 
@@ -171,10 +171,12 @@ def _get_embedding_input(args, kwargs):
 
 
 @dont_throw
-def _set_request_attributes(span, kwargs):
+def _set_request_attributes(span, args, kwargs):
     if not span.is_recording():
         return
-    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("model"))
+    _set_span_attribute(
+        span, GenAIAttributes.GEN_AI_REQUEST_MODEL, _get_model(args, kwargs)
+    )
     _set_span_attribute(span, SpanAttributes.LLM_IS_STREAMING, bool(kwargs.get("stream")))
     _set_span_attribute(
         span, GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE, kwargs.get("temperature")
@@ -490,7 +492,7 @@ def _emit_choice_events(request_type, response_dict, event_logger):
 
 
 def _handle_input(span, request_type, args, kwargs, event_logger):
-    _set_request_attributes(span, kwargs)
+    _set_request_attributes(span, args, kwargs)
     if should_emit_events() and event_logger:
         _emit_input_events(request_type, args, kwargs, event_logger)
     else:
@@ -626,11 +628,22 @@ def _build_accumulated_response(accumulated):
     }
 
 
-def _finalize(span, metrics, event_logger, request_type, response, model, kwargs, duration, accumulated_provider=None):
+def _finalize(
+    span,
+    metrics,
+    event_logger,
+    request_type,
+    response,
+    model,
+    args,
+    kwargs,
+    duration,
+    accumulated_provider=None,
+):
     provider = (
         accumulated_provider
         or _resolve_provider_from_response(response)
-        or _resolve_provider_from_kwargs(kwargs)
+        or _resolve_provider_from_kwargs(kwargs, args)
     )
     # Serialize the response once and reuse it for attributes, events, and metrics —
     # model_dump() on a ModelResponse is the most expensive step in the wrapper.
@@ -643,12 +656,14 @@ def _finalize(span, metrics, event_logger, request_type, response, model, kwargs
     span.end()
 
 
-def _handle_exception(span, metrics, error, model, kwargs):
+def _handle_exception(span, metrics, error, model, args, kwargs):
     try:
         span.set_attribute(ERROR_TYPE, error.__class__.__name__)
         span.record_exception(error)
         span.set_status(Status(StatusCode.ERROR, str(error)))
-        _record_exception_metric(metrics, _resolve_provider_from_kwargs(kwargs), model, error)
+        _record_exception_metric(
+            metrics, _resolve_provider_from_kwargs(kwargs, args), model, error
+        )
     finally:
         span.end()
 
@@ -660,12 +675,14 @@ def _new_accumulator():
 # -- wrappers ----------------------------------------------------------------
 
 
-def _start_span(tracer, to_wrap, kwargs):
+def _start_span(tracer, to_wrap, args, kwargs):
     return tracer.start_span(
         to_wrap["span_name"],
         kind=SpanKind.CLIENT,
         attributes={
-            GenAIAttributes.GEN_AI_PROVIDER_NAME: _resolve_provider_from_kwargs(kwargs),
+            GenAIAttributes.GEN_AI_PROVIDER_NAME: _resolve_provider_from_kwargs(
+                kwargs, args
+            ),
             GenAIAttributes.GEN_AI_OPERATION_NAME: to_wrap["operation"],
         },
     )
@@ -684,7 +701,7 @@ def _wrap_factory(tracer, metrics, event_logger, to_wrap):
         if _is_suppressed():
             return wrapped(*args, **kwargs)
 
-        span = _start_span(tracer, to_wrap, kwargs)
+        span = _start_span(tracer, to_wrap, args, kwargs)
         _handle_input(span, request_type, args, kwargs, event_logger)
         model = _get_model(args, kwargs)
 
@@ -695,7 +712,7 @@ def _wrap_factory(tracer, metrics, event_logger, to_wrap):
         try:
             response = wrapped(*args, **kwargs)
         except Exception as error:
-            _handle_exception(span, metrics, error, model, kwargs)
+            _handle_exception(span, metrics, error, model, args, kwargs)
             raise
         finally:
             context_api.detach(token)
@@ -704,10 +721,12 @@ def _wrap_factory(tracer, metrics, event_logger, to_wrap):
 
         if kwargs.get("stream") and response is not None:
             return _LiteLLMStream(
-                response, span, metrics, event_logger, to_wrap, model, kwargs, start
+                response, span, metrics, event_logger, to_wrap, model, args, kwargs, start
             )
 
-        _finalize(span, metrics, event_logger, request_type, response, model, kwargs, duration)
+        _finalize(
+            span, metrics, event_logger, request_type, response, model, args, kwargs, duration
+        )
         return response
 
     return wrapper
@@ -720,7 +739,7 @@ def _awrap_factory(tracer, metrics, event_logger, to_wrap):
         if _is_suppressed():
             return await wrapped(*args, **kwargs)
 
-        span = _start_span(tracer, to_wrap, kwargs)
+        span = _start_span(tracer, to_wrap, args, kwargs)
         _handle_input(span, request_type, args, kwargs, event_logger)
         model = _get_model(args, kwargs)
 
@@ -731,7 +750,7 @@ def _awrap_factory(tracer, metrics, event_logger, to_wrap):
         try:
             response = await wrapped(*args, **kwargs)
         except Exception as error:
-            _handle_exception(span, metrics, error, model, kwargs)
+            _handle_exception(span, metrics, error, model, args, kwargs)
             raise
         finally:
             context_api.detach(token)
@@ -740,19 +759,23 @@ def _awrap_factory(tracer, metrics, event_logger, to_wrap):
 
         if kwargs.get("stream") and response is not None:
             return _LiteLLMAsyncStream(
-                response, span, metrics, event_logger, to_wrap, model, kwargs, start
+                response, span, metrics, event_logger, to_wrap, model, args, kwargs, start
             )
 
-        _finalize(span, metrics, event_logger, request_type, response, model, kwargs, duration)
+        _finalize(
+            span, metrics, event_logger, request_type, response, model, args, kwargs, duration
+        )
         return response
 
     return wrapper
 
 
-def _finalize_stream(span, metrics, event_logger, to_wrap, accumulated, model, kwargs, start):
+def _finalize_stream(
+    span, metrics, event_logger, to_wrap, accumulated, model, args, kwargs, start
+):
     final = _build_accumulated_response(accumulated)
     _finalize(
-        span, metrics, event_logger, to_wrap["request_type"], final, model, kwargs,
+        span, metrics, event_logger, to_wrap["request_type"], final, model, args, kwargs,
         time.time() - start, accumulated_provider=accumulated.get("provider"),
     )
 
@@ -768,13 +791,16 @@ class _StreamWrapper(ObjectProxy):
     from ``close``/``aclose``/``__del__`` guarantees it always closes exactly once.
     """
 
-    def __init__(self, response, span, metrics, event_logger, to_wrap, model, kwargs, start):
+    def __init__(
+        self, response, span, metrics, event_logger, to_wrap, model, args, kwargs, start
+    ):
         super().__init__(response)
         self._self_span = span
         self._self_metrics = metrics
         self._self_event_logger = event_logger
         self._self_to_wrap = to_wrap
         self._self_model = model
+        self._self_args = args
         self._self_kwargs = kwargs
         self._self_start = start
         self._self_accumulated = _new_accumulator()
@@ -788,7 +814,7 @@ class _StreamWrapper(ObjectProxy):
         _finalize_stream(
             self._self_span, self._self_metrics, self._self_event_logger,
             self._self_to_wrap, self._self_accumulated, self._self_model,
-            self._self_kwargs, self._self_start,
+            self._self_args, self._self_kwargs, self._self_start,
         )
 
     def _finish_error(self, error):
@@ -796,7 +822,8 @@ class _StreamWrapper(ObjectProxy):
             return
         self._self_done = True
         _handle_exception(
-            self._self_span, self._self_metrics, error, self._self_model, self._self_kwargs
+            self._self_span, self._self_metrics, error, self._self_model,
+            self._self_args, self._self_kwargs,
         )
 
     def __del__(self):
