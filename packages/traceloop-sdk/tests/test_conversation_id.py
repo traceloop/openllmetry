@@ -429,6 +429,30 @@ def test_conversation_preserves_suppression_set_by_generator_factory():
     assert context_api.get_value(key) is None
 
 
+def test_conversation_close_restores_outer_context(exporter):
+    @conversation("stream")
+    def items():
+        try:
+            yield 1
+        finally:
+            _record_task("cleanup")
+
+    @conversation("outer")
+    def run():
+        gen = items()
+        assert next(gen) == 1
+        _record_task("before")
+        gen.close()
+        _record_task("after")
+
+    run()
+    assert _conversation_spans(exporter) == [
+        ("before.task", "outer"),
+        ("cleanup.task", "stream"),
+        ("after.task", "outer"),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_async_conversation_close_restores_outer_context(exporter):
     @conversation("stream")
