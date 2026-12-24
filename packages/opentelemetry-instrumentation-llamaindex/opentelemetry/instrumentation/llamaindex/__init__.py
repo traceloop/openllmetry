@@ -4,7 +4,7 @@ import logging
 from importlib.metadata import version as import_version
 from typing import Collection
 
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.llamaindex._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.llamaindex.base_agent_instrumentor import (
     BaseAgentInstrumentor,

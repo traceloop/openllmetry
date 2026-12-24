@@ -1,7 +1,7 @@
 import json
 import pytest
 from pydantic import BaseModel
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -52,6 +52,7 @@ def test_parsed_completion(
         json.loads(open_ai_span.attributes.get("gen_ai.request.structured_output_schema"))
         == StructuredAnswer.model_json_schema()
     )
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OUTPUT_TYPE) == "json"
 
     logs = log_exporter.get_finished_logs()
     assert (
@@ -296,6 +297,7 @@ async def test_async_parsed_completion(
         json.loads(open_ai_span.attributes.get("gen_ai.request.structured_output_schema"))
         == StructuredAnswer.model_json_schema()
     )
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OUTPUT_TYPE) == "json"
 
     logs = log_exporter.get_finished_logs()
     assert (
@@ -524,6 +526,7 @@ def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_con
         assert dict(log.log_record.body) == expected_content
 
 
+@pytest.mark.vcr
 def test_parsed_completion_exception(
     instrument_legacy, span_exporter, openai_client
 ):
@@ -559,6 +562,7 @@ def test_parsed_completion_exception(
     assert span.attributes.get("error.type") == "AuthenticationError"
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_async_parsed_completion_exception(
     instrument_legacy, span_exporter, async_openai_client
