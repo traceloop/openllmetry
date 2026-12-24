@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from anthropic import Anthropic, AsyncAnthropic
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -37,7 +38,11 @@ from opentelemetry.instrumentation.anthropic.span_utils import (
     set_response_attributes,
     set_streaming_response_attributes,
 )
-from opentelemetry.instrumentation.anthropic.utils import TRACELOOP_TRACE_CONTENT
+from opentelemetry.instrumentation.anthropic.utils import (
+    TRACELOOP_TRACE_CONTENT,
+    server_attributes,
+)
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.semconv_ai import SpanAttributes
 
 
@@ -692,6 +697,27 @@ def test_gen_ai_operation_name_completion():
         captured["attributes"][GenAIAttributes.GEN_AI_OPERATION_NAME]
         == GenAiOperationNameValues.TEXT_COMPLETION.value
     )
+
+
+@pytest.mark.parametrize("client_cls", [Anthropic, AsyncAnthropic])
+@pytest.mark.parametrize(
+    "base_url, expected",
+    [
+        ("https://api.anthropic.com", {SERVER_ADDRESS: "api.anthropic.com", SERVER_PORT: 443}),
+        ("http://localhost:8000", {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000}),
+        ("http://my-endpoint.internal", {SERVER_ADDRESS: "my-endpoint.internal", SERVER_PORT: 80}),
+    ],
+)
+def test_server_attributes_come_from_the_client_base_url(client_cls, base_url, expected):
+    client = client_cls(api_key="test", base_url=base_url)
+    assert server_attributes(client.messages) == expected
+    assert server_attributes(client.beta.messages) == expected
+
+
+@pytest.mark.parametrize("base_url", [None, "not a url", "http://localhost:port"])
+def test_server_attributes_are_empty_without_a_usable_base_url(base_url):
+    instance = SimpleNamespace(_client=SimpleNamespace(base_url=base_url))
+    assert server_attributes(instance) == {}
 
 
 # ---------------------------------------------------------------------------

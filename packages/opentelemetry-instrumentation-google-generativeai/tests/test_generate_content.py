@@ -1,8 +1,11 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from google import genai
+from opentelemetry.instrumentation.google_generativeai.utils import server_attributes
 from opentelemetry.trace import StatusCode, SpanKind
 from opentelemetry.semconv_ai import (
     SpanAttributes,
@@ -12,6 +15,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 
 from .request_config_cases import REQUEST_CONFIG_CASES
 
@@ -238,6 +242,8 @@ def test_client_records_request_attributes_from_dict_config(exporter, genai_clie
     spans = [s for s in exporter.get_finished_spans() if s.name.startswith("generate_content ")]
     assert len(spans) == 1
     attrs = spans[0].attributes
+    assert attrs[SERVER_ADDRESS] == "generativelanguage.googleapis.com"
+    assert attrs[SERVER_PORT] == 443
     assert attrs[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.3
     assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_P] == 0.9
     assert attrs[GenAIAttributes.GEN_AI_REQUEST_TOP_K] == 40.0
@@ -372,3 +378,29 @@ def test_set_model_response_attributes_missing_token_counts(
         for c in token_histogram.record.call_args_list
     }
     assert recorded["output"] == expected_output
+
+
+@pytest.mark.parametrize(
+    "http_options, expected",
+    [
+        (None, {SERVER_ADDRESS: "generativelanguage.googleapis.com", SERVER_PORT: 443}),
+        ({"base_url": "http://localhost:8000"}, {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000}),
+        ({"base_url": "http://my-endpoint.internal"}, {SERVER_ADDRESS: "my-endpoint.internal", SERVER_PORT: 80}),
+    ],
+)
+def test_server_attributes_come_from_the_client_base_url(http_options, expected):
+    client = genai.Client(api_key="test", http_options=http_options)
+    assert server_attributes(client.models) == expected
+    assert server_attributes(client.aio.models) == expected
+
+
+def test_server_attributes_read_dict_http_options():
+    """Early google-genai 1.x releases keep the client's HTTP options as a dict."""
+    models = SimpleNamespace(_api_client=SimpleNamespace(_http_options={"base_url": "http://localhost:8000/"}))
+    assert server_attributes(models) == {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000}
+
+
+@pytest.mark.parametrize("base_url", [None, "not a url", "http://localhost:port"])
+def test_server_attributes_are_empty_without_a_usable_base_url(base_url):
+    models = SimpleNamespace(_api_client=SimpleNamespace(_http_options=SimpleNamespace(base_url=base_url)))
+    assert server_attributes(models) == {}

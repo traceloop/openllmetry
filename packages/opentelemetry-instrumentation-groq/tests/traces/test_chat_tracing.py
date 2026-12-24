@@ -4,6 +4,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.semconv_ai import Meters, SpanAttributes
 
 GEN_AI_IS_STREAMING = SpanAttributes.GEN_AI_IS_STREAMING
@@ -29,6 +30,8 @@ def _assert_otel_v2_span_attributes(span):
     assert span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAIAttributes.GenAiProviderNameValues.GROQ.value
     assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAIAttributes.GenAiOperationNameValues.CHAT.value
     assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == MODEL
+    assert span.attributes[SERVER_ADDRESS] == "api.groq.com"
+    assert span.attributes[SERVER_PORT] == 443
 
 
 # Attribute keys every gen_ai.client.token.usage data point must carry, whether

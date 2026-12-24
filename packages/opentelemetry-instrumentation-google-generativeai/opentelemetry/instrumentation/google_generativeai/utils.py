@@ -5,11 +5,33 @@ import importlib.util
 import logging
 import os
 import traceback
+from urllib.parse import urlsplit
 
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.google_generativeai.config import Config
+from opentelemetry.semconv.attributes import server_attributes as ServerAttributes
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
+
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def server_attributes(instance):
+    """`server.address` / `server.port` of the API host that the wrapped resource calls."""
+    options = getattr(getattr(instance, "_api_client", None), "_http_options", None)
+    # A dict in early google-genai 1.x releases, an HttpOptions object since.
+    base_url = options.get("base_url") if isinstance(options, dict) else getattr(options, "base_url", None)
+    try:
+        url = urlsplit(str(base_url or ""))
+        port = url.port or _DEFAULT_PORTS.get(url.scheme)
+    except ValueError:  # malformed URL
+        return {}
+    if not url.hostname:
+        return {}
+    attributes = {ServerAttributes.SERVER_ADDRESS: url.hostname}
+    if port:
+        attributes[ServerAttributes.SERVER_PORT] = port
+    return attributes
 
 
 def dont_throw(func):

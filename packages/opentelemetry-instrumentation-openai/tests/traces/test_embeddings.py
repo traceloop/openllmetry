@@ -9,6 +9,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.semconv_ai import SpanAttributes
 from opentelemetry.trace import StatusCode
 
@@ -27,6 +28,8 @@ def test_embeddings(instrument_legacy, span_exporter, log_exporter, openai_clien
         "openai.embeddings",
     ]
     open_ai_span = spans[0]
+    assert open_ai_span.attributes[SERVER_ADDRESS] == "api.openai.com"
+    assert open_ai_span.attributes[SERVER_PORT] == 443
     input_messages = get_input_messages(open_ai_span)
     assert input_messages[0]["role"] == "user"
     assert input_messages[0]["parts"][0]["type"] == "text"
