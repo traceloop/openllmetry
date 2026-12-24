@@ -23,6 +23,10 @@ from agents.tracing.processors import TracingProcessor
 from .utils import (
     should_send_prompts,
     dont_throw,
+    get_delegation_attributes,
+    DelegationHandoffCarrier,
+    DELEGATION_CONTEXT_KEY,
+    DELEGATION_HANDOFF_CARRIER_KEY,
     GEN_AI_HANDOFF_FROM_AGENT,
     GEN_AI_HANDOFF_TO_AGENT,
     GEN_AI_HANDOFF_PARENT_AGENT,
@@ -864,6 +868,13 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
         # agent name does not leak onto sibling/parent agent spans.
         self._agent_name_tokens: Dict[str, Any] = {}
         self._reverse_handoffs_dict: OrderedDict[str, str] = OrderedDict()
+        # agents handoff span -> carrier collecting a delegation attached while
+        # the handoff (and the on_handoff hook tasks it spawns) runs.
+        self._handoff_carriers: Dict[Any, DelegationHandoffCarrier] = {}
+        # (trace_id, target agent name) -> delegation narrowed during the handoff,
+        # waiting for the target agent's span. None marks an ambiguous key (two
+        # handoffs in one trace to the same agent overlapped), which is dropped.
+        self._pending_delegations: OrderedDict[tuple, Any] = OrderedDict()
 
     @dont_throw
     def on_trace_start(self, trace):
@@ -888,6 +899,9 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
             workflow_span.set_status(Status(StatusCode.OK))
             workflow_span.end()
             del self._root_spans[trace.trace_id]
+        # A narrowed delegation never outlives its trace.
+        for key in [k for k in self._pending_delegations if k[0] == trace.trace_id]:
+            del self._pending_delegations[key]
 
     @dont_throw
     def on_span_start(self, span):
@@ -914,14 +928,26 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
         otel_span = None
         # Detach token for the agent name attached by _start_agent_span, if any.
         name_token = None
+        # Extra values to put in the context while this span is current.
+        context_values = {}
 
         if isinstance(span_data, AgentSpanData):
+            agent_name = getattr(span_data, "name", None) or "unknown_agent"
+            handed_off = self._pop_handoff_delegation(agent_name, trace_id)
             otel_span, name_token = self._start_agent_span(
-                span_data, parent_context, trace_id
+                span_data, parent_context, trace_id, delegation_attributes=handed_off
             )
+            if handed_off:
+                # Make the narrowed delegation current for everything this agent
+                # does (including its own later handoffs, whose parent_scope_hash
+                # then points at this hop's scope). Detached with the span.
+                context_values[DELEGATION_CONTEXT_KEY] = handed_off
 
         elif isinstance(span_data, HandoffSpanData):
             otel_span = self._start_handoff_span(span_data, parent_context, trace_id)
+            carrier = DelegationHandoffCarrier()
+            self._handoff_carriers[span] = carrier
+            context_values[DELEGATION_HANDOFF_CARRIER_KEY] = carrier
 
         elif isinstance(span_data, FunctionSpanData):
             agent_ctx = self._resolve_agent_parent(parent_context)
@@ -970,7 +996,10 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
             if name_token is not None:
                 self._agent_name_tokens[span] = name_token
             # Set as current span
-            token = context.attach(set_span_in_context(otel_span))
+            span_context = set_span_in_context(otel_span)
+            for key, value in context_values.items():
+                span_context = context.set_value(key, value, span_context)
+            token = context.attach(span_context)
             self._span_contexts[span] = token
         elif name_token is not None:
             # No otel span was created, so on_span_end will never run for it —
@@ -983,6 +1012,9 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
         if not span or not hasattr(span, "span_data"):
             return
 
+        if span in self._handoff_carriers:
+            self._close_handoff_carrier(span)
+
         if span in self._otel_spans:
             otel_span = self._otel_spans[span]
             # Recording attributes can fail on unexpected data; the span must
@@ -992,6 +1024,38 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
                 self._set_end_attributes(otel_span, span)
             finally:
                 self._finish_span(otel_span, span)
+
+    def _close_handoff_carrier(self, span):
+        """Hand a delegation narrowed during a handoff on to its target agent.
+
+        The value is keyed by the SDK trace id and the target agent's name, the
+        same way ``_reverse_handoffs_dict`` links a handoff to the next agent
+        span, so it can only reach the next agent of the same trace. When two
+        handoffs in one trace to the same agent overlap, the key is marked
+        ambiguous and neither value is applied: no authority is attributed to
+        the wrong agent.
+        """
+        carrier = self._handoff_carriers.pop(span)
+        attributes = carrier.close()
+        if not attributes:
+            return
+        trace_id = getattr(span, "trace_id", None)
+        to_agent = getattr(getattr(span, "span_data", None), "to_agent", None)
+        if not trace_id or not to_agent or to_agent == "unknown":
+            return
+        key = (trace_id, to_agent)
+        if key in self._pending_delegations:
+            self._pending_delegations[key] = None
+        else:
+            self._pending_delegations[key] = attributes
+        if len(self._pending_delegations) > 1000:
+            self._pending_delegations.popitem(last=False)
+
+    def _pop_handoff_delegation(self, agent_name, trace_id):
+        """Return (and forget) the delegation handed to ``agent_name`` in ``trace_id``."""
+        if not trace_id:
+            return None
+        return self._pending_delegations.pop((trace_id, agent_name), None)
 
     def _set_end_attributes(self, otel_span, span):
         """Record the attributes known once an Agents SDK span ends."""
@@ -1048,8 +1112,12 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
             return set_span_in_context(current)
         return fallback_context
 
-    def _start_agent_span(self, span_data, parent_context, trace_id):
+    def _start_agent_span(self, span_data, parent_context, trace_id, delegation_attributes=None):
         """Create an OTel span for an AgentSpanData.
+
+        ``delegation_attributes`` is the delegation narrowed during the handoff
+        to this agent, if any; otherwise the delegation in the current context
+        is recorded.
 
         Returns ``(span, name_token)``. ``name_token`` is the detach token from
         ``set_agent_name`` (None if the SDK isn't installed); ``on_span_start``
@@ -1085,6 +1153,12 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
 
             if handoff_parent:
                 attributes[GEN_AI_HANDOFF_PARENT_AGENT] = handoff_parent
+
+            # Opt-in delegation / authority info supplied by the application.
+            if delegation_attributes:
+                attributes.update(delegation_attributes)
+            else:
+                attributes.update(get_delegation_attributes())
 
             if hasattr(span_data, "handoffs") and span_data.handoffs:
                 handoffs_list = []
@@ -1136,6 +1210,11 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
             handoff_attributes[GenAIAttributes.GEN_AI_AGENT_NAME] = from_agent
         if to_agent and to_agent != "unknown":
             handoff_attributes[GEN_AI_HANDOFF_TO_AGENT] = to_agent
+
+        # Record the authority in effect when the handoff starts. A narrower
+        # delegation attached during the handoff (e.g. in an on_handoff hook) is
+        # recorded on the target agent's span, with this one as its parent scope.
+        handoff_attributes.update(get_delegation_attributes())
 
         return self.tracer.start_span(
             f"{from_agent} → {to_agent}.handoff",
@@ -1329,3 +1408,7 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
         self._span_contexts.clear()
         self._root_spans.clear()
         self._reverse_handoffs_dict.clear()
+        for carrier in self._handoff_carriers.values():
+            carrier.close()
+        self._handoff_carriers.clear()
+        self._pending_delegations.clear()
