@@ -23,6 +23,13 @@ def dont_throw(func):
                 traceback.format_exc(),
             )
             if Config.exception_logger:
-                Config.exception_logger(e)
+                # A raising exception_logger must not escape either: the
+                # helpers decorated here run around the provider call.
+                try:
+                    Config.exception_logger(e)
+                except Exception:
+                    logger.debug(
+                        "OpenLLMetry exception_logger failed", exc_info=True
+                    )
 
     return wrapper

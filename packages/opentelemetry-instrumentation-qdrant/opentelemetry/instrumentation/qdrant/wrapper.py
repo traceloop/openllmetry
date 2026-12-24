@@ -1,11 +1,17 @@
+import logging
+
 from opentelemetry import context as context_api
+from opentelemetry.instrumentation.qdrant.config import Config
 from opentelemetry.instrumentation.qdrant.utils import dont_throw
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
 )
 from opentelemetry.trace import SpanKind
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
+
+logger = logging.getLogger(__name__)
 
 
 def _set_span_attribute(span, name, value):
@@ -42,38 +48,91 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
             SpanAttributes.VECTOR_DB_VENDOR: "Qdrant",
         },
     ) as span:
-        _set_collection_name_attribute(
-            span, method, args, kwargs
-        )  # Set the collection name attribute for all traced methods
+        _set_request_attributes(span, method, args, kwargs)
 
-        # Begin setting addional attributes for specific methods
-        if method == "upsert":
-            _set_upsert_attributes(span, args, kwargs)
-        elif method == "add":
-            _set_upload_attributes(span, args, kwargs, method, "documents")
-        elif method == "upload_points":
-            _set_upload_attributes(span, args, kwargs, method, "points")
-        elif method == "upload_records":
-            _set_upload_attributes(span, args, kwargs, method, "records")
-        elif method == "upload_collection":
-            _set_upload_attributes(span, args, kwargs, method, "vectors")
-        elif method in [
-            "search",
-            "search_groups",
-            "query",
-            "query_points",
-            "discover",
-            "recommend",
-            "recommend_groups",
-        ]:
-            _set_search_attributes(span, args, kwargs)
-        elif method in ["search_batch", "query_batch_points", "recommend_batch", "discover_batch"]:
-            _set_batch_search_attributes(span, args, kwargs, method)
-
-        response = wrapped(*args, **kwargs)
+        try:
+            response = wrapped(*args, **kwargs)
+        except Exception as error:
+            _record_error_type(span, error)
+            raise
         if response:
             span.set_status(Status(StatusCode.OK))
     return response
+
+
+@_with_tracer_wrapper
+async def _awrap(tracer, to_wrap, wrapped, instance, args, kwargs):
+    """Instruments and awaits every async function defined in TO_WRAP."""
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+        return await wrapped(*args, **kwargs)
+
+    name = to_wrap.get("span_name")
+    method = to_wrap.get("method")
+    with tracer.start_as_current_span(
+        name,
+        kind=SpanKind.CLIENT,
+        attributes={
+            SpanAttributes.VECTOR_DB_VENDOR: "Qdrant",
+        },
+    ) as span:
+        _set_request_attributes(span, method, args, kwargs)
+
+        try:
+            response = await wrapped(*args, **kwargs)
+        except BaseException as error:
+            _record_error_type(span, error)
+            raise
+        if response:
+            span.set_status(Status(StatusCode.OK))
+    return response
+
+
+@dont_throw
+def _set_request_attributes(span, method, args, kwargs):
+    _set_collection_name_attribute(
+        span, method, args, kwargs
+    )  # Set the collection name attribute for all traced methods
+
+    # Begin setting addional attributes for specific methods
+    if method == "upsert":
+        _set_upsert_attributes(span, args, kwargs)
+    elif method == "add":
+        _set_upload_attributes(span, args, kwargs, method, "documents")
+    elif method == "upload_points":
+        _set_upload_attributes(span, args, kwargs, method, "points")
+    elif method == "upload_records":
+        _set_upload_attributes(span, args, kwargs, method, "records")
+    elif method == "upload_collection":
+        _set_upload_attributes(span, args, kwargs, method, "vectors")
+    elif method in [
+        "search",
+        "search_groups",
+        "query",
+        "query_points",
+        "discover",
+        "recommend",
+        "recommend_groups",
+    ]:
+        _set_search_attributes(span, args, kwargs)
+    elif method in ["search_batch", "query_batch_points", "recommend_batch", "discover_batch"]:
+        _set_batch_search_attributes(span, args, kwargs, method)
+
+
+def _record_error_type(span, error):
+    try:
+        span.set_attribute(ERROR_TYPE, type(error).__name__)
+    except Exception as trace_error:
+        # Do not format the active provider exception chain in debug logs.
+        logger.debug(
+            "OpenLLMetry failed to trace in %s, error: %s",
+            "_record_error_type",
+            type(trace_error).__name__,
+        )
+        if Config.exception_logger:
+            try:
+                Config.exception_logger(trace_error)
+            except Exception:
+                logger.debug("OpenLLMetry exception_logger failed")
 
 
 @dont_throw
