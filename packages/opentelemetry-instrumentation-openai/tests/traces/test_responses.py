@@ -4,11 +4,13 @@ import json
 import threading
 import time
 import types
+from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from pydantic import BaseModel
 
-from openai import AsyncOpenAI, OpenAI
+from openai import AsyncOpenAI, AsyncStream, OpenAI, Stream
+from openai.types.responses import ResponseStreamEvent
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
@@ -18,8 +20,9 @@ from opentelemetry.instrumentation.openai.v1.responses_wrappers import (
     get_tools_from_kwargs,
     responses_get_or_create_wrapper,
 )
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from .utils import get_input_messages, get_output_messages
 
@@ -1009,60 +1012,427 @@ def test_parse_response_passes_through_plain_response(openai_client: OpenAI):
     assert result is plain
 
 
-def _assert_raw_stream_untraced(events, span_exporter):
-    # Every event the server sent reached the caller, in order.
-    assert [event.sequence_number for event in events] == list(range(len(events)))
-    assert events[0].type == "response.created"
+# with_raw_response sends the same request as create(), so raw-response tests without a recording of
+# their own replay those of test_responses_streaming and test_responses_streaming_async.
+_STORY_PROMPT = "Tell me a three sentence bedtime story about a unicorn."
+_CAPITAL_PROMPT = "What is the capital of France?"
+_FORWARDED_EVENT_TYPES = ("response.output_text.delta", "response.completed")
+
+
+class CustomResponseStream(Stream[ResponseStreamEvent]):
+    def __iter__(self) -> Iterator[ResponseStreamEvent]:
+        return (
+            event
+            for event in super().__iter__()
+            if event.type in _FORWARDED_EVENT_TYPES
+        )
+
+
+class CustomAsyncResponseStream(AsyncStream[ResponseStreamEvent]):
+    async def __aiter__(self) -> AsyncIterator[ResponseStreamEvent]:
+        async for event in super().__aiter__():
+            if event.type in _FORWARDED_EVENT_TYPES:
+                yield event
+
+
+def _streamed_text(events: list[ResponseStreamEvent]) -> str:
+    return "".join(
+        event.delta for event in events if event.type == "response.output_text.delta"
+    )
+
+
+def _assert_event_types(
+    events: list[ResponseStreamEvent], stream_type: type[Stream] | type[AsyncStream] | None
+) -> None:
+    """A custom stream class keeps its own __iter__, which drops the lifecycle events."""
+    if stream_type is None:
+        # Every event the server sent reached the caller, in order.
+        assert [event.sequence_number for event in events] == list(range(len(events)))
+        assert events[0].type == "response.created"
+        assert events[-1].type == "response.completed"
+    else:
+        assert {event.type for event in events} == set(_FORWARDED_EVENT_TYPES)
+
+
+def _assert_streamed_span(
+    span_exporter: InMemorySpanExporter,
+    events: list[ResponseStreamEvent],
+    model: str = "gpt-4.1-nano",
+    prompt: str = _STORY_PROMPT,
+) -> ReadableSpan:
+    """Assert the one openai.response span holds the prompt and the streamed text, and return it."""
+    full_text = _streamed_text(events)
+    assert full_text != "", "Should have received streaming content"
     assert events[-1].type == "response.completed"
-    # Untraced: there's no `.id` available to key a trace off of at the point the
-    # stream is handed back, so this call is skipped rather than crashing.
-    assert span_exporter.get_finished_spans() == ()
+    (span,) = [
+        span for span in span_exporter.get_finished_spans() if span.name == "openai.response"
+    ]
+    assert span.status.status_code == StatusCode.OK
+    assert span.attributes["gen_ai.provider.name"] == "openai"
+    assert span.attributes["gen_ai.request.model"] == model
+    assert span.attributes["gen_ai.response.model"] == events[-1].response.model
+    assert get_input_messages(span)[0]["parts"][0]["content"] == prompt
+    assert get_output_messages(span)[0]["parts"][0]["content"] == full_text
+    return span
+
+
+def _assert_tracing_failure_span(
+    span_exporter: InMemorySpanExporter, events: list[ResponseStreamEvent]
+) -> None:
+    """The stream still works and the only span ended with the tracing error."""
+    assert _streamed_text(events) != ""
+    (span,) = span_exporter.get_finished_spans()
+    assert span.name == "openai.response"
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "proxy construction failed"
+    assert span.attributes["error.type"] == "RuntimeError"
+
+
+def _fail_stream_proxy(**kwargs: object) -> None:
+    raise RuntimeError("proxy construction failed")
+
+
+def test_create_response_stream_sampler_failure_returns_untraced_stream() -> None:
+    """Regression test: tracer.start_span() used to run before the try block in
+    _create_response_stream, so a failure there (e.g. a broken sampler) reached the caller
+    directly instead of falling back to the untraced stream the way every other setup
+    failure in this function already does."""
+    from opentelemetry import context
+
+    class _FailingTracer:
+        def start_span(self, *args: object, **kwargs: object) -> None:
+            raise RuntimeError("sampler exploded")
+
+    fake_response = object()
+
+    result = responses_wrappers._create_response_stream(
+        tracer=_FailingTracer(),
+        response=fake_response,
+        start_time=0,
+        request_kwargs={"model": "gpt-4.1-nano", "input": "hi"},
+        instance=None,
+        context=context.get_current(),
+    )
+
+    assert result is fake_response
 
 
 @pytest.mark.vcr
+@pytest.mark.default_cassette("test_async_responses_with_raw_response_streaming_does_not_crash")
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream_type", [None, CustomAsyncResponseStream])
 async def test_async_responses_with_raw_response_streaming_does_not_crash(
-    instrument_legacy, span_exporter: InMemorySpanExporter, async_openai_client: AsyncOpenAI
-):
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    async_openai_client: AsyncOpenAI,
+    stream_type: type[CustomAsyncResponseStream] | None,
+) -> None:
     """Regression test for https://github.com/traceloop/openllmetry/issues/4476:
     client.responses.with_raw_response.create(stream=True, ...) (what
     agent-framework-openai>=1.6 uses to read response headers before streaming) must
-    not crash. `.with_raw_response.create()` returns a LegacyAPIResponse whose
-    `.parse()` yields the `AsyncStream` itself rather than a parsed `Response`, so
-    `async_parse_response()` can't recover an `.id` to build a trace from."""
+    not crash and must emit a span after the returned stream is consumed. A custom
+    raw.parse(to=...) stream class keeps its own iteration and stays untraced."""
     raw = await async_openai_client.responses.with_raw_response.create(
         model=_MODEL,
-        input="What is the capital of France?",
+        input=_CAPITAL_PROMPT,
         stream=True,
     )
     # The raw-response contract (what agent-framework-openai relies on: reading a
     # response header before consuming the stream) must survive instrumentation.
     assert raw.headers["openai-version"] == "2020-10-01"
 
-    stream = raw.parse()
+    stream = raw.parse(to=stream_type)
+    assert raw.parse(to=stream_type) is stream
+    if stream_type is not None:
+        assert isinstance(stream, stream_type)
     events = [event async for event in stream]
 
-    _assert_raw_stream_untraced(events, span_exporter)
+    _assert_event_types(events, stream_type)
+    if stream_type is None:
+        _assert_streamed_span(span_exporter, events, model=_MODEL, prompt=_CAPITAL_PROMPT)
+    else:
+        assert span_exporter.get_finished_spans() == ()
 
 
 @pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_with_raw_response_streaming_does_not_crash")
+@pytest.mark.parametrize("stream_type", [None, CustomResponseStream])
 def test_responses_with_raw_response_streaming_does_not_crash(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
+    stream_type: type[CustomResponseStream] | None,
+) -> None:
     """Sync counterpart of test_async_responses_with_raw_response_streaming_does_not_crash."""
     raw = openai_client.responses.with_raw_response.create(
         model=_MODEL,
-        input="What is the capital of France?",
+        input=_CAPITAL_PROMPT,
         stream=True,
     )
     # The raw-response contract (what agent-framework-openai relies on: reading a
     # response header before consuming the stream) must survive instrumentation.
     assert raw.headers["openai-version"] == "2020-10-01"
 
-    stream = raw.parse()
+    stream = raw.parse(to=stream_type)
+    assert raw.parse(to=stream_type) is stream
+    if stream_type is not None:
+        assert isinstance(stream, stream_type)
     events = list(stream)
 
-    _assert_raw_stream_untraced(events, span_exporter)
+    _assert_event_types(events, stream_type)
+    if stream_type is None:
+        _assert_streamed_span(span_exporter, events, model=_MODEL, prompt=_CAPITAL_PROMPT)
+    else:
+        assert span_exporter.get_finished_spans() == ()
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming")
+def test_responses_with_raw_response_parsed_outside_parent_span(
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    openai_client: OpenAI,
+) -> None:
+    """The span joins the trace that was active when the request was made, even if
+    raw.parse() runs after that parent span has ended."""
+    tracer = tracer_provider.get_tracer(__name__)
+    with tracer.start_as_current_span("raw-response-parent") as parent_span:
+        raw = openai_client.responses.with_raw_response.create(
+            model="gpt-4.1-nano",
+            input=_STORY_PROMPT,
+            stream=True,
+        )
+
+    events = list(raw.parse())
+
+    span = _assert_streamed_span(span_exporter, events)
+    parent_context = parent_span.get_span_context()
+    assert span.context.trace_id == parent_context.trace_id
+    assert span.parent.span_id == parent_context.span_id
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming_async")
+@pytest.mark.asyncio
+async def test_async_responses_with_raw_response_parsed_outside_parent_span(
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    async_openai_client: AsyncOpenAI,
+) -> None:
+    """Async counterpart of test_responses_with_raw_response_parsed_outside_parent_span."""
+    tracer = tracer_provider.get_tracer(__name__)
+    with tracer.start_as_current_span("raw-response-parent") as parent_span:
+        raw = await async_openai_client.responses.with_raw_response.create(
+            model="gpt-4.1-nano",
+            input=_STORY_PROMPT,
+            stream=True,
+        )
+
+    events = [event async for event in raw.parse()]
+
+    span = _assert_streamed_span(span_exporter, events)
+    parent_context = parent_span.get_span_context()
+    assert span.context.trace_id == parent_context.trace_id
+    assert span.parent.span_id == parent_context.span_id
+
+
+def _assert_resumed_stream_span(span_exporter: InMemorySpanExporter, events: list[ResponseStreamEvent]) -> None:
+    completed = events[-1]
+    assert completed.type == "response.completed"
+    span = _assert_streamed_span(span_exporter, events)
+    assert span.attributes["gen_ai.response.id"] == completed.response.id
+    assert span.attributes["gen_ai.usage.input_tokens"] == completed.response.usage.input_tokens
+    assert span.attributes["gen_ai.usage.output_tokens"] == completed.response.usage.output_tokens
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming")
+def test_responses_streaming_break_then_resume(
+    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
+) -> None:
+    """Breaking out of a loop over the stream must leave it open, so the caller can resume
+    it and the span still gets the response id and usage."""
+    stream = openai_client.responses.create(model="gpt-4.1-nano", input=_STORY_PROMPT, stream=True)
+    for first_event in stream:
+        break
+
+    assert not stream.response.is_closed
+    assert span_exporter.get_finished_spans() == ()
+
+    _assert_resumed_stream_span(span_exporter, [first_event, *stream])
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming_async")
+@pytest.mark.asyncio
+async def test_responses_streaming_break_then_resume_async(
+    instrument_legacy, span_exporter: InMemorySpanExporter, async_openai_client: AsyncOpenAI
+) -> None:
+    """Async counterpart of test_responses_streaming_break_then_resume."""
+    stream = await async_openai_client.responses.create(model="gpt-4.1-nano", input=_STORY_PROMPT, stream=True)
+    async for first_event in stream:
+        break
+    # The event loop finalizes an abandoned async iterator, so give it a few turns first.
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    assert not stream.response.is_closed
+    assert span_exporter.get_finished_spans() == ()
+
+    _assert_resumed_stream_span(span_exporter, [first_event, *[event async for event in stream]])
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming")
+def test_responses_streaming_with_reasoning_none(
+    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
+) -> None:
+    """reasoning=None used to raise AttributeError from create(stream=True)."""
+    stream = openai_client.responses.create(
+        model="gpt-4.1-nano",
+        input=_STORY_PROMPT,
+        reasoning=None,
+        stream=True,
+    )
+
+    _assert_streamed_span(span_exporter, list(stream))
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming_async")
+@pytest.mark.asyncio
+async def test_responses_streaming_with_reasoning_none_async(
+    instrument_legacy, span_exporter: InMemorySpanExporter, async_openai_client: AsyncOpenAI
+) -> None:
+    """Async counterpart of test_responses_streaming_with_reasoning_none."""
+    stream = await async_openai_client.responses.create(
+        model="gpt-4.1-nano",
+        input=_STORY_PROMPT,
+        reasoning=None,
+        stream=True,
+    )
+
+    _assert_streamed_span(span_exporter, [event async for event in stream])
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses")
+def test_responses_with_reasoning_none(
+    clean_responses_registry,
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
+) -> None:
+    """reasoning=None used to drop the span of a non-streaming create()."""
+    response = openai_client.responses.create(
+        model="gpt-4.1-nano",
+        input="What is the capital of France?",
+        reasoning=None,
+    )
+
+    (span,) = span_exporter.get_finished_spans()
+    assert span.name == "openai.response"
+    assert get_output_messages(span)[0]["parts"][0]["content"] == response.output_text
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses")
+@pytest.mark.asyncio
+async def test_responses_with_reasoning_none_async(
+    clean_responses_registry,
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    async_openai_client: AsyncOpenAI,
+) -> None:
+    """Async counterpart of test_responses_with_reasoning_none."""
+    response = await async_openai_client.responses.create(
+        model="gpt-4.1-nano",
+        input="What is the capital of France?",
+        reasoning=None,
+    )
+
+    (span,) = span_exporter.get_finished_spans()
+    assert span.name == "openai.response"
+    assert get_output_messages(span)[0]["parts"][0]["content"] == response.output_text
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming")
+@pytest.mark.parametrize("raw_response", [False, True])
+def test_stream_tracing_failure_returns_untraced_stream(
+    instrument_legacy,
+    monkeypatch: pytest.MonkeyPatch,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
+    raw_response: bool,
+) -> None:
+    """A tracing failure must not reach the caller, directly or through raw.parse()."""
+    monkeypatch.setattr(responses_wrappers, "ResponseStream", _fail_stream_proxy)
+    responses = (
+        openai_client.responses.with_raw_response if raw_response else openai_client.responses
+    )
+
+    result = responses.create(model="gpt-4.1-nano", input=_STORY_PROMPT, stream=True)
+    stream = result.parse() if raw_response else result
+
+    _assert_tracing_failure_span(span_exporter, list(stream))
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming_async")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_response", [False, True])
+async def test_stream_tracing_failure_returns_untraced_stream_async(
+    instrument_legacy,
+    monkeypatch: pytest.MonkeyPatch,
+    span_exporter: InMemorySpanExporter,
+    async_openai_client: AsyncOpenAI,
+    raw_response: bool,
+) -> None:
+    """Async counterpart of test_stream_tracing_failure_returns_untraced_stream."""
+    monkeypatch.setattr(responses_wrappers, "ResponseStream", _fail_stream_proxy)
+    responses = (
+        async_openai_client.responses.with_raw_response
+        if raw_response
+        else async_openai_client.responses
+    )
+
+    result = await responses.create(model="gpt-4.1-nano", input=_STORY_PROMPT, stream=True)
+    stream = result.parse() if raw_response else result
+
+    _assert_tracing_failure_span(span_exporter, [event async for event in stream])
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_responses_streaming")
+def test_raw_response_without_sdk_options_is_left_untraced(
+    instrument_legacy,
+    monkeypatch: pytest.MonkeyPatch,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
+) -> None:
+    """The instrumentation reads the SDK's private _options; without it create() still
+    returns the raw response, untraced."""
+    from openai._legacy_response import LegacyAPIResponse
+
+    original_init = LegacyAPIResponse.__init__
+
+    def init_without_options(self: LegacyAPIResponse, **kwargs: object) -> None:
+        original_init(self, **kwargs)
+        del self._options
+
+    monkeypatch.setattr(LegacyAPIResponse, "__init__", init_without_options)
+
+    raw = openai_client.responses.with_raw_response.create(
+        model="gpt-4.1-nano",
+        input=_STORY_PROMPT,
+        stream=True,
+    )
+
+    assert raw.headers["openai-version"] == "2020-10-01"
+    assert span_exporter.get_finished_spans() == ()
 
 
 @pytest.fixture

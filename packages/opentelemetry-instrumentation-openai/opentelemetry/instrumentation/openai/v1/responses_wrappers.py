@@ -10,6 +10,7 @@ from openai import AsyncStream, Stream
 from openai._legacy_response import LegacyAPIResponse
 from openai._response import APIResponse, AsyncAPIResponse
 from opentelemetry import context as context_api
+from opentelemetry.context import Context
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -113,12 +114,17 @@ def _sanitize_sentinel_values(kwargs: dict) -> dict:
     This removes sentinel values so the default (e.g., {}) is used instead
     when calling .get() on the sanitized dict.
 
-    If no sentinel types are available (older SDK), returns kwargs unchanged.
+    Explicit reasoning=None is normalized for the same chained access.
     """
-    if not _OPENAI_SENTINEL_TYPES:
-        return kwargs
-    return {k: v for k, v in kwargs.items()
-            if not isinstance(v, _OPENAI_SENTINEL_TYPES)}
+    sanitized = {
+        key: value
+        for key, value in kwargs.items()
+        if not _OPENAI_SENTINEL_TYPES
+        or not isinstance(value, _OPENAI_SENTINEL_TYPES)
+    }
+    if "reasoning" in sanitized and sanitized["reasoning"] is None:
+        sanitized["reasoning"] = {}
+    return sanitized
 
 
 def prepare_input_param(input_param: ResponseInputItemParam) -> ResponseInputItemParam:
@@ -562,6 +568,99 @@ def set_data_attributes(traced_response: TracedData, span: Span):
         _set_responses_json_messages(traced_response, span)
 
 
+def _create_response_stream(
+    *,
+    tracer: Tracer,
+    response: Union[Stream, AsyncStream],
+    start_time: int,
+    request_kwargs: dict[str, Any],
+    instance: Any,
+    context: Context,
+    started_here: bool = False,
+) -> Union[Stream, AsyncStream, "ResponseStream"]:
+    """Wrap response in a traced ResponseStream.
+
+    If tracing setup fails, the span ends with an error status and the stream is returned
+    untraced.
+    """
+    span = None
+    try:
+        span = tracer.start_span(
+            SPAN_NAME,
+            kind=SpanKind.CLIENT,
+            start_time=start_time,
+            context=context,
+        )
+        _set_request_attributes(
+            span,
+            prepare_kwargs_for_shared_attributes(request_kwargs),
+            instance,
+        )
+        return ResponseStream(
+            span=span,
+            response=response,
+            start_time=start_time,
+            request_kwargs=request_kwargs,
+            tracer=tracer,
+            started_here=started_here,
+        )
+    except Exception as e:
+        if span is None:
+            # start_span() itself failed (e.g. a broken sampler): there is no span to end,
+            # so fall back the same way every other setup failure in this function does.
+            return response
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(StatusCode.ERROR, str(e))
+        span.end()
+        return response
+
+
+def _instrument_raw_response_stream_parser(
+    *,
+    tracer: Tracer,
+    response: Union[LegacyAPIResponse, APIResponse, AsyncAPIResponse],
+    start_time: int,
+    request_kwargs: dict[str, Any],
+    instance: Any,
+    started_here: bool = False,
+) -> None:
+    # _options is a private SDK attribute: if it moves, leave the stream untraced instead of failing the call.
+    options = getattr(response, "_options", None)
+    if not hasattr(options, "post_parser"):
+        return
+    existing_post_parser = options.post_parser
+    context = context_api.get_current()
+
+    def trace_stream(parsed_response: Any) -> Any:
+        if callable(existing_post_parser):
+            parsed_response = existing_post_parser(parsed_response)
+        # A custom raw.parse(to=...) stream class keeps its own iteration and stays untraced. The
+        # SDK caches parse() per `to` type, so the default stream is wrapped at most once.
+        if type(parsed_response) not in (Stream, AsyncStream):
+            return parsed_response
+        return _create_response_stream(
+            tracer=tracer,
+            response=parsed_response,
+            start_time=start_time,
+            request_kwargs=request_kwargs,
+            instance=instance,
+            context=context,
+            started_here=started_here,
+        )
+
+    options.post_parser = trace_stream
+
+
+def _is_raw_stream_response(
+    response: Union[LegacyAPIResponse, APIResponse, AsyncAPIResponse],
+) -> bool:
+    return bool(
+        getattr(response, "_stream", False)
+        or getattr(response, "_is_sse_stream", False)
+    )
+
+
 @dont_throw
 def _record_metrics(
     token_histogram,
@@ -608,22 +707,13 @@ def responses_get_or_create_wrapper(
     try:
         response = wrapped(*args, **kwargs)
         if isinstance(response, Stream):
-            # Capture current trace context to maintain trace continuity
-            ctx = context_api.get_current()
-            span = tracer.start_span(
-                SPAN_NAME,
-                kind=SpanKind.CLIENT,
-                start_time=start_time,
-                context=ctx,
-            )
-            _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
-
-            return ResponseStream(
-                span=span,
+            return _create_response_stream(
+                tracer=tracer,
                 response=response,
                 start_time=start_time,
                 request_kwargs=non_sentinel_kwargs,
-                tracer=tracer,
+                instance=instance,
+                context=context_api.get_current(),
                 started_here=not is_poll,
             )
     except Exception as e:
@@ -701,6 +791,18 @@ def responses_get_or_create_wrapper(
                 error_type=e.__class__.__name__,
             )
         raise
+    if isinstance(
+        response, (LegacyAPIResponse, APIResponse, AsyncAPIResponse)
+    ) and _is_raw_stream_response(response):
+        _instrument_raw_response_stream_parser(
+            tracer=tracer,
+            response=response,
+            start_time=start_time,
+            request_kwargs=non_sentinel_kwargs,
+            instance=instance,
+            started_here=not is_poll,
+        )
+        return response
     try:
         parsed_response = parse_response(response)
     except Exception as e:
@@ -709,12 +811,8 @@ def responses_get_or_create_wrapper(
         _report_unparseable_response(e)
         return response
     if isinstance(parsed_response, Stream):
-        # `.with_raw_response.create(stream=True, ...)`: `response` is a raw-response
-        # wrapper (e.g. LegacyAPIResponse) whose `.parse()` returns the `Stream` itself
-        # rather than a parsed `Response`, so there's no `.id`/`.output`/etc. to build a
-        # trace from here. The pre-parse `isinstance(response, Stream)` check above only
-        # catches the direct `.create(stream=True)` case; this call goes untraced instead
-        # of crashing.
+        # Fallback if a raw-response wrapper returns a Stream without the standard SDK
+        # stream flags caught above: leave it untraced instead of crashing.
         return response
 
     existing_data = responses.get(parsed_response.id)
@@ -821,22 +919,13 @@ async def async_responses_get_or_create_wrapper(
     try:
         response = await wrapped(*args, **kwargs)
         if isinstance(response, (Stream, AsyncStream)):
-            # Capture current trace context to maintain trace continuity
-            ctx = context_api.get_current()
-            span = tracer.start_span(
-                SPAN_NAME,
-                kind=SpanKind.CLIENT,
-                start_time=start_time,
-                context=ctx,
-            )
-            _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
-
-            return ResponseStream(
-                span=span,
+            return _create_response_stream(
+                tracer=tracer,
                 response=response,
                 start_time=start_time,
                 request_kwargs=non_sentinel_kwargs,
-                tracer=tracer,
+                instance=instance,
+                context=context_api.get_current(),
                 started_here=not is_poll,
             )
     except Exception as e:
@@ -910,6 +999,18 @@ async def async_responses_get_or_create_wrapper(
                 error_type=e.__class__.__name__,
             )
         raise
+    if isinstance(
+        response, (LegacyAPIResponse, APIResponse, AsyncAPIResponse)
+    ) and _is_raw_stream_response(response):
+        _instrument_raw_response_stream_parser(
+            tracer=tracer,
+            response=response,
+            start_time=start_time,
+            request_kwargs=non_sentinel_kwargs,
+            instance=instance,
+            started_here=not is_poll,
+        )
+        return response
     try:
         parsed_response = await async_parse_response(response)
     except Exception as e:
@@ -918,13 +1019,8 @@ async def async_responses_get_or_create_wrapper(
         _report_unparseable_response(e)
         return response
     if isinstance(parsed_response, (Stream, AsyncStream)):
-        # `.with_raw_response.create(stream=True, ...)`: `response` is a raw-response
-        # wrapper (e.g. LegacyAPIResponse/AsyncAPIResponse) whose `.parse()` returns the
-        # `Stream`/`AsyncStream` itself rather than a parsed `Response`, so there's no
-        # `.id`/`.output`/etc. to build a trace from here. The pre-parse
-        # `isinstance(response, (Stream, AsyncStream))` check above only catches the
-        # direct `.create(stream=True)` case; this call goes untraced instead of
-        # crashing. See https://github.com/traceloop/openllmetry/issues/4476.
+        # Fallback if a raw-response wrapper returns a Stream/AsyncStream without the
+        # standard SDK stream flags caught above: leave it untraced instead of crashing.
         return response
 
     existing_data = responses.get(parsed_response.id)
