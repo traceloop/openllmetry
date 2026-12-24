@@ -57,6 +57,7 @@ from opentelemetry.instrumentation.langchain.vendor_detection import (
 from opentelemetry.instrumentation.langchain.utils import (
     CallbackFilteredJSONEncoder,
     dont_throw,
+    record_error,
     should_emit_events,
     should_send_prompts,
 )
@@ -80,7 +81,6 @@ from opentelemetry.instrumentation.langchain.patch import (
     LANGGRAPH_FIRST_CHILD_PENDING_KEY,
 )
 from opentelemetry.trace.span import Span
-from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 
 # Context variable for tracking current LangGraph node (for Command source tracking)
@@ -1105,8 +1105,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         # Set task status to failure
         _set_span_attribute(span, SpanAttributes.GEN_AI_TASK_STATUS, "failure")
         span.set_attribute(ERROR_TYPE, type(error).__name__)
-        span.set_status(Status(StatusCode.ERROR, str(error)))
-        span.record_exception(error)
+        record_error(span, error)
         self._end_span(span, run_id)
 
     @dont_throw
