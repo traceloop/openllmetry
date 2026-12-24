@@ -183,8 +183,6 @@ def _wrap(
                     response,
                 )
 
-                span.set_status(Status(StatusCode.OK))
-
         return response
 
 

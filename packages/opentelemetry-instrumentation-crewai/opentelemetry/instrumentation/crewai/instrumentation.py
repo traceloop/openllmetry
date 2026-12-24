@@ -127,7 +127,6 @@ def wrap_kickoff(tracer: Tracer, duration_histogram: Histogram, token_histogram:
             if result:
                 class_name = instance.__class__.__name__
                 span.set_attribute(f"crewai.{class_name.lower()}.result", str(result))
-                span.set_status(Status(StatusCode.OK))
                 if class_name == "Crew":
                     for attr in ["tasks_output", "token_usage", "usage_metrics"]:
                         if hasattr(result, attr):
@@ -182,7 +181,6 @@ def wrap_agent_execute_task(tracer, duration_histogram, token_histogram, wrapped
                 set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, summary.prompt_tokens)
             if summary.completion_tokens:
                 set_span_attribute(span, GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, summary.completion_tokens)
-            span.set_status(Status(StatusCode.OK))
             return result
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
@@ -206,7 +204,6 @@ def wrap_task_execute(tracer, duration_histogram, token_histogram, wrapped, inst
             CrewAISpanAttributes(span=span, instance=instance)
             result = wrapped(*args, **kwargs)
             set_span_attribute(span, SpanAttributes.TRACELOOP_ENTITY_OUTPUT, str(result))
-            span.set_status(Status(StatusCode.OK))
             return result
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
@@ -238,7 +235,6 @@ def wrap_llm_call(tracer, duration_histogram, token_histogram, wrapped, instance
             _set_response_attributes(span, instance)
             _record_duration(duration_histogram, start_time, model, provider)
 
-            span.set_status(Status(StatusCode.OK))
             return result
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))

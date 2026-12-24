@@ -299,6 +299,11 @@ class TestWrapKickoff:
             wrap_kickoff(tracer, None, None)(mock_wrapped, instance, [], {})
         assert exporter.get_finished_spans()[0].status.status_code == StatusCode.ERROR
 
+    def test_success_leaves_status_unset(self, tracer, exporter):
+        from opentelemetry.trace import StatusCode
+        self._run(tracer, result="done")
+        assert exporter.get_finished_spans()[0].status.status_code == StatusCode.UNSET
+
 
 # ---------------------------------------------------------------------------
 # wrap_agent_execute_task — gen_ai.provider.name on span

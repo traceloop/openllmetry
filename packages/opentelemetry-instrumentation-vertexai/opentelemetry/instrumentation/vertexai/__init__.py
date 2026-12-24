@@ -31,7 +31,6 @@ from opentelemetry.semconv_ai import (
     SpanAttributes,
 )
 from opentelemetry.trace import SpanKind, get_tracer
-from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
 
 logger = logging.getLogger(__name__)
@@ -141,8 +140,6 @@ def handle_streaming_response(span, event_logger, llm_model, response, token_usa
         emit_response_events(response, event_logger)
     else:
         set_response_attributes(span, llm_model, response)
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
 
 
 def _build_from_streaming_response(span, event_logger, response, llm_model):
@@ -160,7 +157,6 @@ def _build_from_streaming_response(span, event_logger, response, llm_model):
         span, event_logger, llm_model, complete_response, token_usage
     )
 
-    span.set_status(Status(StatusCode.OK))
     span.end()
 
 
@@ -177,7 +173,6 @@ async def _abuild_from_streaming_response(span, event_logger, response, llm_mode
 
     handle_streaming_response(span, event_logger, llm_model, response, token_usage)
 
-    span.set_status(Status(StatusCode.OK))
     span.end()
 
 
@@ -198,8 +193,6 @@ def _handle_response(span, event_logger, response, llm_model):
         set_response_attributes(
             span, llm_model, response.candidates[0].text if response.candidates else ""
         )
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
 
 
 def _with_tracer_wrapper(func):

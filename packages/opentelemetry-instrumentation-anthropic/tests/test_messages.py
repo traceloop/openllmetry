@@ -2862,7 +2862,7 @@ def _assert_empty_content_stream_span(span_exporter, events):
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
     span = spans[0]
-    assert span.status.status_code == StatusCode.OK
+    assert span.status.status_code == StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop",)
     assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in span.attributes
 

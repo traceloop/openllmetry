@@ -63,8 +63,6 @@ class _FunctionCallExecuteWrapper:
                 if result is not None and should_send_prompts():
                     span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_OUTPUT, str(result))
 
-                span.set_status(Status(StatusCode.OK))
-
                 self._duration_histogram.record(
                     duration,
                     attributes={
@@ -132,8 +130,6 @@ class _FunctionCallAExecuteWrapper:
 
                 if result is not None and should_send_prompts():
                     span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_OUTPUT, str(result))
-
-                span.set_status(Status(StatusCode.OK))
 
                 self._duration_histogram.record(
                     duration,

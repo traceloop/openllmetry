@@ -19,7 +19,6 @@ from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
 )
-from opentelemetry.trace import Status, StatusCode
 
 import transformers
 
@@ -65,7 +64,5 @@ def text_generation_pipeline_wrapper(
 
         if response:
             _handle_response(span, event_logger, response)
-            if span.is_recording():
-                span.set_status(Status(StatusCode.OK))
 
         return response

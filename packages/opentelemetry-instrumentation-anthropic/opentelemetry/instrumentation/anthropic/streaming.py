@@ -314,7 +314,6 @@ class AnthropicStream(ObjectProxy):
         _handle_streaming_response(self._span, self._event_logger, self._complete_response)
 
         if self._span.is_recording():
-            self._span.set_status(Status(StatusCode.OK))
             self._span.end()
 
         self._instrumentation_completed = True
@@ -450,7 +449,6 @@ class AnthropicAsyncStream(ObjectProxy):
         _handle_streaming_response(self._span, self._event_logger, self._complete_response)
 
         if self._span.is_recording():
-            self._span.set_status(Status(StatusCode.OK))
             self._span.end()
 
         self._instrumentation_completed = True

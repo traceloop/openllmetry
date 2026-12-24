@@ -638,8 +638,6 @@ def _finalize(span, metrics, event_logger, request_type, response, model, kwargs
     _set_span_attribute(span, GenAIAttributes.GEN_AI_PROVIDER_NAME, provider)
     _handle_response(span, request_type, response_dict, event_logger)
     _record_metrics(metrics, provider, model, duration, response_dict, request_type)
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
     span.end()
 
 
