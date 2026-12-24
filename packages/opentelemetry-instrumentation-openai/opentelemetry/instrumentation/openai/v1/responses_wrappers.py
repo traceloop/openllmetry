@@ -591,7 +591,6 @@ def _record_metrics(
             )
 
 
-@dont_throw
 @_with_responses_telemetry_wrapper
 def responses_get_or_create_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
@@ -804,7 +803,6 @@ def responses_get_or_create_wrapper(
     return response
 
 
-@dont_throw
 @_with_responses_telemetry_wrapper
 async def async_responses_get_or_create_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
@@ -1015,7 +1013,6 @@ async def async_responses_get_or_create_wrapper(
     return response
 
 
-@dont_throw
 @_with_responses_telemetry_wrapper
 def responses_cancel_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
@@ -1065,7 +1062,6 @@ def responses_cancel_wrapper(
     return response
 
 
-@dont_throw
 @_with_responses_telemetry_wrapper
 async def async_responses_cancel_wrapper(
     tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs, is_poll=False
