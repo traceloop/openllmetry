@@ -2,6 +2,7 @@ import json
 from unittest.mock import patch
 
 import httpx
+import pytest
 
 CALL = {
     "id": "call_1",
@@ -74,6 +75,10 @@ def _send(self, request, **kwargs):
     )
 
 
+async def _async_send(self, request, **kwargs):
+    return _send(self, request, **kwargs)
+
+
 def _assert_tool_call_attributes(span):
     prefix = "gen_ai.completion.0"
     assert span.attributes[f"{prefix}.role"] == "assistant"
@@ -131,7 +136,7 @@ def test_chat_tool_calls_with_events_with_content(
         {
             "id": "call_1",
             "function": {
-                "function_name": "get_weather",
+                "name": "get_weather",
                 "arguments": '{"city": "Paris"}',
             },
             "type": "function",
@@ -151,7 +156,77 @@ def test_chat_tool_calls_with_events_with_no_content(
     assert body["tool_calls"] == [
         {
             "id": "call_1",
-            "function": {"function_name": "get_weather"},
+            "function": {"name": "get_weather"},
+            "type": "function",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_async_chat_tool_calls_legacy(
+    instrument_legacy, mistralai_async_client, span_exporter
+):
+    with patch.object(httpx.AsyncClient, "send", _async_send):
+        await mistralai_async_client.chat.complete_async(
+            model="mistral-large-latest", messages=MESSAGES
+        )
+
+    (span,) = span_exporter.get_finished_spans()
+    _assert_tool_call_attributes(span)
+
+
+@pytest.mark.asyncio
+async def test_async_chat_streaming_tool_calls_legacy(
+    instrument_legacy, mistralai_async_client, span_exporter
+):
+    with patch.object(httpx.AsyncClient, "send", _async_send):
+        async for _ in await mistralai_async_client.chat.stream_async(
+            model="mistral-large-latest", messages=MESSAGES
+        ):
+            pass
+
+    (span,) = span_exporter.get_finished_spans()
+    _assert_tool_call_attributes(span)
+
+
+@pytest.mark.asyncio
+async def test_async_chat_tool_calls_with_events_with_content(
+    instrument_with_content, mistralai_async_client, span_exporter, log_exporter
+):
+    with patch.object(httpx.AsyncClient, "send", _async_send):
+        async for _ in await mistralai_async_client.chat.stream_async(
+            model="mistral-large-latest", messages=MESSAGES
+        ):
+            pass
+
+    body = _choice_event_body(log_exporter)
+    assert body["finish_reason"] == "tool_calls"
+    assert body["tool_calls"] == [
+        {
+            "id": "call_1",
+            "function": {
+                "name": "get_weather",
+                "arguments": '{"city": "Paris"}',
+            },
+            "type": "function",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_async_chat_tool_calls_with_events_with_no_content(
+    instrument_with_no_content, mistralai_async_client, span_exporter, log_exporter
+):
+    with patch.object(httpx.AsyncClient, "send", _async_send):
+        await mistralai_async_client.chat.complete_async(
+            model="mistral-large-latest", messages=MESSAGES
+        )
+
+    body = _choice_event_body(log_exporter)
+    assert body["tool_calls"] == [
+        {
+            "id": "call_1",
+            "function": {"name": "get_weather"},
             "type": "function",
         }
     ]

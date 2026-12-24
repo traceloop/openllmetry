@@ -516,7 +516,7 @@ def _emit_choice_events(
                         {
                             "id": tool_call["id"],
                             "function": {
-                                "function_name": tool_call["name"],
+                                "name": tool_call["name"],
                                 "arguments": tool_call["arguments"],
                             },
                             "type": tool_call["type"],
