@@ -301,7 +301,7 @@ def _setup_span(entity_name, tlp_span_kind, version):
         span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_NAME, entity_name)
         if tlp_span_kind == TraceloopSpanKindValues.TOOL:
             span.set_attribute(GEN_AI_TOOL_NAME, entity_name)
-        if version:
+        if version is not None:
             span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_VERSION, version)
 
     # Ordered oldest-first (attach order); cleanup detaches in reverse.
