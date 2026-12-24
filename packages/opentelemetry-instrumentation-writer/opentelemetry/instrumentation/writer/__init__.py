@@ -381,6 +381,11 @@ def _wrap(
 
         span.end()
         raise
+    except BaseException:
+        # End the span for cancellations and interrupts (e.g. KeyboardInterrupt)
+        # without turning them into instrumented provider errors.
+        span.end()
+        raise
 
     if is_streaming_response(response):
         try:
@@ -482,6 +487,11 @@ async def _awrap(
             span.record_exception(ex)
             span.set_status(Status(StatusCode.ERROR))
 
+        span.end()
+        raise
+    except BaseException:
+        # End the span for cancellations and interrupts (e.g. asyncio.CancelledError)
+        # without turning them into instrumented provider errors.
         span.end()
         raise
 
