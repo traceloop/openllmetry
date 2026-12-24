@@ -532,6 +532,21 @@ def _late_bound_messages():
         yield {"role": "user", "content": ({"type": "text", "text": text} for _ in range(1))}
 
 
+class _SharedIterator:
+    """Iterable, but no iterator itself: every loop continues the same one."""
+
+    def __init__(self, items):
+        self._items = iter(items)
+
+    def __iter__(self):
+        return self._items
+
+
+def _shared_iterator_messages():
+    contents = [_SharedIterator([{"type": "text", "text": text}]) for text in ("first", "second")]
+    return _SharedIterator([{"role": "user", "content": content} for content in contents])
+
+
 def _reused_part_message():
     def parts():
         part = {"type": "text"}
@@ -544,8 +559,8 @@ def _reused_part_message():
 
 @pytest.mark.vcr
 @pytest.mark.default_cassette("test_chat_legacy.yaml")
-@pytest.mark.parametrize("make_messages", [_late_bound_messages, _reused_part_message])
-def test_one_shot_iterables_are_read_in_order(instrument_legacy, make_messages):
+@pytest.mark.parametrize("make_messages", [_late_bound_messages, _reused_part_message, _shared_iterator_messages])
+def test_one_shot_iterables_are_read_in_order(instrument_with_content, make_messages):
     sent = []
     http_client = httpx.Client(event_hooks={"request": [lambda r: sent.append(json.loads(r.content))]})
     client = Groq(api_key=os.environ["GROQ_API_KEY"], http_client=http_client)
@@ -556,13 +571,19 @@ def test_one_shot_iterables_are_read_in_order(instrument_legacy, make_messages):
     assert texts == ["first", "second"]
 
 
-def test_failing_iterable_is_recorded_on_the_span(instrument_legacy, span_exporter):
-    def messages():
-        yield {"role": "user", "content": "hi"}
-        raise ValueError("no more messages")
+def _failing_messages():
+    yield {"role": "user", "content": "hi"}
+    raise ValueError("no more messages")
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_failing_iterable_is_recorded_on_the_span(instrument_legacy, span_exporter, is_async):
     with pytest.raises(ValueError, match="no more messages"):
-        Groq(api_key="test").chat.completions.create(model=MODEL, messages=messages())
+        if is_async:
+            await AsyncGroq(api_key="test").chat.completions.create(model=MODEL, messages=_failing_messages())
+        else:
+            Groq(api_key="test").chat.completions.create(model=MODEL, messages=_failing_messages())
 
     span = _get_groq_span(span_exporter.get_finished_spans())
     assert span.status.status_code == StatusCode.ERROR

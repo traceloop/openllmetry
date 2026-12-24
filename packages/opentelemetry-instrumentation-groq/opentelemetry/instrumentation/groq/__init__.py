@@ -4,7 +4,7 @@ import logging
 import os
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterable
 from typing import Callable, Collection, Optional, Union
 
 from opentelemetry import context as context_api
@@ -367,12 +367,16 @@ async def _create_async_stream_processor(
         span.end()
 
 
+def _may_be_one_shot(value):
+    return isinstance(value, Iterable) and not isinstance(value, (str, bytes, dict, list, tuple))
+
+
 def _materialize_one_shot_iterables(kwargs):
     """Telemetry reads the request before the SDK does, so a generator would reach
     the API empty. Turn one-shot iterables into lists that both can read. The
     caller's own dicts are copied, never changed."""
     messages = kwargs.get("messages")
-    if not isinstance(messages, (list, tuple, Iterator)):
+    if not isinstance(messages, (list, tuple)) and not _may_be_one_shot(messages):
         return
     result = []
     # Like the SDK, read each message completely before the next one: a generator
@@ -381,7 +385,7 @@ def _materialize_one_shot_iterables(kwargs):
         if isinstance(message, dict):
             message = dict(message)
             for key in ("content", "tool_calls"):
-                if isinstance(message.get(key), Iterator):
+                if _may_be_one_shot(message.get(key)):
                     message[key] = [dict(i) if isinstance(i, dict) else i for i in message[key]]
         result.append(message)
     kwargs["messages"] = result
@@ -437,6 +441,7 @@ def _wrap(
     try:
         _materialize_one_shot_iterables(kwargs)
         _handle_input(span, kwargs, event_logger)
+        start_time = time.time()
         response = wrapped(*args, **kwargs)
     except Exception as e:
         _record_error_duration(duration_histogram, start_time, e)
@@ -524,6 +529,7 @@ async def _awrap(
     try:
         _materialize_one_shot_iterables(kwargs)
         _handle_input(span, kwargs, event_logger)
+        start_time = time.time()
         response = await wrapped(*args, **kwargs)
     except Exception as e:
         _record_error_duration(duration_histogram, start_time, e)
