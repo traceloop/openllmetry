@@ -1,3 +1,4 @@
+import gc
 import sys
 
 import pytest
@@ -116,3 +117,24 @@ def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_con
     else:
         assert log.log_record.body
         assert dict(log.log_record.body) == expected_content
+
+
+@pytest.mark.skipif(sys.version_info < (3, 9), reason="requires python3.9")
+def test_replicate_stream_never_consumed_ends_span(
+    instrument_legacy, replicate_client, span_exporter
+):
+    # The SDK has not sent anything yet: the request happens on the first
+    # iteration, so this case needs no recorded cassette.
+    stream = replicate_client.stream(
+        "meta/llama-2-70b-chat",
+        input={"prompt": "tell me a joke about opentelemetry"},
+    )
+    assert span_exporter.get_finished_spans() == ()
+
+    del stream
+    gc.collect()
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == [
+        "replicate.stream",
+    ], "a stream the caller never iterates must still end its span"
