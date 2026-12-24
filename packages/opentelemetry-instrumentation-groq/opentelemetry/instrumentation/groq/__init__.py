@@ -367,26 +367,26 @@ async def _create_async_stream_processor(
         span.end()
 
 
-def _may_be_one_shot(value):
-    return isinstance(value, Iterable) and not isinstance(value, (str, bytes, dict, list, tuple))
+def _read_items(value):
+    """The items of an iterable as a list, with each dict copied as it is read."""
+    if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
+        return value
+    return [dict(item) if isinstance(item, dict) else item for item in value]
 
 
 def _materialize_one_shot_iterables(kwargs):
     """Telemetry reads the request before the SDK does, so a generator would reach
-    the API empty. Turn one-shot iterables into lists that both can read. The
-    caller's own dicts are copied, never changed."""
+    the API empty. Turn the iterables into lists that both can read. The caller's
+    own objects are copied, never changed."""
     messages = kwargs.get("messages")
-    if not isinstance(messages, (list, tuple)) and not _may_be_one_shot(messages):
+    if isinstance(messages, (str, bytes, dict)) or not isinstance(messages, Iterable):
         return
     result = []
     # Like the SDK, read each message completely before the next one: a generator
     # may reuse a dict, or its content may depend on the current message.
     for message in messages:
         if isinstance(message, dict):
-            message = dict(message)
-            for key in ("content", "tool_calls"):
-                if _may_be_one_shot(message.get(key)):
-                    message[key] = [dict(i) if isinstance(i, dict) else i for i in message[key]]
+            message = {k: _read_items(v) if k in ("content", "tool_calls") else v for k, v in message.items()}
         result.append(message)
     kwargs["messages"] = result
 
@@ -437,7 +437,7 @@ def _wrap(
         },
     )
 
-    start_time = time.time()
+    start_time = None
     try:
         _materialize_one_shot_iterables(kwargs)
         _handle_input(span, kwargs, event_logger)
@@ -525,7 +525,7 @@ async def _awrap(
         },
     )
 
-    start_time = time.time()
+    start_time = None
     try:
         _materialize_one_shot_iterables(kwargs)
         _handle_input(span, kwargs, event_logger)

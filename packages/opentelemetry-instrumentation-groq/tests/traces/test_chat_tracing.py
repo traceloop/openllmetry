@@ -532,6 +532,13 @@ def _late_bound_messages():
         yield {"role": "user", "content": ({"type": "text", "text": text} for _ in range(1))}
 
 
+def _reused_content_list():
+    content = []
+    for text in ("first", "second"):
+        content[:] = [{"type": "text", "text": text}]
+        yield {"role": "user", "content": content}
+
+
 class _SharedIterator:
     """Iterable, but no iterator itself: every loop continues the same one."""
 
@@ -559,7 +566,9 @@ def _reused_part_message():
 
 @pytest.mark.vcr
 @pytest.mark.default_cassette("test_chat_legacy.yaml")
-@pytest.mark.parametrize("make_messages", [_late_bound_messages, _reused_part_message, _shared_iterator_messages])
+@pytest.mark.parametrize(
+    "make_messages", [_late_bound_messages, _reused_part_message, _reused_content_list, _shared_iterator_messages]
+)
 def test_one_shot_iterables_are_read_in_order(instrument_with_content, make_messages):
     sent = []
     http_client = httpx.Client(event_hooks={"request": [lambda r: sent.append(json.loads(r.content))]})
