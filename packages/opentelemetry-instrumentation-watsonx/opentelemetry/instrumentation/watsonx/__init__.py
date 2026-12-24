@@ -1,10 +1,12 @@
 """OpenTelemetry IBM Watsonx AI instrumentation"""
 
+import inspect
 import logging
 import os
 import time
 import types
 import warnings
+from collections.abc import Mapping
 from typing import Collection, Optional, Union
 
 from opentelemetry import context as context_api
@@ -29,6 +31,7 @@ from opentelemetry.metrics import Counter, Histogram, get_meter
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     LLMRequestTypeValues,
@@ -37,7 +40,7 @@ from opentelemetry.semconv_ai import (
 )
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
-from wrapt import wrap_function_wrapper
+from wrapt import ObjectProxy, wrap_function_wrapper
 
 logger = logging.getLogger(__name__)
 
@@ -162,43 +165,48 @@ def set_model_input_attributes(span, instance):
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, instance.model_id)
     # Set other attributes
-    modelParameters = instance.params
-    if modelParameters is not None:
+    params = instance.params
+    if params is not None:
+        def get_param(name):
+            if isinstance(params, Mapping):
+                return params.get(name)
+            return getattr(params, name, None)
+
         _set_span_attribute(
             span,
             SpanAttributes.LLM_DECODING_METHOD,
-            modelParameters.get("decoding_method", None),
+            get_param("decoding_method"),
         )
         _set_span_attribute(
             span,
             SpanAttributes.LLM_RANDOM_SEED,
-            modelParameters.get("random_seed", None),
+            get_param("random_seed"),
         )
         _set_span_attribute(
             span,
             SpanAttributes.LLM_MAX_NEW_TOKENS,
-            modelParameters.get("max_new_tokens", None),
+            get_param("max_new_tokens"),
         )
         _set_span_attribute(
             span,
             SpanAttributes.LLM_MIN_NEW_TOKENS,
-            modelParameters.get("min_new_tokens", None),
+            get_param("min_new_tokens"),
         )
         _set_span_attribute(
-            span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, modelParameters.get("top_k", None)
+            span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, get_param("top_k")
         )
         _set_span_attribute(
             span,
             SpanAttributes.LLM_REPETITION_PENALTY,
-            modelParameters.get("repetition_penalty", None),
+            get_param("repetition_penalty"),
         )
         _set_span_attribute(
             span,
             GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE,
-            modelParameters.get("temperature", None),
+            get_param("temperature"),
         )
         _set_span_attribute(
-            span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, modelParameters.get("top_p", None)
+            span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, get_param("top_p")
         )
 
 
@@ -386,65 +394,92 @@ def _build_and_set_stream_response(
     stream_stop_reason = ""
     stream_generated_token_count = 0
     stream_input_token_count = 0
-    for item in response:
-        stream_model_id = item["model_id"]
-        stream_generated_text += item["results"][0]["generated_text"]
-        stream_input_token_count += item["results"][0]["input_token_count"]
-        stream_generated_token_count = item["results"][0]["generated_token_count"]
-        stream_stop_reason = item["results"][0]["stop_reason"]
+    try:
+        for item in response:
+            stream_model_id = item["model_id"]
+            stream_generated_text += item["results"][0]["generated_text"]
+            stream_input_token_count += item["results"][0]["input_token_count"]
+            stream_generated_token_count = item["results"][0]["generated_token_count"]
+            stream_stop_reason = item["results"][0]["stop_reason"]
 
-        if raw_flag:
-            yield item
+            if raw_flag:
+                yield item
+            else:
+                yield item["results"][0]["generated_text"]
+
+        shared_attributes = _metric_shared_attributes(
+            response_model=stream_model_id, is_streaming=True
+        )
+        stream_response = {
+            "model_id": stream_model_id,
+            "generated_text": stream_generated_text,
+            "generated_token_count": stream_generated_token_count,
+            "input_token_count": stream_input_token_count,
+        }
+        _handle_stream_response(
+            span, event_logger, stream_response, stream_generated_text, stream_stop_reason
+        )
+        # response counter
+        if response_counter:
+            attributes_with_reason = {
+                **shared_attributes,
+                SpanAttributes.LLM_RESPONSE_STOP_REASON: stream_stop_reason,
+            }
+            response_counter.add(1, attributes=attributes_with_reason)
+
+        # token histogram
+        if token_histogram:
+            attributes_with_token_type = {
+                **shared_attributes,
+                GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
+            }
+            token_histogram.record(
+                stream_generated_token_count, attributes=attributes_with_token_type
+            )
+            attributes_with_token_type = {
+                **shared_attributes,
+                GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
+            }
+            token_histogram.record(
+                stream_input_token_count, attributes=attributes_with_token_type
+            )
+
+        # duration histogram
+        if start_time and isinstance(start_time, (float, int)):
+            duration = time.time() - start_time
         else:
-            yield item["results"][0]["generated_text"]
+            duration = None
+        if duration and isinstance(duration, (float, int)) and duration_histogram:
+            duration_histogram.record(duration, attributes=shared_attributes)
 
-    shared_attributes = _metric_shared_attributes(
-        response_model=stream_model_id, is_streaming=True
-    )
-    stream_response = {
-        "model_id": stream_model_id,
-        "generated_text": stream_generated_text,
-        "generated_token_count": stream_generated_token_count,
-        "input_token_count": stream_input_token_count,
-    }
-    _handle_stream_response(
-        span, event_logger, stream_response, stream_generated_text, stream_stop_reason
-    )
-    # response counter
-    if response_counter:
-        attributes_with_reason = {
-            **shared_attributes,
-            SpanAttributes.LLM_RESPONSE_STOP_REASON: stream_stop_reason,
-        }
-        response_counter.add(1, attributes=attributes_with_reason)
+        span.set_status(Status(StatusCode.OK))
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
+    finally:
+        span.end()
 
-    # token histogram
-    if token_histogram:
-        attributes_with_token_type = {
-            **shared_attributes,
-            GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
-        }
-        token_histogram.record(
-            stream_generated_token_count, attributes=attributes_with_token_type
-        )
-        attributes_with_token_type = {
-            **shared_attributes,
-            GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
-        }
-        token_histogram.record(
-            stream_input_token_count, attributes=attributes_with_token_type
-        )
 
-    # duration histogram
-    if start_time and isinstance(start_time, (float, int)):
-        duration = time.time() - start_time
-    else:
-        duration = None
-    if duration and isinstance(duration, (float, int)) and duration_histogram:
-        duration_histogram.record(duration, attributes=shared_attributes)
+class _StreamingResponse(ObjectProxy):
+    """End the span on close even if the generator body never started."""
 
-    span.set_status(Status(StatusCode.OK))
-    span.end()
+    def __init__(self, stream, span):
+        super().__init__(stream)
+        self._self_span = span
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self.__wrapped__)
+
+    def close(self):
+        not_started = inspect.getgeneratorstate(self.__wrapped__) == inspect.GEN_CREATED
+        self.__wrapped__.close()
+        if not_started:
+            self._self_span.end()
 
 
 def _metric_shared_attributes(response_model: str, is_streaming: bool = False):
@@ -488,7 +523,7 @@ def _with_tracer_wrapper(func):
 
 
 @dont_throw
-def _handle_input(span, event_logger, name, instance, response_counter, args, kwargs):
+def _handle_input(span, event_logger, name, instance, args, kwargs):
     _set_api_attributes(span)
 
     if "generate" in name:
@@ -605,11 +640,15 @@ def _wrap(
         if exception_counter:
             exception_counter.add(1, attributes=attributes)
 
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.end()
         raise e
 
     if "generate" in name:
         if isinstance(response, types.GeneratorType):
-            return _build_and_set_stream_response(
+            stream = _build_and_set_stream_response(
                 span,
                 event_logger,
                 response,
@@ -619,6 +658,7 @@ def _wrap(
                 duration_histogram,
                 start_time,
             )
+            return _StreamingResponse(stream, span)
         else:
             duration = end_time - start_time
             _handle_response(
