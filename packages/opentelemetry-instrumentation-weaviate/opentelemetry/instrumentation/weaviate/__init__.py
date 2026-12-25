@@ -80,12 +80,6 @@ WRAPPED_METHODS_v3 = [
         "span_name": "db.weaviate.batch.crud_batch.flush",
     },
     {
-        "module": "weaviate.batch.crud_batch",
-        "object": "Batch",
-        "method": "flush",
-        "span_name": "db.weaviate.batch.crud_batch.flush",
-    },
-    {
         "module": "weaviate.gql.query",
         "object": "Query",
         "method": "get",
@@ -194,12 +188,6 @@ WRAPPED_METHODS_v4 = [
         "object": "AggregateBuilder",
         "method": "do",
         "span_name": "db.weaviate.gql.aggregate.do",
-    },
-    {
-        "module": "weaviate.gql.get",
-        "object": "GetBuilder",
-        "method": "do",
-        "span_name": "db.weaviate.gql.get.do",
     },
     {
         "module": "weaviate.client",
