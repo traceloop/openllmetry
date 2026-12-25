@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from google import genai
 from google.genai import types
+from opentelemetry.instrumentation.google_generativeai import utils
 from opentelemetry.instrumentation.google_generativeai.utils import server_attributes
 from opentelemetry.trace import StatusCode, SpanKind
 from opentelemetry.semconv_ai import (
@@ -411,6 +412,24 @@ def test_server_attributes_come_from_the_client_base_url(http_options, expected)
 def test_server_attributes_prefer_the_base_url_of_the_call(config, expected):
     client = genai.Client(api_key="test")
     assert server_attributes(client.models, config) == expected
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"httpOptions": {"baseUrl": "http://localhost:8000"}},
+        {"httpOptions": {"base_url": "http://localhost:8000"}},
+        {"http_options": {"baseUrl": "http://localhost:8000"}},
+    ],
+)
+def test_server_attributes_skip_camel_case_keys_before_google_genai_1_8(monkeypatch, config):
+    """google-genai before 1.8.0 ignores these keys and calls the base URL of the client."""
+    monkeypatch.setattr(utils, "_READS_CAMEL_CASE", False)
+    client = genai.Client(api_key="test")
+    assert server_attributes(client.models, config) == {
+        SERVER_ADDRESS: "generativelanguage.googleapis.com",
+        SERVER_PORT: 443,
+    }
 
 
 @pytest.mark.parametrize("call", ["sync", "async"])

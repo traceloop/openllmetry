@@ -7,6 +7,7 @@ import os
 import traceback
 from urllib.parse import urlsplit
 
+from google.genai import __version__ as _GENAI_VERSION
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.google_generativeai.config import Config
 from opentelemetry.semconv.attributes import server_attributes as ServerAttributes
@@ -15,14 +16,15 @@ TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
 _DEFAULT_PORTS = {"https": 443, "http": 80}
 
-# google-genai also takes these names for the keys of a dict.
+# google-genai also takes these names for the keys of a dict since 1.8.0. Before that it ignored them.
 _CAMEL_CASE = {"http_options": "httpOptions", "base_url": "baseUrl"}
+_READS_CAMEL_CASE = tuple(map(int, _GENAI_VERSION.split(".")[:2])) >= (1, 8)
 
 
 def _get(options, name):
     # Apps can pass options as a dict, and early google-genai 1.x releases kept them as one.
     if isinstance(options, dict):
-        return options.get(name) or options.get(_CAMEL_CASE[name])
+        return options.get(name) or (options.get(_CAMEL_CASE[name]) if _READS_CAMEL_CASE else None)
     return getattr(options, name, None)
 
 
