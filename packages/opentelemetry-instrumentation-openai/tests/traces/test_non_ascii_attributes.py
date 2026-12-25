@@ -3,10 +3,7 @@
 import ast
 import json
 import pathlib
-from typing import Callable
 
-import httpx
-import openai
 import pytest
 
 import opentelemetry.instrumentation.openai as openai_instrumentation
@@ -14,10 +11,14 @@ from opentelemetry.instrumentation.openai.utils import json_dumps
 from opentelemetry.semconv_ai import SpanAttributes
 
 PROMPT = "Какая погода в Бостоне сегодня?"
-COMPLETION = "В Бостоне сегодня ясно 🌤"
 TOOL_DESCRIPTION = "Узнать погоду"
 TOOL_ARG_CITY = "Бостон"
 SCHEMA_DESCRIPTION = "Прогноз погоды"
+# Reasoning summaries come back in English, but quote a Russian prompt's wording.
+RIDDLE = (
+    "У Маши было 7 яблок, она отдала Пете половину и ещё пол-яблока. "
+    "Сколько яблок у неё осталось? Реши логическую задачу по шагам."
+)
 
 TOOLS = [
     {
@@ -53,44 +54,6 @@ MESSAGES = [
     {"role": "tool", "tool_call_id": "call_1", "content": "ясно"},
 ]
 
-USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
-
-CHAT_RESPONSE = {
-    "id": "chatcmpl-non-ascii",
-    "object": "chat.completion",
-    "created": 1,
-    "model": "gpt-4o-mini",
-    "choices": [
-        {
-            "index": 0,
-            "finish_reason": "stop",
-            "message": {"role": "assistant", "content": COMPLETION},
-        }
-    ],
-    "usage": USAGE,
-}
-
-COMPLETION_RESPONSE = {
-    "id": "cmpl-non-ascii",
-    "object": "text_completion",
-    "created": 1,
-    "model": "gpt-3.5-turbo-instruct",
-    "choices": [
-        {"index": 0, "text": COMPLETION, "finish_reason": "stop", "logprobs": None}
-    ],
-    "usage": USAGE,
-}
-
-EMBEDDINGS_RESPONSE = {
-    "object": "list",
-    "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
-    "model": "text-embedding-3-small",
-    "usage": {"prompt_tokens": 5, "total_tokens": 5},
-}
-
-
-REASONING_SUMMARY = "Пользователь спрашивает о погоде"
-
 RESPONSES_TOOLS = [
     {
         "type": "function",
@@ -104,94 +67,27 @@ RESPONSES_TOOLS = [
     }
 ]
 
-RESPONSES_RESPONSE = {
-    "id": "resp-non-ascii",
-    "object": "response",
-    "created_at": 1,
-    "status": "completed",
-    "model": "gpt-4o-mini",
-    "parallel_tool_calls": True,
-    "tool_choice": "auto",
-    "tools": RESPONSES_TOOLS,
-    "output": [
-        {
-            "id": "rs_1",
-            "type": "reasoning",
-            "summary": [{"type": "summary_text", "text": REASONING_SUMMARY}],
-        },
-        {
-            "id": "msg_1",
-            "type": "message",
-            "role": "assistant",
-            "status": "completed",
-            "content": [{"type": "output_text", "text": COMPLETION, "annotations": []}],
-        },
-    ],
-    "usage": {
-        "input_tokens": 10,
-        "output_tokens": 5,
-        "total_tokens": 15,
-        "input_tokens_details": {"cached_tokens": 0},
-        "output_tokens_details": {"reasoning_tokens": 0},
-    },
-}
+
+def _has_cyrillic(text):
+    return any("\u0400" <= char <= "\u04ff" for char in text)
 
 
-def _sse(chunks):
-    body = "".join(
-        f"data: {json.dumps(c, ensure_ascii=False)}\n\n" for c in chunks
-    ) + "data: [DONE]\n\n"
-    return body.encode("utf-8")
-
-
-STREAM_BODY = _sse(
-    [
-        {
-            "id": "chatcmpl-stream",
-            "object": "chat.completion.chunk",
-            "created": 1,
-            "model": "gpt-4o-mini",
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": {"role": "assistant", "content": COMPLETION},
-                    "finish_reason": None,
-                }
-            ],
-        },
-        {
-            "id": "chatcmpl-stream",
-            "object": "chat.completion.chunk",
-            "created": 1,
-            "model": "gpt-4o-mini",
-            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        },
-    ]
-)
-
-
-def _client(handler: Callable[[httpx.Request], httpx.Response]) -> openai.OpenAI:
-    # No network and no API key: only attribute serialization is under test.
-    return openai.OpenAI(
-        api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-
-
-@pytest.fixture
-def chat_client():
-    return _client(lambda request: httpx.Response(200, json=CHAT_RESPONSE))
+def _as_json_string(text):
+    # How the text appears inside the JSON attribute: newlines and quotes escaped, non-ASCII kept.
+    return json.dumps(text, ensure_ascii=False)[1:-1]
 
 
 def _assert_readable(attr_value, *expected):
     for text in expected:
-        assert text in attr_value
+        assert _has_cyrillic(text)
+        assert _as_json_string(text) in attr_value
     assert "\\u04" not in attr_value  # no escaped Cyrillic
     json.loads(attr_value)  # still valid JSON
 
 
-def test_chat_preserves_non_ascii(instrument_legacy, span_exporter, chat_client):
-    chat_client.chat.completions.create(
+@pytest.mark.vcr
+def test_chat_preserves_non_ascii(instrument_legacy, span_exporter, openai_client):
+    response = openai_client.chat.completions.create(
         model="gpt-4o-mini", messages=MESSAGES, tools=TOOLS
     )
 
@@ -199,36 +95,31 @@ def test_chat_preserves_non_ascii(instrument_legacy, span_exporter, chat_client)
 
     _assert_readable(attrs["gen_ai.input.messages"], PROMPT, TOOL_ARG_CITY)
     _assert_readable(attrs["gen_ai.tool.definitions"], TOOL_DESCRIPTION)
-    _assert_readable(attrs["gen_ai.output.messages"], COMPLETION)
+    _assert_readable(attrs["gen_ai.output.messages"], response.choices[0].message.content)
 
 
-def test_streaming_chat_preserves_non_ascii(instrument_legacy, span_exporter):
-    client = _client(
-        lambda request: httpx.Response(
-            200,
-            content=STREAM_BODY,
-            headers={"content-type": "text/event-stream"},
-        )
-    )
-
-    stream = client.chat.completions.create(
+@pytest.mark.vcr
+def test_streaming_chat_preserves_non_ascii(instrument_legacy, span_exporter, openai_client):
+    stream = openai_client.chat.completions.create(
         model="gpt-4o-mini",
         messages=[{"role": "user", "content": PROMPT}],
         stream=True,
     )
-    for _ in stream:
-        pass
+    completion = "".join(
+        chunk.choices[0].delta.content or "" for chunk in stream if chunk.choices
+    )
 
     attrs = span_exporter.get_finished_spans()[-1].attributes
 
     _assert_readable(attrs["gen_ai.input.messages"], PROMPT)
-    _assert_readable(attrs["gen_ai.output.messages"], COMPLETION)
+    _assert_readable(attrs["gen_ai.output.messages"], completion)
 
 
+@pytest.mark.vcr
 def test_response_format_schema_preserves_non_ascii(
-    instrument_legacy, span_exporter, chat_client
+    instrument_legacy, span_exporter, openai_client
 ):
-    chat_client.chat.completions.create(
+    openai_client.chat.completions.create(
         model="gpt-4o-mini",
         messages=[{"role": "user", "content": PROMPT}],
         response_format={
@@ -248,21 +139,19 @@ def test_response_format_schema_preserves_non_ascii(
     )
 
 
-def test_completions_preserve_non_ascii(instrument_legacy, span_exporter):
-    client = _client(lambda request: httpx.Response(200, json=COMPLETION_RESPONSE))
-
-    client.completions.create(model="gpt-3.5-turbo-instruct", prompt=PROMPT)
+@pytest.mark.vcr
+def test_completions_preserve_non_ascii(instrument_legacy, span_exporter, openai_client):
+    response = openai_client.completions.create(model="gpt-4o-mini", prompt=PROMPT, max_tokens=20)
 
     attrs = span_exporter.get_finished_spans()[-1].attributes
 
     _assert_readable(attrs["gen_ai.input.messages"], PROMPT)
-    _assert_readable(attrs["gen_ai.output.messages"], COMPLETION)
+    _assert_readable(attrs["gen_ai.output.messages"], response.choices[0].text)
 
 
-def test_embeddings_preserve_non_ascii(instrument_legacy, span_exporter):
-    client = _client(lambda request: httpx.Response(200, json=EMBEDDINGS_RESPONSE))
-
-    client.embeddings.create(
+@pytest.mark.vcr
+def test_embeddings_preserve_non_ascii(instrument_legacy, span_exporter, openai_client):
+    openai_client.embeddings.create(
         model="text-embedding-3-small", input=PROMPT, encoding_format="float"
     )
 
@@ -271,20 +160,37 @@ def test_embeddings_preserve_non_ascii(instrument_legacy, span_exporter):
     _assert_readable(attrs["gen_ai.input.messages"], PROMPT)
 
 
-def test_responses_preserve_non_ascii(instrument_legacy, span_exporter):
-    client = _client(lambda request: httpx.Response(200, json=RESPONSES_RESPONSE))
-
-    client.responses.create(
-        model="gpt-4o-mini",
-        input=[{"role": "user", "content": PROMPT}],
+@pytest.mark.vcr
+def test_responses_preserve_non_ascii(instrument_legacy, span_exporter, openai_client):
+    response = openai_client.responses.create(
+        model="gpt-5.4-mini",
+        input=[{"role": "user", "content": RIDDLE}],
         tools=RESPONSES_TOOLS,
+        # Answer in text so the output holds a message, not a tool call.
+        tool_choice="none",
+        reasoning={"effort": "high", "summary": "detailed"},
     )
+    summaries = [
+        part.text for item in response.output if item.type == "reasoning" for part in item.summary
+    ]
+    assert summaries, "the recorded response must carry a reasoning summary"
 
     attrs = span_exporter.get_finished_spans()[-1].attributes
 
-    _assert_readable(attrs["gen_ai.input.messages"], PROMPT)
+    _assert_readable(attrs["gen_ai.input.messages"], RIDDLE)
     _assert_readable(attrs["gen_ai.tool.definitions"], TOOL_DESCRIPTION)
-    _assert_readable(attrs["gen_ai.output.messages"], COMPLETION, REASONING_SUMMARY)
+    _assert_readable(attrs["gen_ai.output.messages"], response.output_text)
+    # The summary is JSON nested inside the output messages' JSON, so it is read back decoded;
+    # _assert_readable above already found no escaped Cyrillic anywhere in the attribute.
+    assert any(_has_cyrillic(summary) for summary in summaries)
+    recorded = [
+        block["text"]
+        for message in json.loads(attrs["gen_ai.output.messages"])
+        for part in message["parts"]
+        if part["type"] == "reasoning"
+        for block in json.loads(part["content"])
+    ]
+    assert recorded == summaries
 
 
 def test_no_bare_json_dumps_in_package():

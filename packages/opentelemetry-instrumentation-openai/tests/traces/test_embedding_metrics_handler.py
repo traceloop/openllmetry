@@ -5,7 +5,8 @@ from opentelemetry.instrumentation.openai.shared.embeddings_wrappers import _set
 
 @pytest.mark.vcr
 def test_set_embeddings_metrics_handles_none_values():
-    # Mock the necessary arguments
+    # Mocked: the API never reports prompt_tokens as None, so no recording can produce this usage;
+    # the MagicMocks stand in for the meters, not for a provider response.
     instance = MagicMock()
     token_counter = MagicMock()
     vector_size_counter = MagicMock()
