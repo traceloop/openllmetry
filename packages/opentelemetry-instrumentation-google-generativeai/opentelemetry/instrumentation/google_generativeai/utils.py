@@ -16,11 +16,16 @@ TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 _DEFAULT_PORTS = {"https": 443, "http": 80}
 
 
-def server_attributes(instance):
+def _get(options, name):
+    # Apps can pass options as a dict, and early google-genai 1.x releases kept them as one.
+    return options.get(name) if isinstance(options, dict) else getattr(options, name, None)
+
+
+def server_attributes(instance, config=None):
     """`server.address` / `server.port` of the API host that the wrapped resource calls."""
-    options = getattr(getattr(instance, "_api_client", None), "_http_options", None)
-    # A dict in early google-genai 1.x releases, an HttpOptions object since.
-    base_url = options.get("base_url") if isinstance(options, dict) else getattr(options, "base_url", None)
+    client_options = getattr(getattr(instance, "_api_client", None), "_http_options", None)
+    # The config of a single call can point it at another host.
+    base_url = _get(_get(config, "http_options"), "base_url") or _get(client_options, "base_url")
     try:
         url = urlsplit(str(base_url or ""))
         port = url.port or _DEFAULT_PORTS.get(url.scheme)

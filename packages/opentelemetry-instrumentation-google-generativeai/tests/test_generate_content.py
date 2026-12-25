@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from google import genai
+from google.genai import types
 from opentelemetry.instrumentation.google_generativeai.utils import server_attributes
 from opentelemetry.trace import StatusCode, SpanKind
 from opentelemetry.semconv_ai import (
@@ -392,6 +393,38 @@ def test_server_attributes_come_from_the_client_base_url(http_options, expected)
     client = genai.Client(api_key="test", http_options=http_options)
     assert server_attributes(client.models) == expected
     assert server_attributes(client.aio.models) == expected
+
+
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        ({"http_options": {"base_url": "http://localhost:8000"}}, {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000}),
+        (
+            types.GenerateContentConfig(http_options=types.HttpOptions(base_url="http://localhost:8000")),
+            {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000},
+        ),
+        ({"http_options": {"timeout": 1000}}, {SERVER_ADDRESS: "generativelanguage.googleapis.com", SERVER_PORT: 443}),
+        ({"temperature": 0.3}, {SERVER_ADDRESS: "generativelanguage.googleapis.com", SERVER_PORT: 443}),
+    ],
+)
+def test_server_attributes_prefer_the_base_url_of_the_call(config, expected):
+    client = genai.Client(api_key="test")
+    assert server_attributes(client.models, config) == expected
+
+
+@pytest.mark.parametrize("call", ["sync", "async"])
+def test_span_records_the_base_url_of_the_call(exporter, genai_client, call):
+    exporter.clear()
+    # Nothing listens on this port, so the call fails after the span has started.
+    config = {"http_options": {"base_url": "http://127.0.0.1:9", "timeout": 1000}}
+
+    with pytest.raises(Exception):
+        _generate(genai_client, call, config)
+
+    spans = [s for s in exporter.get_finished_spans() if s.name.startswith("generate_content ")]
+    assert len(spans) == 1
+    assert spans[0].attributes[SERVER_ADDRESS] == "127.0.0.1"
+    assert spans[0].attributes[SERVER_PORT] == 9
 
 
 def test_server_attributes_read_dict_http_options():

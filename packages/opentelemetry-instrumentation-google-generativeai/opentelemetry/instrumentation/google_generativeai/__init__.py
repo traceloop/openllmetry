@@ -254,7 +254,7 @@ async def _awrap(
             GenAIAttributes.GEN_AI_PROVIDER_NAME: _GCP_GEN_AI,
             GenAIAttributes.GEN_AI_OPERATION_NAME: _GEN_CONTENT,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: llm_model,
-            **server_attributes(instance),
+            **server_attributes(instance, kwargs.get("config")),
         },
     )
     start_time = time.perf_counter()
@@ -334,7 +334,7 @@ def _wrap(
             GenAIAttributes.GEN_AI_PROVIDER_NAME: _GCP_GEN_AI,
             GenAIAttributes.GEN_AI_OPERATION_NAME: _GEN_CONTENT,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: llm_model,
-            **server_attributes(instance),
+            **server_attributes(instance, kwargs.get("config")),
         },
     )
 

@@ -1,3 +1,4 @@
+import inspect
 import logging
 import os
 import traceback
@@ -14,6 +15,8 @@ _DEFAULT_PORTS = {"https": 443, "http": 80}
 
 def server_attributes(fn):
     """`server.address` / `server.port` of the endpoint that the client of the wrapped method calls."""
+    # botocore's Session.create_client(service_name=...) returns a client that is wrapped twice.
+    fn = inspect.unwrap(fn, stop=lambda f: hasattr(f, "__self__"))
     meta = getattr(getattr(fn, "__self__", None), "meta", None)
     base_url = getattr(meta, "endpoint_url", None)
     try:
