@@ -978,6 +978,12 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
             _safe_detach(name_token)
 
     @dont_throw
+    def on_function_tool_call_id(self, span, call_id: str) -> None:
+        """Correlate the tool execution span with the model's tool call."""
+        if (otel_span := self._otel_spans.get(span)) is not None:
+            otel_span.set_attribute(GenAIAttributes.GEN_AI_TOOL_CALL_ID, call_id)
+
+    @dont_throw
     def on_span_end(self, span):
         """Called when a span ends - finish OpenTelemetry span."""
         if not span or not hasattr(span, "span_data"):
