@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 
@@ -485,6 +486,46 @@ class TestRunLocallyEvaluatorErrors:
         assert len(results) == 1
         assert results[0].evaluations["broken-eval"] == "Error: evaluator boom"
 
+    @pytest.mark.anyio(backends=["asyncio"])
+    async def test_stop_on_error_cancels_blocked_rows_before_returning(self):
+        experiment = self._experiment()
+        experiment._datasets.get_version_jsonl = Mock(
+            return_value='{"columns":{}}\n{"input": "failing"}\n{"input": "blocked"}'
+        )
+        blocked_started = asyncio.Event()
+        blocked_cancelled = False
+
+        async def task(row):
+            nonlocal blocked_cancelled
+            if row["input"] == "blocked":
+                blocked_started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    blocked_cancelled = True
+                    raise
+            return {"output": "ok"}
+
+        async def failing_evaluator(**kwargs):
+            await blocked_started.wait()
+            raise RuntimeError("evaluator boom")
+
+        experiment._evaluator.run_experiment_evaluator = AsyncMock(side_effect=failing_evaluator)
+
+        results, errors = await experiment._run_locally(
+            task=task,
+            evaluators=["broken-eval"],
+            dataset_slug="test-dataset",
+            dataset_version="v1",
+            stop_on_error=True,
+        )
+
+        assert results == []
+        assert len(errors) == 1
+        assert "evaluator boom" in errors[0]
+        assert blocked_started.is_set()
+        assert blocked_cancelled is True
+
 
 class TestParseJsonlWarnings:
     def test_parse_jsonl_warns_with_skipped_count_and_line_numbers(self, experiment, caplog):
@@ -503,9 +544,7 @@ class TestParseJsonlWarnings:
         warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
         assert len(warnings) == 1
         message = warnings[0].getMessage()
-        assert "2" in message
-        assert "3" in message
-        assert "5" in message
+        assert message == "Skipped 2 malformed JSONL row(s) at line(s): 3, 5"
 
     def test_parse_jsonl_warning_lists_at_most_five_line_numbers(self, experiment, caplog):
         jsonl_data = "\n".join(['{"columns":{}}', "{bad", "{bad", "{bad", "{bad", "{bad", "{bad", '{"ok": true}'])
@@ -517,10 +556,19 @@ class TestParseJsonlWarnings:
         warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
         assert len(warnings) == 1
         message = warnings[0].getMessage()
-        assert "6" in message
-        for line_number in range(2, 7):
-            assert str(line_number) in message
+        assert message == "Skipped 6 malformed JSONL row(s) at line(s): 2, 3, 4, 5, 6, ..."
         assert "7" not in message
+
+    def test_parse_jsonl_line_numbers_preserve_leading_blank_lines(self, experiment, caplog):
+        jsonl_data = '\n{"columns":{}}\n{bad\n{"ok": true}'
+
+        with caplog.at_level(logging.WARNING):
+            result = experiment._parse_jsonl_to_rows(jsonl_data)
+
+        assert result == [{"ok": True}]
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert warnings[0].getMessage() == "Skipped 1 malformed JSONL row(s) at line(s): 3"
 
     def test_parse_jsonl_valid_rows_do_not_warn(self, experiment, caplog):
         with caplog.at_level(logging.WARNING):

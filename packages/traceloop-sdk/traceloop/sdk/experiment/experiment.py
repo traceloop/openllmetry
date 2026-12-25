@@ -257,18 +257,24 @@ class Experiment:
             await asyncio.gather(*tasks, return_exceptions=True)
             return [], []
 
-        for completed_task in asyncio.as_completed(tasks):
-            try:
-                result = await completed_task
-                if result.error:
-                    errors.append(result.error)
-                else:
-                    results.append(result)
-            except Exception as e:
-                error_msg = f"Task execution error: {str(e)}"
-                errors.append(error_msg)
-                if stop_on_error:
-                    break
+        try:
+            for completed_task in asyncio.as_completed(tasks):
+                try:
+                    result = await completed_task
+                    if result.error:
+                        errors.append(result.error)
+                    else:
+                        results.append(result)
+                except Exception as e:
+                    error_msg = f"Task execution error: {str(e)}"
+                    errors.append(error_msg)
+                    if stop_on_error:
+                        break
+        finally:
+            for row_task in tasks:
+                if not row_task.done():
+                    row_task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
         return results, errors
 
@@ -458,17 +464,19 @@ class Experiment:
     def _parse_jsonl_to_rows(self, jsonl_data: str) -> List[Dict[str, Any]]:
         """Parse JSONL string into list of {col_name: col_value} dictionaries"""
         rows = []
-        lines = jsonl_data.strip().split("\n")
+        raw_lines = jsonl_data.split("\n")
+        header_index = next((index for index, line in enumerate(raw_lines) if line.strip()), None)
         skipped_lines: List[int] = []
 
-        # Skip the first line (columns definition)
-        for line_number, line in enumerate(lines[1:], start=2):
-            if line.strip():
-                try:
-                    row_data = json.loads(line)
-                    rows.append(row_data)
-                except json.JSONDecodeError:
-                    skipped_lines.append(line_number)
+        # Skip the first non-blank line (columns definition); line numbers are physical 1-based lines.
+        if header_index is not None:
+            for line_number, line in enumerate(raw_lines[header_index + 1 :], start=header_index + 2):
+                if line.strip():
+                    try:
+                        row_data = json.loads(line)
+                        rows.append(row_data)
+                    except json.JSONDecodeError:
+                        skipped_lines.append(line_number)
 
         if skipped_lines:
             preview = ", ".join(str(line_number) for line_number in skipped_lines[:5])
