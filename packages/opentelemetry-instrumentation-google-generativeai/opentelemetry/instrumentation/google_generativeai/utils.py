@@ -15,10 +15,15 @@ TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
 _DEFAULT_PORTS = {"https": 443, "http": 80}
 
+# google-genai also takes these names for the keys of a dict.
+_CAMEL_CASE = {"http_options": "httpOptions", "base_url": "baseUrl"}
+
 
 def _get(options, name):
     # Apps can pass options as a dict, and early google-genai 1.x releases kept them as one.
-    return options.get(name) if isinstance(options, dict) else getattr(options, name, None)
+    if isinstance(options, dict):
+        return options.get(name) or options.get(_CAMEL_CASE[name])
+    return getattr(options, name, None)
 
 
 def server_attributes(instance, config=None):

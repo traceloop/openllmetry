@@ -399,6 +399,7 @@ def test_server_attributes_come_from_the_client_base_url(http_options, expected)
     "config, expected",
     [
         ({"http_options": {"base_url": "http://localhost:8000"}}, {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000}),
+        ({"httpOptions": {"baseUrl": "http://localhost:8000"}}, {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000}),
         (
             types.GenerateContentConfig(http_options=types.HttpOptions(base_url="http://localhost:8000")),
             {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000},
