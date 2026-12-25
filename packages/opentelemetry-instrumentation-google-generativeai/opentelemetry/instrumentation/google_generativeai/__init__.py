@@ -192,6 +192,26 @@ def _handle_response(span, response, llm_model, event_logger, token_histogram):
     set_model_response_attributes(span, response, llm_model, token_histogram)
 
 
+def _record_operation_duration(duration_histogram, start_time, llm_model, error_type=None):
+    if duration_histogram is None:
+        return
+
+    attributes = {
+        GenAIAttributes.GEN_AI_PROVIDER_NAME: _GCP_GEN_AI,
+        GenAIAttributes.GEN_AI_OPERATION_NAME: _GEN_CONTENT,
+        GenAIAttributes.GEN_AI_REQUEST_MODEL: llm_model,
+    }
+    if error_type is None:
+        attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = llm_model
+    else:
+        attributes[ERROR_TYPE] = error_type
+
+    try:
+        duration_histogram.record(time.perf_counter() - start_time, attributes=attributes)
+    except Exception:
+        logger.debug("Failed to record Google GenAI operation duration", exc_info=True)
+
+
 def _with_tracer_wrapper(func):
     """Helper for providing tracer for wrapper functions."""
 
@@ -260,23 +280,15 @@ async def _awrap(
     try:
         response = await wrapped(*args, **kwargs)
     except Exception as e:
-        span.set_attribute(ERROR_TYPE, type(e).__name__)
+        error_type = type(e).__name__
+        span.set_attribute(ERROR_TYPE, error_type)
         span.record_exception(e)
         span.set_status(StatusCode.ERROR)
         span.end()
-        raise e
+        _record_operation_duration(duration_histogram, start_time, llm_model, error_type)
+        raise
 
-    if duration_histogram:
-        duration = time.perf_counter() - start_time
-        duration_histogram.record(
-            duration,
-            attributes={
-                GenAIAttributes.GEN_AI_PROVIDER_NAME: _GCP_GEN_AI,
-                GenAIAttributes.GEN_AI_OPERATION_NAME: _GEN_CONTENT,
-                GenAIAttributes.GEN_AI_REQUEST_MODEL: llm_model,
-                GenAIAttributes.GEN_AI_RESPONSE_MODEL: llm_model,
-            },
-        )
+    _record_operation_duration(duration_histogram, start_time, llm_model)
     if response:
         if is_streaming_response(response):
             return _build_from_streaming_response(
@@ -340,23 +352,15 @@ def _wrap(
     try:
         response = wrapped(*args, **kwargs)
     except Exception as e:
-        span.set_attribute(ERROR_TYPE, type(e).__name__)
+        error_type = type(e).__name__
+        span.set_attribute(ERROR_TYPE, error_type)
         span.record_exception(e)
         span.set_status(StatusCode.ERROR)
         span.end()
-        raise e
+        _record_operation_duration(duration_histogram, start_time, llm_model, error_type)
+        raise
 
-    if duration_histogram:
-        duration = time.perf_counter() - start_time
-        duration_histogram.record(
-            duration,
-            attributes={
-                GenAIAttributes.GEN_AI_PROVIDER_NAME: _GCP_GEN_AI,
-                GenAIAttributes.GEN_AI_OPERATION_NAME: _GEN_CONTENT,
-                GenAIAttributes.GEN_AI_REQUEST_MODEL: llm_model,
-                GenAIAttributes.GEN_AI_RESPONSE_MODEL: llm_model,
-            },
-        )
+    _record_operation_duration(duration_histogram, start_time, llm_model)
     if response:
         if is_streaming_response(response):
             return _build_from_streaming_response(
