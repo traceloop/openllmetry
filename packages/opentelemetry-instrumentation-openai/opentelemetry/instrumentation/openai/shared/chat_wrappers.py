@@ -756,10 +756,7 @@ class ChatStream(ObjectProxy):
             if isinstance(e, StopIteration):
                 self._process_complete_response()
             else:
-                # Handle cleanup for other exceptions during stream iteration
-                self._ensure_cleanup()
-                if self._span and self._span.is_recording():
-                    self._span.set_status(Status(StatusCode.ERROR, str(e)))
+                self._handle_stream_error(e)
             raise
         else:
             self._process_item(chunk)
@@ -772,14 +769,25 @@ class ChatStream(ObjectProxy):
             if isinstance(e, StopAsyncIteration):
                 self._process_complete_response()
             else:
-                # Handle cleanup for other exceptions during stream iteration
-                self._ensure_cleanup()
-                if self._span and self._span.is_recording():
-                    self._span.set_status(Status(StatusCode.ERROR, str(e)))
+                self._handle_stream_error(e)
             raise
         else:
             self._process_item(chunk)
             return chunk
+
+    @dont_throw
+    def _handle_stream_error(self, error):
+        """Record an error raised while iterating the stream and close the span."""
+        with self._cleanup_lock:
+            if self._cleanup_completed:
+                return
+            self._record_partial_metrics(error=error)
+            if self._span and self._span.is_recording():
+                self._span.set_attribute(ERROR_TYPE, error.__class__.__name__)
+                self._span.record_exception(error)
+                self._span.set_status(Status(StatusCode.ERROR, str(error)))
+                self._span.end()
+            self._cleanup_completed = True
 
     def _process_item(self, item):
         self._span.add_event(
@@ -890,13 +898,16 @@ class ChatStream(ObjectProxy):
                     self._cleanup_completed = True
 
     @dont_throw
-    def _record_partial_metrics(self):
+    def _record_partial_metrics(self, error=None):
         """Record metrics based on available partial data"""
         # Always record duration if we have start time
         if self._start_time and isinstance(self._start_time, (float, int)) and self._duration_histogram:
             duration = time.time() - self._start_time
+            attributes = self._shared_attributes()
+            if error is not None:
+                attributes[ERROR_TYPE] = error.__class__.__name__
             self._duration_histogram.record(
-                duration, attributes=self._shared_attributes()
+                duration, attributes=attributes
             )
 
         # Record basic span attributes even without complete response
