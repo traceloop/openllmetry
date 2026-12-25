@@ -1351,6 +1351,12 @@ class TestConverseInputEdgeCases:
 class TestP1_1_SpanCreationTimeAttributes:
     """gen_ai.operation.name and gen_ai.provider.name must be passed to start_span()."""
 
+    @pytest.fixture(autouse=True)
+    def _active_instrumentation(self, monkeypatch):
+        import opentelemetry.instrumentation.bedrock as bedrock
+
+        monkeypatch.setattr(bedrock, "_bedrock_instrumented", True)
+
     def test_invoke_model_passes_attributes_at_span_creation(self):
         """_instrumented_model_invoke must pass provider/operation to start_as_current_span."""
         from opentelemetry.instrumentation.bedrock import _instrumented_model_invoke
