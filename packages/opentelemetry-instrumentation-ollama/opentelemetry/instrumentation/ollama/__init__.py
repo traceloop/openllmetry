@@ -87,6 +87,18 @@ def _sanitize_copy_messages(wrapped, instance, args, kwargs):
     return wrapped(sanitized)
 
 
+def _accumulate_chat_chunk(accumulated_response, chunk):
+    message = chunk.get("message") if hasattr(chunk, "get") else getattr(chunk, "message", None)
+    if not message:
+        return
+    content = message.get("content") if hasattr(message, "get") else getattr(message, "content", None)
+    if content:
+        accumulated_response["message"]["content"] += content
+    role = message.get("role") if hasattr(message, "get") else getattr(message, "role", None)
+    if role:
+        accumulated_response["message"]["role"] = role
+
+
 def _accumulate_streaming_response(
     span,
     event_logger,
@@ -120,10 +132,9 @@ def _accumulate_streaming_response(
             yield res
 
             if llm_request_type == LLMRequestTypeValues.CHAT:
-                accumulated_response["message"]["content"] += res["message"]["content"]
-                accumulated_response["message"]["role"] = res["message"]["role"]
+                _accumulate_chat_chunk(accumulated_response, res)
             elif llm_request_type == LLMRequestTypeValues.COMPLETION:
-                text = res.get("response", "")
+                text = res.get("response") or ""
                 accumulated_response["response"] += text
     except Exception as e:
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)
@@ -191,10 +202,9 @@ async def _aaccumulate_streaming_response(
             yield res
 
             if llm_request_type == LLMRequestTypeValues.CHAT:
-                accumulated_response["message"]["content"] += res["message"]["content"]
-                accumulated_response["message"]["role"] = res["message"]["role"]
+                _accumulate_chat_chunk(accumulated_response, res)
             elif llm_request_type == LLMRequestTypeValues.COMPLETION:
-                text = res.get("response", "")
+                text = res.get("response") or ""
                 accumulated_response["response"] += text
     except Exception as e:
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)

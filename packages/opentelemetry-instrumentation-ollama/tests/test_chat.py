@@ -826,3 +826,121 @@ def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_con
     else:
         assert log.log_record.body
         assert dict(log.log_record.body) == expected_content
+
+
+def test_ollama_chat_streaming_tool_only_chunk_sync(instrument_legacy, span_exporter):
+    import json
+
+    import httpx
+    import ollama
+
+    chunks = [
+        {
+            "model": "qwen3",
+            "message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {"function": {"name": "get_weather", "arguments": {"city": "London"}}}
+                ],
+            },
+            "done": False,
+        },
+        {
+            "model": "qwen3",
+            "message": {"role": "assistant", "content": None},
+            "done": False,
+        },
+        {
+            "model": "qwen3",
+            "message": {"role": "assistant", "content": "Sunny"},
+            "done": True,
+        },
+    ]
+    wire_response = "\n".join(json.dumps(chunk) for chunk in chunks)
+
+    def reply(request):
+        assert request.url.path == "/api/chat"
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/x-ndjson"},
+            text=wire_response,
+        )
+
+    client = ollama.Client(
+        host="http://ollama.test",
+        transport=httpx.MockTransport(reply),
+        trust_env=False,
+    )
+    received = [
+        chunk.message.content
+        for chunk in client.chat(
+            model="qwen3",
+            messages=[{"role": "user", "content": "Weather?"}],
+            stream=True,
+        )
+    ]
+
+    assert received == [None, None, "Sunny"]
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    ollama_span = spans[0]
+    assert ollama_span.name == "ollama.chat"
+    assert ollama_span.attributes[f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content"] == "Sunny"
+    assert ollama_span.attributes[f"{GenAIAttributes.GEN_AI_COMPLETION}.0.role"] == "assistant"
+
+
+@pytest.mark.asyncio
+async def test_ollama_chat_streaming_tool_only_chunk_async(instrument_legacy, span_exporter):
+    import json
+
+    import httpx
+    import ollama
+
+    chunks = [
+        {
+            "model": "qwen3",
+            "message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {"function": {"name": "get_weather", "arguments": {"city": "London"}}}
+                ],
+            },
+            "done": False,
+        },
+        {
+            "model": "qwen3",
+            "message": {"role": "assistant", "content": "Sunny"},
+            "done": True,
+        },
+    ]
+    wire_response = "\n".join(json.dumps(chunk) for chunk in chunks)
+
+    def reply(request):
+        assert request.url.path == "/api/chat"
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/x-ndjson"},
+            text=wire_response,
+        )
+
+    client = ollama.AsyncClient(
+        host="http://ollama.test",
+        transport=httpx.MockTransport(reply),
+        trust_env=False,
+    )
+    stream = await client.chat(
+        model="qwen3",
+        messages=[{"role": "user", "content": "Weather?"}],
+        stream=True,
+    )
+    received = [chunk.message.content async for chunk in stream]
+
+    assert received == [None, "Sunny"]
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    ollama_span = spans[0]
+    assert ollama_span.name == "ollama.chat"
+    assert ollama_span.attributes[f"{GenAIAttributes.GEN_AI_COMPLETION}.0.content"] == "Sunny"
+    assert ollama_span.attributes[f"{GenAIAttributes.GEN_AI_COMPLETION}.0.role"] == "assistant"
