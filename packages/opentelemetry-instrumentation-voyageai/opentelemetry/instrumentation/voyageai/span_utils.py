@@ -86,7 +86,7 @@ def set_span_request_attributes(span, kwargs):
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("model"))
     # Voyage AI specific: top_k for rerank
-    if kwargs.get("top_k"):
+    if kwargs.get("top_k") is not None:
         _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, kwargs.get("top_k"))
 
 
@@ -98,7 +98,7 @@ def set_span_response_attributes(span, operation_name, response):
     # Access total_tokens directly from the response object
     # Voyage AI SDK provides this as a direct attribute
     total_tokens = getattr(response, "total_tokens", None)
-    if total_tokens:
+    if total_tokens is not None:
         _set_span_attribute(
             span,
             GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS,
