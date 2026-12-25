@@ -1,3 +1,4 @@
+import logging
 import re
 
 import pytest
@@ -425,3 +426,105 @@ class TestGeneratedExperimentSlug:
         assert re.fullmatch(r"exp-[a-z0-9]{11}", slug), slug
         assert experiment._init_experiment.call_args.args[0] == slug
         assert experiment._create_task.call_args.kwargs["experiment_slug"] == slug
+
+
+class TestRunLocallyEvaluatorErrors:
+    @staticmethod
+    def _experiment():
+        mock_http_client = Mock(spec=HTTPClient)
+        mock_http_client.base_url = "https://api.example.com"
+        experiment = Experiment(mock_http_client, Mock(), "test-exp")
+        mock_experiment_response = Mock()
+        mock_experiment_response.run.id = "run-123"
+        mock_experiment_response.experiment.id = "exp-456"
+        experiment._init_experiment = Mock(return_value=mock_experiment_response)
+        experiment._create_task = Mock(return_value=Mock(id="task-1"))
+        experiment._datasets.get_version_jsonl = Mock(
+            return_value='{"columns":{}}\n{"input": "test"}'
+        )
+        experiment._evaluator.run_experiment_evaluator = AsyncMock(
+            side_effect=RuntimeError("evaluator boom")
+        )
+        return experiment
+
+    @pytest.mark.anyio(backends=["asyncio"])
+    async def test_evaluator_failure_honours_stop_on_error(self):
+        experiment = self._experiment()
+
+        async def task(row):
+            return {"output": "ok"}
+
+        results, errors = await experiment._run_locally(
+            task=task,
+            evaluators=["broken-eval"],
+            dataset_slug="test-dataset",
+            dataset_version="v1",
+            stop_on_error=True,
+        )
+
+        assert results == []
+        assert len(errors) == 1
+        assert "evaluator boom" in errors[0]
+
+    @pytest.mark.anyio(backends=["asyncio"])
+    async def test_evaluator_failure_without_stop_on_error_keeps_error_value(self):
+        experiment = self._experiment()
+
+        async def task(row):
+            return {"output": "ok"}
+
+        results, errors = await experiment._run_locally(
+            task=task,
+            evaluators=["broken-eval"],
+            dataset_slug="test-dataset",
+            dataset_version="v1",
+            stop_on_error=False,
+        )
+
+        assert len(errors) == 0
+        assert len(results) == 1
+        assert results[0].evaluations["broken-eval"] == "Error: evaluator boom"
+
+
+class TestParseJsonlWarnings:
+    def test_parse_jsonl_warns_with_skipped_count_and_line_numbers(self, experiment, caplog):
+        jsonl_data = (
+            '{"columns":{}}\n'
+            '{"name": "John"}\n'
+            "invalid json line\n"
+            '{"name": "Alice"}\n'
+            "{broken json\n"
+        )
+
+        with caplog.at_level(logging.WARNING):
+            result = experiment._parse_jsonl_to_rows(jsonl_data)
+
+        assert result == [{"name": "John"}, {"name": "Alice"}]
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert "2" in message
+        assert "3" in message
+        assert "5" in message
+
+    def test_parse_jsonl_warning_lists_at_most_five_line_numbers(self, experiment, caplog):
+        jsonl_data = "\n".join(['{"columns":{}}', "{bad", "{bad", "{bad", "{bad", "{bad", "{bad", '{"ok": true}'])
+
+        with caplog.at_level(logging.WARNING):
+            result = experiment._parse_jsonl_to_rows(jsonl_data)
+
+        assert result == [{"ok": True}]
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert "6" in message
+        for line_number in range(2, 7):
+            assert str(line_number) in message
+        assert "7" not in message
+
+    def test_parse_jsonl_valid_rows_do_not_warn(self, experiment, caplog):
+        with caplog.at_level(logging.WARNING):
+            result = experiment._parse_jsonl_to_rows('{"columns":{}}\n{"ok": true}')
+
+        assert result == [{"ok": True}]
+        assert [record for record in caplog.records if record.levelno == logging.WARNING] == []

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 from typing import Any, List, Callable, Optional, Tuple, Dict, Awaitable, Union
 from traceloop.sdk.client.http import HTTPClient
@@ -25,6 +26,8 @@ from cuid2 import Cuid
 # The backend keys experiment runs by this slug. The old call was
 # str(cuid.cuid())[:11], so the generated part stays 11 characters wide.
 _EXPERIMENT_SLUG_CUID = Cuid(length=11)
+
+logger = logging.getLogger(__name__)
 
 
 class Experiment:
@@ -222,6 +225,8 @@ class Experiment:
                                 eval_results[evaluator_slug] = msg
 
                         except Exception as e:
+                            if stop_on_error:
+                                raise e
                             error_msg = f"Error: {str(e)}"
                             eval_results[evaluator_slug] = error_msg
                             # Log the error so user can see it
@@ -454,16 +459,26 @@ class Experiment:
         """Parse JSONL string into list of {col_name: col_value} dictionaries"""
         rows = []
         lines = jsonl_data.strip().split("\n")
+        skipped_lines: List[int] = []
 
         # Skip the first line (columns definition)
-        for line in lines[1:]:
+        for line_number, line in enumerate(lines[1:], start=2):
             if line.strip():
                 try:
                     row_data = json.loads(line)
                     rows.append(row_data)
                 except json.JSONDecodeError:
-                    # Skip invalid JSON lines
-                    continue
+                    skipped_lines.append(line_number)
+
+        if skipped_lines:
+            preview = ", ".join(str(line_number) for line_number in skipped_lines[:5])
+            if len(skipped_lines) > 5:
+                preview += ", ..."
+            logger.warning(
+                "Skipped %d malformed JSONL row(s) at line(s): %s",
+                len(skipped_lines),
+                preview,
+            )
 
         return rows
 
