@@ -127,6 +127,8 @@ WRAPPED_METHODS = [
     },
 ]
 
+_bedrock_instrumented = False
+
 def _span_name(operation_name, model):
     """Build span name per OTel semconv: '{operation_name} {model}'."""
     return f"{operation_name} {model}" if model else operation_name
@@ -174,7 +176,7 @@ def _wrap(
     kwargs,
 ):
     """Instruments and calls every function defined in TO_WRAP."""
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or not _bedrock_instrumented:
         return wrapped(*args, **kwargs)
 
     if kwargs.get("service_name") == "bedrock-runtime":
@@ -221,6 +223,8 @@ def _wrap(
 def _instrumented_model_invoke(fn, tracer, metric_params, event_logger):
     @wraps(fn)
     def with_instrumentation(*args, **kwargs):
+        if not _bedrock_instrumented:
+            return fn(*args, **kwargs)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return fn(*args, **kwargs)
 
@@ -254,6 +258,8 @@ def _instrumented_model_invoke_with_response_stream(
 ):
     @wraps(fn)
     def with_instrumentation(*args, **kwargs):
+        if not _bedrock_instrumented:
+            return fn(*args, **kwargs)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return fn(*args, **kwargs)
 
@@ -292,6 +298,8 @@ def _instrumented_converse(fn, tracer, metric_params, event_logger):
     # for the request/response format
     @wraps(fn)
     def with_instrumentation(*args, **kwargs):
+        if not _bedrock_instrumented:
+            return fn(*args, **kwargs)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return fn(*args, **kwargs)
 
@@ -324,6 +332,8 @@ def _instrumented_converse(fn, tracer, metric_params, event_logger):
 def _instrumented_converse_stream(fn, tracer, metric_params, event_logger):
     @wraps(fn)
     def with_instrumentation(*args, **kwargs):
+        if not _bedrock_instrumented:
+            return fn(*args, **kwargs)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return fn(*args, **kwargs)
 
@@ -357,6 +367,8 @@ def _instrumented_converse_stream(fn, tracer, metric_params, event_logger):
 def _instrumented_async_model_invoke(fn, tracer, metric_params, event_logger):
     @wraps(fn)
     async def with_instrumentation(*args, **kwargs):
+        if not _bedrock_instrumented:
+            return await fn(*args, **kwargs)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return await fn(*args, **kwargs)
 
@@ -383,6 +395,8 @@ def _instrumented_async_model_invoke_with_response_stream(
 ):
     @wraps(fn)
     async def with_instrumentation(*args, **kwargs):
+        if not _bedrock_instrumented:
+            return await fn(*args, **kwargs)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return await fn(*args, **kwargs)
 
@@ -411,6 +425,8 @@ def _instrumented_async_model_invoke_with_response_stream(
 def _instrumented_async_converse(fn, tracer, metric_params, event_logger):
     @wraps(fn)
     async def with_instrumentation(*args, **kwargs):
+        if not _bedrock_instrumented:
+            return await fn(*args, **kwargs)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return await fn(*args, **kwargs)
 
@@ -436,6 +452,8 @@ def _instrumented_async_converse(fn, tracer, metric_params, event_logger):
 def _instrumented_async_converse_stream(fn, tracer, metric_params, event_logger):
     @wraps(fn)
     async def with_instrumentation(*args, **kwargs):
+        if not _bedrock_instrumented:
+            return await fn(*args, **kwargs)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return await fn(*args, **kwargs)
 
@@ -471,6 +489,8 @@ class _InstrumentedClientContext:
 
     async def __aenter__(self):
         client = await self._inner_ctx.__aenter__()
+        if not _bedrock_instrumented:
+            return client
         try:
             client.invoke_model = _instrumented_async_model_invoke(
                 client.invoke_model, self._tracer, self._metric_params, self._event_logger
@@ -508,7 +528,7 @@ def _wrap_async_factory(tracer, metric_params, event_logger, to_wrap):
     """Wrapper for aiobotocore's AioSession.create_client (sync, returns async ctx mgr)."""
 
     def wrapper(wrapped, instance, args, kwargs):
-        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or not _bedrock_instrumented:
             return wrapped(*args, **kwargs)
 
         ctx = wrapped(*args, **kwargs)
@@ -1204,6 +1224,8 @@ class BedrockInstrumentor(BaseInstrumentor):
         return _instruments
 
     def _instrument(self, **kwargs):
+        global _bedrock_instrumented
+        _bedrock_instrumented = True
         tracer_provider = kwargs.get("tracer_provider")
         tracer = get_tracer(__name__, __version__, tracer_provider)
 
@@ -1286,6 +1308,8 @@ class BedrockInstrumentor(BaseInstrumentor):
                 pass
 
     def _uninstrument(self, **kwargs):
+        global _bedrock_instrumented
+        _bedrock_instrumented = False
         for wrapped_method in WRAPPED_METHODS:
             wrap_package = wrapped_method.get("package")
             wrap_object = wrapped_method.get("object")
