@@ -135,7 +135,8 @@ async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_ty
     if final_response.get("error"):
         span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
         span.record_exception(final_response.get("error"))
-    span.end()
+    else:
+        span.end()
 
 
 # accumulated items are passed in by reference
