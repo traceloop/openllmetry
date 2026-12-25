@@ -2,6 +2,7 @@
 
 import json
 import logging
+from contextlib import aclosing
 from opentelemetry import context as context_api
 from opentelemetry import trace
 from opentelemetry.trace import Tracer, Span, SpanKind, Status, StatusCode
@@ -29,7 +30,7 @@ LANGGRAPH_FIRST_CHILD_PENDING_KEY = "langgraph_first_child_pending"
 
 
 def _safe_detach_context(token) -> None:
-    """Detach tokens that may be finalized in a copied async context."""
+    """Detach tokens that may be finalized in a different (copied) context."""
     from opentelemetry.context import _RUNTIME_CONTEXT
 
     try:
@@ -161,14 +162,17 @@ def create_graph_invocation_wrapper(tracer: Tracer, is_async: bool = False):
         try:
             for item in wrapped(*args, **kwargs):
                 yield item
+        except GeneratorExit:
+            # The caller stopped consuming the stream early; this is not an error.
+            raise
         except BaseException as e:
             graph_span.set_status(Status(StatusCode.ERROR, str(e)))
             graph_span.record_exception(e)
             raise
         finally:
             graph_span.end()
-            context_api.detach(graph_span_ctx)
-            context_api.detach(langgraph_ctx)
+            _safe_detach_context(graph_span_ctx)
+            _safe_detach_context(langgraph_ctx)
 
     async def async_wrapper(wrapped, instance, args, kwargs):
         """Wrapper for Pregel.astream - yields from the async generator while managing span lifecycle."""
@@ -201,9 +205,15 @@ def create_graph_invocation_wrapper(tracer: Tracer, is_async: bool = False):
         graph_span_ctx = context_api.attach(ctx_with_span)
 
         try:
-            async for item in wrapped(*args, **kwargs):
-                yield item
-        except Exception as e:
+            # Unlike sync generators, an abandoned async generator is not closed right away.
+            # Close it here so the graph finishes its cleanup before its parent span ends.
+            async with aclosing(wrapped(*args, **kwargs)) as stream:
+                async for item in stream:
+                    yield item
+        except GeneratorExit:
+            # The caller stopped consuming the stream early; this is not an error.
+            raise
+        except BaseException as e:
             graph_span.set_status(Status(StatusCode.ERROR, str(e)))
             graph_span.record_exception(e)
             raise

@@ -177,6 +177,154 @@ async def test_langgraph_astream_early_return_is_not_error(
     assert "Failed to detach context" not in caplog.messages
 
 
+def test_langgraph_stream_early_return_is_not_error(
+    instrument_legacy, span_exporter, caplog
+):
+    class State(TypedDict):
+        value: int
+
+    def first(state: State):
+        return {"value": state["value"] + 1}
+
+    def second(state: State):
+        return {"value": state["value"] + 1}
+
+    workflow = StateGraph(State)
+    workflow.add_node("first", first)
+    workflow.add_node("second", second)
+    workflow.set_entry_point("first")
+    workflow.add_edge("first", "second")
+    graph = workflow.compile()
+
+    stream = graph.stream({"value": 0})
+    assert next(stream) == {"first": {"value": 1}}
+    # Same signal the generator receives when a caller breaks out of the loop
+    stream.close()
+
+    spans = span_exporter.get_finished_spans()
+    workflow_span = next(span for span in spans if span.name == "LangGraph.workflow")
+    graph_span = next(span for span in spans if span.name == "invoke_agent LangGraph")
+
+    assert workflow_span.status.status_code is StatusCode.UNSET
+    assert graph_span.status.status_code is StatusCode.UNSET
+    assert all(event.name != "exception" for event in workflow_span.events)
+    assert all(event.name != "exception" for event in graph_span.events)
+    assert "Failed to detach context" not in caplog.messages
+
+
+def test_langgraph_stream_closed_in_another_context_does_not_log(
+    instrument_legacy, span_exporter, caplog
+):
+    from contextvars import copy_context
+
+    class State(TypedDict):
+        value: int
+
+    def increment(state: State):
+        return {"value": state["value"] + 1}
+
+    workflow = StateGraph(State)
+    workflow.add_node("first", increment)
+    workflow.add_node("second", increment)
+    workflow.set_entry_point("first")
+    workflow.add_edge("first", "second")
+    graph = workflow.compile()
+
+    # Web frameworks may run each step of a sync generator in its own copied context
+    stream = graph.stream({"value": 0})
+    assert copy_context().run(next, stream) == {"first": {"value": 1}}
+    copy_context().run(stream.close)
+
+    spans = span_exporter.get_finished_spans()
+    graph_span = next(span for span in spans if span.name == "invoke_agent LangGraph")
+
+    assert graph_span.status.status_code is StatusCode.UNSET
+    assert "Failed to detach context" not in caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_langgraph_astream_aclose_waits_for_graph_cleanup(
+    instrument_legacy, span_exporter
+):
+    import asyncio
+
+    class State(TypedDict):
+        value: int
+
+    slow_started = asyncio.Event()
+    slow_cancelled = False
+
+    async def fast(_state: State):
+        await slow_started.wait()
+        return {"value": 1}
+
+    async def slow(_state: State):
+        nonlocal slow_cancelled
+        slow_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            slow_cancelled = True
+            raise
+
+    workflow = StateGraph(State)
+    workflow.add_node("fast", fast)
+    workflow.add_node("slow", slow)
+    workflow.set_conditional_entry_point(
+        lambda _state: ["fast", "slow"], ["fast", "slow"]
+    )
+    graph = workflow.compile()
+
+    stream = graph.astream({"value": 0})
+    assert await asyncio.wait_for(anext(stream), timeout=5) == {"fast": {"value": 1}}
+    await stream.aclose()
+
+    # As without instrumentation, nothing is left running once aclose() returns
+    assert slow_cancelled
+    spans = span_exporter.get_finished_spans()
+    workflow_span = next(span for span in spans if span.name == "LangGraph.workflow")
+    graph_span = next(span for span in spans if span.name == "invoke_agent LangGraph")
+    assert workflow_span.status.status_code is StatusCode.UNSET
+    assert graph_span.status.status_code is StatusCode.UNSET
+    assert workflow_span.end_time <= graph_span.end_time
+
+
+@pytest.mark.asyncio
+async def test_langgraph_ainvoke_cancellation_is_recorded(
+    instrument_legacy, span_exporter
+):
+    import asyncio
+
+    class State(TypedDict):
+        value: int
+
+    node_started = asyncio.Event()
+
+    async def wait_forever(_state: State):
+        node_started.set()
+        await asyncio.Event().wait()
+
+    workflow = StateGraph(State)
+    workflow.add_node("wait_forever", wait_forever)
+    workflow.set_entry_point("wait_forever")
+    graph = workflow.compile()
+
+    task = asyncio.create_task(graph.ainvoke({"value": 0}))
+    await asyncio.wait_for(node_started.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    spans = span_exporter.get_finished_spans()
+    workflow_span = next(span for span in spans if span.name == "LangGraph.workflow")
+    graph_span = next(span for span in spans if span.name == "invoke_agent LangGraph")
+
+    assert workflow_span.status.status_code is StatusCode.ERROR
+    assert graph_span.status.status_code is StatusCode.ERROR
+    assert any(event.name == "exception" for event in workflow_span.events)
+    assert any(event.name == "exception" for event in graph_span.events)
+
+
 @pytest.mark.asyncio
 async def test_langgraph_astream_error_is_recorded(instrument_legacy, span_exporter):
     class State(TypedDict):
