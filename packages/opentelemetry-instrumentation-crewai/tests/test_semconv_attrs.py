@@ -346,6 +346,17 @@ class TestWrapAgentExecuteTask:
         wrap_agent_execute_task(tracer, None, None)(mock_wrapped, instance, [], {})
         assert span_attrs(exporter).get("gen_ai.agent.id") == "agent-uuid-123"
 
+    def test_zero_token_usage_is_recorded(self, tracer, exporter):
+        instance = make_agent_instance()
+        instance._token_process.get_summary.return_value = MagicMock(
+            prompt_tokens=0, completion_tokens=0
+        )
+        mock_wrapped = MagicMock(return_value="done")
+        wrap_agent_execute_task(tracer, None, None)(mock_wrapped, instance, [], {})
+        attrs = span_attrs(exporter)
+        assert attrs.get("gen_ai.usage.input_tokens") == 0
+        assert attrs.get("gen_ai.usage.output_tokens") == 0
+
     def test_error_sets_error_status(self, tracer, exporter):
         from opentelemetry.trace import StatusCode
         instance = make_agent_instance()
