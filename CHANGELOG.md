@@ -1,3 +1,73 @@
+## v0.64.2 (2026-12-22)
+
+### Fix
+
+- **instrumentation**: support opentelemetry-api 1.46 logs API location (#4975)
+- **writer**: record error.type on failed spans (#4873)
+- **sagemaker**: end the stream span on early exit or a mid-stream error (#4652)
+- **anthropic**: record the structured output schema from output_config (#4794)
+- **openai**: redact credential headers before recording gen_ai.headers (#4843)
+- **cohere**: handle None token counters and embedding choice events (#4515)
+- **litellm**: tag token usage with gen_ai.token.type (#4533)
+- **litellm**: record seed, stop sequences and penalty request attributes (#4607)
+- **google-generativeai**: record error.type on failed spans (#4879)
+- **cohere**: record error.type on failed spans (#4874)
+- **voyageai**: record error.type on failed spans (#4880)
+- **milvus**: capture span attributes for positionally-passed arguments (#4707)
+- **lancedb**: capture span attributes for positionally-passed arguments (#4695)
+- **voyageai**: capture span attributes for positionally-passed arguments (#4694)
+- **litellm**: normalize the remaining LiteLLM provider prefixes to OTel gen_ai.provider.name values (#4407)
+- **sagemaker**: set gen_ai.provider.name on sagemaker spans (#4847)
+- **bedrock**: keep tool calls and finish reason on streamed Nova invoke_model (#4631)
+- **openai**: record request seed, stop sequences and output type on chat spans (#4859)
+- **anthropic**: strip NotGiven/Omit sentinels from request kwargs before telemetry (#4862)
+
+## v0.64.1 (2026-12-14)
+
+### Fix
+
+- **sdk**: do not mutate the caller's resource_attributes (#4878)
+- **anthropic**: keep stream finish_reasons when the response has no content blocks (#4861)
+- **mcp**: record every content block on the mcp client tool span (#4860)
+- **anthropic**: stop tracing cached raw/streaming accessors after uninstrument (#4864)
+- **openai**: honour language-model suppression key in responses wrappers (#4865)
+- **openai**: use call_id as the Responses tool call id (#4632)
+- **mistralai**: record gen_ai.response.finish_reasons and request parameters on chat spans (#4742)
+- **mistralai**: keep streams usable as context managers (#4510)
+- **mistralai**: record prompts passed as plain dict messages (#4509)
+- **sdk**: support opentelemetry-sdk 1.46 logs API (#4825)
+- **transformers**: import LogRecord from the public logs API for SDK 1.46 (#4821)
+
+## v0.64.0 (2026-12-10)
+
+### Feat
+
+- **together**: instrument streaming responses (#4772)
+- **together**: support together SDK 2.x/3.x, async clients and OTel GenAI semconv (#4751)
+
+### Fix
+
+- **openai-agents**: emit one assistant output message per response (#3351)
+- **openai**: keep input messages on base64 image prompts without an uploader (#4774)
+- **openai**: record metrics for background responses on retrieve and cancel (#4734)
+- **sdk**: raise on failed dataset row and column delete and keep local state (#4775)
+- **openai**: keep generator messages and tools intact in chat requests (#4806)
+- **sdk**: drop or convert non-scalar association properties on metrics (#4805)
+- **sdk**: stop agent names leaking from sync generator @agents (#4777)
+- **google-generativeai**: record request params, system instruction, tools and response schema from config (#4758)
+- **sdk**: remove pydantic v2 deprecation warnings in prompts (#4755)
+- **mcp**: inject traceparent into request _meta when it is absent (#4757)
+- **sdk**: treat TRACELOOP_TRACING_ENABLED=false like enabled=False in init (#4756)
+- **mcp**: mark object-shaped mcp error results as errors in stream writer (#4746)
+- **semconv**: restore cache token compatibility aliases on SpanAttributes (#4667)
+- **sdk**: stop decorator input/output serialization errors crashing functions (#4776)
+- **google-generativeai**: record input messages for tuple, Content and dict contents (#4773)
+- **openai**: return unparseable raw responses untraced instead of raising (#4754)
+- **anthropic**: end span with error status when a sync anthropic stream fails (#4752)
+- **mcp**: keep fastmcp client-only imports working when instrumented (#4753)
+- **traceloop-sdk**: restore gen_ai.client.operation.duration histogram view (#4706)
+- **openai**: record duration and token metrics for responses create and parse (#4713)
+
 ## v0.63.1 (2026-11-16)
 
 ### Fix

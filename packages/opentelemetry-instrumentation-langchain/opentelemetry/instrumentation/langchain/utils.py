@@ -7,7 +7,7 @@ import os
 import traceback
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger
+from opentelemetry.instrumentation.langchain._logs_compat import Logger
 from opentelemetry.instrumentation.langchain.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,

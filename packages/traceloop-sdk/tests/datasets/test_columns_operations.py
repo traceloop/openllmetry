@@ -1,6 +1,48 @@
 import pytest
 import tempfile
 import os
+from unittest.mock import patch
+
+from traceloop.sdk.client.http import HTTPClient
+from traceloop.sdk.datasets.column import Column
+from traceloop.sdk.datasets.dataset import Dataset
+from traceloop.sdk.datasets.model import ColumnType
+from traceloop.sdk.datasets.row import Row
+
+
+@pytest.fixture
+def local_dataset():
+    http = HTTPClient("https://example.invalid", "test", "1.0.0")
+    dataset = Dataset(http)
+    dataset.slug = "evaluation"
+    row = Row(http, dataset, "row-1", {"question": "What is 2 + 2?"})
+    column = Column(http, dataset, "question", "Question", ColumnType.STRING)
+    dataset.rows = [row]
+    dataset.columns = [column]
+    return dataset, column, row
+
+
+def test_column_delete_failure_keeps_local_state(local_dataset):
+    dataset, column, row = local_dataset
+
+    with patch.object(HTTPClient, "delete", return_value=False):
+        with pytest.raises(Exception, match="Failed to delete column"):
+            column.delete()
+
+    assert column.deleted is False
+    assert column in dataset.columns
+    assert row.values == {"question": "What is 2 + 2?"}
+
+
+def test_column_delete_success_removes_local_state(local_dataset):
+    dataset, column, row = local_dataset
+
+    with patch.object(HTTPClient, "delete", return_value=True):
+        column.delete()
+
+    assert column.deleted is True
+    assert column not in dataset.columns
+    assert "question" not in row.values
 
 
 @pytest.mark.vcr
