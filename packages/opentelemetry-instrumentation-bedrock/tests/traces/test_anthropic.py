@@ -767,6 +767,62 @@ def test_anthropic_3_completion_string_content_with_events_with_no_content(
 
 
 @pytest.mark.vcr
+def test_anthropic_global_cross_region(
+    instrument_legacy, brt, span_exporter, log_exporter
+):
+    body = json.dumps(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Tell me a joke about opentelemetry"},
+                    ],
+                }
+            ],
+            "max_tokens": 200,
+            "temperature": 0.5,
+            "anthropic_version": "bedrock-2023-05-31",
+        }
+    )
+
+    response = brt.invoke_model(
+        body=body,
+        modelId="global.anthropic.claude-sonnet-4-20250514-v1:0",
+        accept="application/json",
+        contentType="application/json",
+    )
+
+    json.loads(response.get("body").read())
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+
+    anthropic_span = spans[0]
+    assert anthropic_span.name == "chat claude-sonnet-4-20250514-v1:0"
+    assert (
+        anthropic_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL]
+        == "claude-sonnet-4-20250514-v1:0"
+    )
+    assert anthropic_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+
+    input_messages = json.loads(
+        anthropic_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES]
+    )
+    assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
+
+    output_messages = json.loads(
+        anthropic_span.attributes.get(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
+    )
+    assert output_messages[0]["parts"][0]["content"] is not None
+    assert output_messages[0]["finish_reason"] == "stop"
+    assert anthropic_span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop",)
+
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 0
+
+
+@pytest.mark.vcr
 def test_anthropic_cross_region(instrument_legacy, brt, span_exporter, log_exporter):
     inference_config = {"temperature": 0.5}
     messages = [
