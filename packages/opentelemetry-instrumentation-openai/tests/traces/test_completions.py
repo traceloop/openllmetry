@@ -510,7 +510,7 @@ def test_completion_streaming_event_failure_does_not_affect_app(
 
     spans = span_exporter.get_finished_spans()
     assert [span.name for span in spans] == ["openai.completion"]
-    assert spans[0].status.status_code == StatusCode.OK
+    assert spans[0].status.status_code == StatusCode.UNSET
 
 
 @pytest.mark.vcr
@@ -726,7 +726,7 @@ async def test_async_completion_streaming_event_failure_does_not_affect_app(
 
     spans = span_exporter.get_finished_spans()
     assert [span.name for span in spans] == ["openai.completion"]
-    assert spans[0].status.status_code == StatusCode.OK
+    assert spans[0].status.status_code == StatusCode.UNSET
 
 
 @pytest.mark.vcr

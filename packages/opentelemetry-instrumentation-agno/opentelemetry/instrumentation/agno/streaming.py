@@ -47,7 +47,7 @@ class AgnoAsyncStream(ObjectProxy):
                     return
                 yield event
         finally:
-            self._complete_instrumentation(finished=False)
+            self._complete_instrumentation()
 
     async def aclose(self):
         """Close the wrapped stream and end the span if it is still open."""
@@ -58,7 +58,7 @@ class AgnoAsyncStream(ObjectProxy):
             self._fail(e)
             raise
         finally:
-            self._complete_instrumentation(finished=False)
+            self._complete_instrumentation()
 
     async def __anext__(self):
         try:
@@ -87,8 +87,8 @@ class AgnoAsyncStream(ObjectProxy):
                 self._self_span.end()
             self._self_instrumentation_completed = True
 
-    def _complete_instrumentation(self, finished=True):
-        """Complete the instrumentation; the status is OK only for a stream read to the end."""
+    def _complete_instrumentation(self):
+        """Complete the instrumentation; the status stays Unset unless the stream failed."""
         if self._self_instrumentation_completed:
             return
 
@@ -121,9 +121,6 @@ class AgnoAsyncStream(ObjectProxy):
                         self._self_span.set_attribute(
                             SpanAttributes.LLM_USAGE_TOTAL_TOKENS, metrics.total_tokens
                         )
-
-            if finished:
-                self._self_span.set_status(Status(StatusCode.OK))
 
             if self._self_duration_histogram:
                 self._self_duration_histogram.record(
@@ -176,7 +173,7 @@ class AgnoStream(ObjectProxy):
                     return
                 yield event
         finally:
-            self._complete_instrumentation(finished=False)
+            self._complete_instrumentation()
 
     def close(self):
         """Close the wrapped stream and end the span if it is still open."""
@@ -187,7 +184,7 @@ class AgnoStream(ObjectProxy):
             self._fail(e)
             raise
         finally:
-            self._complete_instrumentation(finished=False)
+            self._complete_instrumentation()
 
     def __next__(self):
         try:
@@ -216,8 +213,8 @@ class AgnoStream(ObjectProxy):
                 self._self_span.end()
             self._self_instrumentation_completed = True
 
-    def _complete_instrumentation(self, finished=True):
-        """Complete the instrumentation; the status is OK only for a stream read to the end."""
+    def _complete_instrumentation(self):
+        """Complete the instrumentation; the status stays Unset unless the stream failed."""
         if self._self_instrumentation_completed:
             return
 
@@ -250,9 +247,6 @@ class AgnoStream(ObjectProxy):
                         self._self_span.set_attribute(
                             SpanAttributes.LLM_USAGE_TOTAL_TOKENS, metrics.total_tokens
                         )
-
-            if finished:
-                self._self_span.set_status(Status(StatusCode.OK))
 
             if self._self_duration_histogram:
                 self._self_duration_histogram.record(

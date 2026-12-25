@@ -17,6 +17,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import LLMRequestTypeValues, SpanAttributes
+from opentelemetry.trace.status import StatusCode
 
 MESSAGES = [{"role": "user", "content": "What is the capital of France?"}]
 
@@ -39,6 +40,7 @@ def test_completion(instrument_legacy, span_exporter):
     spans = span_exporter.get_finished_spans()
     assert [span.name for span in spans] == ["litellm.chat"]
     span = spans[0]
+    assert span.status.status_code == StatusCode.UNSET
     attrs = span.attributes
 
     assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"

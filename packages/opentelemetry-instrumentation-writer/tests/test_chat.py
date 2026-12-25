@@ -3,6 +3,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import \
     gen_ai_attributes as GenAIAttributes
 from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.trace.status import StatusCode
 from writerai.types import ChatCompletion
 
 from opentelemetry.instrumentation.writer import _update_accumulated_response
@@ -39,6 +40,7 @@ def test_writer_chat_legacy(
 
     spans = span_exporter.get_finished_spans()
     writer_span = spans[0]
+    assert writer_span.status.status_code == StatusCode.UNSET
 
     assert writer_span.name == "writerai.chat"
     assert writer_span.attributes.get(f"{SpanAttributes.LLM_SYSTEM}") == "writer"

@@ -62,7 +62,7 @@ async def test_client_tool_span_records_every_content_block(span_exporter, monke
 
     assert [block.text for block in result.content] == BLOCKS
     span = _tool_span(span_exporter, "two_blocks")
-    assert span.status.status_code is StatusCode.OK
+    assert span.status.status_code is StatusCode.UNSET
     output = json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT])
     assert output == {"result": BLOCKS}
 
@@ -74,7 +74,7 @@ async def test_client_tool_span_single_block_keeps_result_format(span_exporter, 
         await client.call_tool("one_block", {})
 
     span = _tool_span(span_exporter, "one_block")
-    assert span.status.status_code is StatusCode.OK
+    assert span.status.status_code is StatusCode.UNSET
     output = json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT])
     assert output == {"result": "only-block"}
 
@@ -88,7 +88,7 @@ async def test_multi_block_output_suppressed_when_content_capture_off(
         await client.call_tool("two_blocks", {})
 
     span = _tool_span(span_exporter, "two_blocks")
-    assert span.status.status_code is StatusCode.OK
+    assert span.status.status_code is StatusCode.UNSET
     for recorded in span_exporter.get_finished_spans():
         texts = [str(v) for v in (recorded.attributes or {}).values()]
         texts.extend(

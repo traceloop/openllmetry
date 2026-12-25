@@ -847,7 +847,6 @@ class ChatStream(ObjectProxy):
                 _set_completions(
                     self._span, self._complete_response.get("choices"))
 
-        self._span.set_status(Status(StatusCode.OK))
         self._span.end()
         self._cleanup_completed = True
 
@@ -865,9 +864,8 @@ class ChatStream(ObjectProxy):
                 # Calculate partial metrics based on available data
                 self._record_partial_metrics()
 
-                # Set span status and close it
+                # Close the span
                 if self._span and self._span.is_recording():
-                    self._span.set_status(Status(StatusCode.OK))
                     self._span.end()
                     logger.debug("ChatStream span closed successfully")
 
@@ -997,7 +995,6 @@ def _build_from_streaming_response(
         if should_send_prompts():
             _set_completions(span, complete_response.get("choices"))
 
-    span.set_status(Status(StatusCode.OK))
     span.end()
 
 
@@ -1068,7 +1065,6 @@ async def _abuild_from_streaming_response(
         if should_send_prompts():
             _set_completions(span, complete_response.get("choices"))
 
-    span.set_status(Status(StatusCode.OK))
     span.end()
 
 

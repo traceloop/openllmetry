@@ -91,7 +91,7 @@ def test_agent_spans(exporter, test_agent):
     assert agent_span.attributes[SpanAttributes.TRACELOOP_SPAN_KIND] == TraceloopSpanKindValues.AGENT.value
     assert agent_span.attributes[GenAIAttributes.GEN_AI_AGENT_NAME] == "testAgent"
     assert agent_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
-    assert agent_span.status.status_code == StatusCode.OK
+    assert agent_span.status.status_code == StatusCode.UNSET
 
     # Agent span should NOT contain LLM parameters
     assert GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE not in agent_span.attributes
@@ -186,8 +186,8 @@ def test_agent_with_function_tool_spans(exporter, function_tool_agent):
             == "Gets the current weather for a specified city."
         )
 
-    assert agent_span.status.status_code == StatusCode.OK
-    assert tool_span.status.status_code == StatusCode.OK
+    assert agent_span.status.status_code == StatusCode.UNSET
+    assert tool_span.status.status_code == StatusCode.UNSET
 
 
 @pytest.mark.vcr
@@ -209,7 +209,7 @@ def test_agent_with_web_search_tool_spans(exporter, web_search_tool_agent):
 
     # WebSearchTool attributes should be on the agent span or response span
     # For now, just verify the agent span works correctly
-    assert agent_span.status.status_code == StatusCode.OK
+    assert agent_span.status.status_code == StatusCode.UNSET
 
 
 @pytest.mark.vcr
@@ -229,10 +229,10 @@ def test_agent_with_handoff_spans(exporter, handoff_agent):
 
     # Verify the handoff span has the correct structure
     assert "handoff" in handoff_span.name.lower()
-    assert handoff_span.status.status_code == StatusCode.OK
+    assert handoff_span.status.status_code == StatusCode.UNSET
 
     # Verify the agent span was created successfully
-    assert agent_a_span.status.status_code == StatusCode.OK
+    assert agent_a_span.status.status_code == StatusCode.UNSET
     assert agent_a_span.attributes[SpanAttributes.TRACELOOP_SPAN_KIND] == TraceloopSpanKindValues.AGENT.value
 
 
@@ -314,7 +314,7 @@ async def test_recipe_workflow_agent_handoffs_with_function_tools(exporter, reci
         if search_tool_spans:
             search_tool_span = search_tool_spans[0]
             assert search_tool_span.attributes[SpanAttributes.TRACELOOP_SPAN_KIND] == TraceloopSpanKindValues.TOOL.value
-            assert search_tool_span.status.status_code == StatusCode.OK
+            assert search_tool_span.status.status_code == StatusCode.UNSET
 
     # Verify basic span structure is working
     workflow_spans = [s for s in non_rest_spans if s.name == "Agent Workflow"]
@@ -322,7 +322,7 @@ async def test_recipe_workflow_agent_handoffs_with_function_tools(exporter, reci
 
     workflow_span = workflow_spans[0]
     assert workflow_span.parent is None, "Workflow span should be root"
-    assert workflow_span.status.status_code == StatusCode.OK
+    assert workflow_span.status.status_code == StatusCode.UNSET
 
 
 @pytest.mark.vcr

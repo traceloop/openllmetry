@@ -12,7 +12,6 @@ from opentelemetry.semconv_ai import (
     LLMRequestTypeValues,
     SpanAttributes,
 )
-from opentelemetry.trace.status import Status, StatusCode
 
 
 def _set_span_attribute(span, name, value):
@@ -125,7 +124,6 @@ def set_response_content_attributes(span, llm_request_type, response):
             _set_span_generations_response(span, response)
         elif llm_request_type == LLMRequestTypeValues.RERANK:
             _set_span_rerank_response(span, response)
-    span.set_status(Status(StatusCode.OK))
 
 
 @dont_throw

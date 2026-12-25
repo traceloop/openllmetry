@@ -240,8 +240,6 @@ class RealtimeEventProcessor:
                         json_dumps(output_messages),
                     )
 
-            span.set_status(Status(StatusCode.OK))
-
         span.end()
         self.reset_response_state()
 
@@ -260,8 +258,7 @@ class RealtimeEventProcessor:
         """Start a new response span."""
         if self._state.response_span is not None:
             if end_existing:
-                # End any existing response span with OK status
-                self._state.response_span.set_status(Status(StatusCode.OK))
+                # End any existing response span
                 self._state.response_span.end()
                 self.reset_response_state()
             else:
@@ -445,7 +442,6 @@ class RealtimeConnectionWrapper:
     def _end_session_span(self):
         """End the session span."""
         if self._state.session_span and self._state.session_span.is_recording():
-            self._state.session_span.set_status(Status(StatusCode.OK))
             self._state.session_span.end()
 
 
@@ -597,11 +593,8 @@ class RealtimeResponseWrapper:
         """Wrap response.cancel to handle span cleanup."""
         result = await self._response.cancel()
 
-        # End the response span with cancellation status
+        # End the response span and mark it as cancelled
         if self._state.response_span and self._state.response_span.is_recording():
-            self._state.response_span.set_status(
-                Status(StatusCode.OK, "Response cancelled")
-            )
             self._state.response_span.set_attribute("response.cancelled", True)
             self._state.response_span.end()
             self._processor.reset_response_state()
@@ -683,8 +676,6 @@ class RealtimeConnectionManagerWrapper:
                         Status(StatusCode.ERROR, str(exc_val))
                     )
                     self._state.session_span.record_exception(exc_val)
-            elif self._state.session_span and self._state.session_span.is_recording():
-                self._state.session_span.set_status(Status(StatusCode.OK))
 
             # End the session span
             if self._state.session_span:
