@@ -194,7 +194,7 @@ class RealtimeTracingState:
             span = self.agent_spans[agent_name]
             span.set_attribute(ErrorAttributes.ERROR_MESSAGE, str(error))
 
-    def start_tool_span(self, tool_name: str, agent_name: Optional[str] = None):
+    def start_tool_span(self, tool_name: str, agent_name: Optional[str] = None, *, call_id: Optional[str] = None):
         """Start a tool span."""
         parent_context = self._get_parent_context(agent_name)
 
@@ -210,15 +210,23 @@ class RealtimeTracingState:
                 GenAIAttributes.GEN_AI_OPERATION_NAME: "execute_tool",
             },
         )
-        self.tool_spans[tool_name] = span
+        if call_id:
+            span.set_attribute(GenAIAttributes.GEN_AI_TOOL_CALL_ID, call_id)
+        self.tool_spans[call_id or tool_name] = span
         return span
 
     def end_tool_span(
-        self, tool_name: str, output: Any = None, error: Optional[Exception] = None
+        self,
+        tool_name: str,
+        output: Any = None,
+        error: Optional[Exception] = None,
+        *,
+        call_id: Optional[str] = None,
     ):
         """End a tool span."""
-        if tool_name in self.tool_spans:
-            span = self.tool_spans[tool_name]
+        key = call_id or tool_name
+        span = self.tool_spans.get(key)
+        if span is not None:
             if output is not None and should_send_prompts():
                 result = output if isinstance(output, str) else json.dumps(output, default=str)
                 span.set_attribute(GenAIAttributes.GEN_AI_TOOL_CALL_RESULT, result)
@@ -227,7 +235,7 @@ class RealtimeTracingState:
             else:
                 span.set_status(Status(StatusCode.OK))
             span.end()
-            del self.tool_spans[tool_name]
+            del self.tool_spans[key]
 
     def create_handoff_span(self, from_agent: str, to_agent: str):
         """Create a handoff span and end the from_agent's span."""
@@ -460,6 +468,8 @@ def wrap_realtime_session(tracer: Tracer):
     _original_methods["__aenter__"] = RealtimeSession.__aenter__
     _original_methods["__aexit__"] = RealtimeSession.__aexit__
     _original_methods["_put_event"] = RealtimeSession._put_event
+    if hasattr(RealtimeSession, "_put_event_nowait"):
+        _original_methods["_put_event_nowait"] = RealtimeSession._put_event_nowait
     if hasattr(RealtimeSession, "send_message"):
         _original_methods["send_message"] = RealtimeSession.send_message
 
@@ -522,6 +532,21 @@ def wrap_realtime_session(tracer: Tracer):
         return result
 
     @dont_throw
+    def trace_tool_end(state, event):
+        tool = getattr(event, "tool", None)
+        tool_name = getattr(tool, "name", "unknown_tool")
+        state.end_tool_span(tool_name, getattr(event, "output", None), call_id=getattr(event, "call_id", None))
+
+    def traced_put_event_nowait(self, event):
+        """Capture tool completions enqueued by the SDK's synchronous callback."""
+        result = _original_methods["_put_event_nowait"](self, event)
+        if result is not False and getattr(event, "type", None) == "tool_end":
+            state = _tracing_states.get(id(self))
+            if state is not None:
+                trace_tool_end(state, event)
+        return result
+
+    @dont_throw
     async def traced_put_event(self, event):
         """Wrapped _put_event that creates spans for key events."""
         result = await _original_methods["_put_event"](self, event)
@@ -556,17 +581,10 @@ def wrap_realtime_session(tracer: Tracer):
                         else "unknown_tool"
                     )
                     agent_name = getattr(agent, "name", None) if agent else None
-                    state.start_tool_span(tool_name, agent_name)
+                    state.start_tool_span(tool_name, agent_name, call_id=getattr(event, "call_id", None))
 
                 elif event_type == "tool_end":
-                    tool = getattr(event, "tool", None)
-                    tool_name = (
-                        getattr(tool, "name", "unknown_tool")
-                        if tool
-                        else "unknown_tool"
-                    )
-                    output = getattr(event, "output", None)
-                    state.end_tool_span(tool_name, output)
+                    trace_tool_end(state, event)
 
                 elif event_type == "handoff":
                     from_agent = getattr(event, "from_agent", None)
@@ -703,6 +721,8 @@ def wrap_realtime_session(tracer: Tracer):
     RealtimeSession.__aenter__ = traced_aenter
     RealtimeSession.__aexit__ = traced_aexit
     RealtimeSession._put_event = traced_put_event
+    if "_put_event_nowait" in _original_methods:
+        RealtimeSession._put_event_nowait = traced_put_event_nowait
     if "send_message" in _original_methods:
         RealtimeSession.send_message = traced_send_message
 
@@ -720,6 +740,8 @@ def unwrap_realtime_session():
         RealtimeSession.__aexit__ = _original_methods["__aexit__"]
     if "_put_event" in _original_methods:
         RealtimeSession._put_event = _original_methods["_put_event"]
+    if "_put_event_nowait" in _original_methods:
+        RealtimeSession._put_event_nowait = _original_methods["_put_event_nowait"]
     if "send_message" in _original_methods:
         RealtimeSession.send_message = _original_methods["send_message"]
 
