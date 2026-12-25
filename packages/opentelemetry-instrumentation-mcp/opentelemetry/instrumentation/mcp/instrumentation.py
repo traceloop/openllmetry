@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncGenerator, Optional, Callable, Collection, Tuple, Union, cast
+from typing import Any, AsyncGenerator, Optional, Callable, Collection, Tuple, Union, cast, get_args, get_origin
 import json
 import logging
 import weakref
@@ -256,7 +256,7 @@ class McpInstrumentor(BaseInstrumentor):
             # None, and the request still goes out.
             if method == "tools/call":
                 return await self._handle_tool_call(
-                    tracer, method, params, args, kwargs, wrapped
+                    tracer, method, root, params, args, kwargs, wrapped
                 )
             else:
                 return await self._handle_mcp_method(
@@ -378,7 +378,7 @@ class McpInstrumentor(BaseInstrumentor):
 
         return traced_method
 
-    async def _handle_tool_call(self, tracer, method, params, args, kwargs, wrapped):
+    async def _handle_tool_call(self, tracer, method, root, params, args, kwargs, wrapped):
         """Handle tools/call with tool semantics"""
         # Extract the actual tool name
         entity_name = method
@@ -434,7 +434,7 @@ class McpInstrumentor(BaseInstrumentor):
                             SpanAttributes.TRACELOOP_ENTITY_INPUT, str(clean_input)
                         )
 
-            _inject_trace_context(params)
+            _inject_trace_context(params, root)
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=True
             )
@@ -458,7 +458,7 @@ class McpInstrumentor(BaseInstrumentor):
                     span.set_attribute(
                         SpanAttributes.TRACELOOP_ENTITY_INPUT, f"{serialize(request)}"
                     )
-            _inject_trace_context(params)
+            _inject_trace_context(params, getattr(request, "root", request))
             return await self._execute_and_handle_result(
                 span, method, args, kwargs, wrapped, clean_output=False
             )
@@ -627,7 +627,24 @@ class McpInstrumentor(BaseInstrumentor):
             return {}
 
 
-def _inject_trace_context(params):
+def _resolve_params_class(root: Any):
+    """Return the non-None params model class declared on ``root``, or ``RequestParams``."""
+    from mcp.types import RequestParams
+
+    model_fields = getattr(type(root), "model_fields", None)
+    field_info = model_fields.get("params") if isinstance(model_fields, dict) else None
+    annotation = getattr(field_info, "annotation", None)
+    if annotation is not None:
+        if get_origin(annotation) is not None:
+            for arg in get_args(annotation):
+                if arg is not type(None) and isinstance(arg, type):
+                    return arg
+        elif isinstance(annotation, type) and annotation is not type(None):
+            return annotation
+    return RequestParams
+
+
+def _inject_trace_context(params, root: Any = None):
     """Write the current trace context into the request's ``_meta``.
 
     Called inside the client span, so the server's span becomes its child rather
@@ -640,8 +657,6 @@ def _inject_trace_context(params):
     ``tracestate``, ``baggage`` by default) goes out, not only ``traceparent``.
     """
     with guard_trace(logger, "mcp.client.send_request inject"):
-        if params is None:
-            return
         carrier = {}
         propagate.get_global_textmap().inject(carrier)
         # inject() writes nothing when there is no valid span current and no
@@ -649,6 +664,17 @@ def _inject_trace_context(params):
         # request alone is the right outcome, not a degraded one. A sampled-out
         # span does still propagate, with the sampled flag clear.
         if not carrier:
+            return
+        if params is None:
+            if root is None:
+                return
+            from mcp.types import RequestParams
+
+            params_cls = _resolve_params_class(root)
+            meta = RequestParams.Meta()
+            for key, value in carrier.items():
+                setattr(meta, key, value)
+            root.params = params_cls(_meta=meta)
             return
         # The MCP SDK only fills _meta when a progress_callback is passed, so an
         # ordinary call has none: create it, and otherwise merge into the
