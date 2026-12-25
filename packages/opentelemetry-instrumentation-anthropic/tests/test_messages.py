@@ -9,6 +9,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.semconv_ai import Meters, SpanAttributes
 from opentelemetry.trace import StatusCode
 
@@ -84,6 +85,8 @@ def test_anthropic_message_create_legacy(
     assert all(span.name == "anthropic.chat" for span in spans)
 
     anthropic_span = spans[0]
+    assert anthropic_span.attributes[SERVER_ADDRESS] == "api.anthropic.com"
+    assert anthropic_span.attributes[SERVER_PORT] == 443
     input_messages = json.loads(anthropic_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
     assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about OpenTelemetry"
     assert input_messages[0]["role"] == "user"
@@ -834,6 +837,8 @@ async def test_async_anthropic_message_create_legacy(
         "anthropic.chat",
     ]
     anthropic_span = spans[0]
+    assert anthropic_span.attributes[SERVER_ADDRESS] == "api.anthropic.com"
+    assert anthropic_span.attributes[SERVER_PORT] == 443
     input_messages = json.loads(anthropic_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
     assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about OpenTelemetry"
     assert input_messages[0]["role"] == "user"
