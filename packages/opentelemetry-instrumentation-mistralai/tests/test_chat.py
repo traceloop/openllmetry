@@ -1014,6 +1014,23 @@ def test_mistralai_chat_emit_message_events_with_custom_message(
     ]
 
 
+def test_prompt_capture_disabled_hides_custom_roles(
+    instrument_with_no_content, logger_provider, log_exporter
+):
+    logger = logger_provider.get_logger("mistralai_test")
+    messages = [
+        SimpleNamespace(role="private label", content="private prompt"),
+        {"role": "another private label", "content": "private prompt"},
+        UserMessage(content="follow-up query"),
+    ]
+
+    _emit_message_events("mistralai.chat", (messages,), {}, logger)
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 3
+    for log in logs:
+        assert_message_in_logs(log, "gen_ai.user.message", {})
+
+
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
     assert log.log_record.event_name == event_name
     assert log.log_record.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == "mistral_ai"
