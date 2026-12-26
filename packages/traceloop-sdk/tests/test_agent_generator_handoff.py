@@ -19,6 +19,59 @@ def assert_handoff(exporter, caller):
     assert trace.get_current_span() is caller
 
 
+@pytest.mark.parametrize("start_after_error", [True, False])
+def test_rejected_initial_send_leaves_the_agent_ready(exporter, start_after_error):
+    @agent(name="reader")
+    def reader():
+        yield Path.cwd()
+
+    caller = trace.get_current_span()
+    stream = reader()
+    with pytest.raises(TypeError):
+        stream.send(Path(__file__))
+    assert not exporter.get_finished_spans()
+    if start_after_error:
+        assert next(stream) == Path.cwd()
+
+    stream.close()
+    (span,) = exporter.get_finished_spans()
+    assert span.status.status_code != StatusCode.ERROR
+    assert trace.get_current_span() is caller
+
+
+def test_agent_can_yield_after_an_explicit_generator_exit(exporter):
+    @agent(name="reader")
+    def reader():
+        try:
+            yield Path.cwd()
+        except GeneratorExit:
+            yield read_size(Path(__file__))
+
+    caller = trace.get_current_span()
+    stream = reader()
+    assert next(stream) == Path.cwd()
+    assert stream.throw(GeneratorExit()) == Path(__file__).stat().st_size
+    stream.close()
+    assert_handoff(exporter, caller)
+
+
+@pytest.mark.asyncio
+async def test_async_agent_can_yield_after_an_explicit_generator_exit(exporter):
+    @agent(name="reader")
+    async def reader():
+        try:
+            yield Path.cwd()
+        except GeneratorExit:
+            yield read_size(Path(__file__))
+
+    caller = trace.get_current_span()
+    stream = reader()
+    assert await anext(stream) == Path.cwd()
+    assert await stream.athrow(GeneratorExit()) == Path(__file__).stat().st_size
+    await stream.aclose()
+    assert_handoff(exporter, caller)
+
+
 def test_agent_receives_the_callers_file_and_handles_a_retry(exporter):
     @agent(name="reader")
     def reader():

@@ -23,6 +23,7 @@ from opentelemetry.semconv_ai import (
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_TOOL_NAME,
 )
+from wrapt import ObjectProxy
 
 from traceloop.sdk.tracing import get_tracer, set_workflow_name, set_agent_name
 from traceloop.sdk.tracing.tracing import (
@@ -171,6 +172,27 @@ def _record_error(span, e):
     span.record_exception(e)
 
 
+class _PrimedGenerator(ObjectProxy):
+    """Prime the span cleanup without accepting a value before the first item."""
+
+    def __init__(self, gen):
+        super().__init__(gen)
+        self._self_started = False
+        next(gen)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return self.send(None)
+
+    def send(self, value, /):
+        if not self._self_started and value is not None and self.gi_frame is not None:
+            raise TypeError("can't send non-None value to a just-started generator")
+        self._self_started = True
+        return self.__wrapped__.send(value)
+
+
 def _handle_generator(span, gen_ctx, res):
     """Drive the wrapped sync generator one step at a time inside its own context.
 
@@ -187,9 +209,7 @@ def _handle_generator(span, gen_ctx, res):
     one, so whatever the body attached is still there when it resumes.
     """
     try:
-        # sync_wrap advances past this bare yield before returning the generator,
-        # so closing or dropping it before the first item still runs the finally
-        # below and ends the span. No user code runs before the first next().
+        # Enter the finally block even if the caller closes before the first item.
         resume = res.send
         value = yield
         while True:
@@ -203,9 +223,8 @@ def _handle_generator(span, gen_ctx, res):
             try:
                 value = yield item
                 resume = res.send
-            except GeneratorExit:
-                raise
             except BaseException as exc:
+                # Forward GeneratorExit too. Python rejects a yield during close(), but allows it during throw().
                 resume, value = res.throw, exc
     except Exception as e:
         _record_error(span, e)
@@ -367,8 +386,6 @@ def entity_method(
                             try:
                                 value = yield item
                                 resume = inner.asend
-                            except GeneratorExit:
-                                raise
                             except BaseException as exc:
                                 resume, value = inner.athrow, exc
                     finally:
@@ -424,9 +441,7 @@ def entity_method(
                 if isinstance(res, types.GeneratorType):
                     gen_ctx = context_api.get_current()
                     _detach_tokens(ctx_tokens)
-                    gen = _handle_generator(span, gen_ctx, res)
-                    next(gen)  # run to the priming yield, see _handle_generator
-                    return gen
+                    return _PrimedGenerator(_handle_generator(span, gen_ctx, res))
 
                 _handle_span_output(span, res, cls=JSONEncoder)
                 _cleanup_span(span, ctx_tokens)
