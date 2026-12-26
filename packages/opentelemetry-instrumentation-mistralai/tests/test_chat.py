@@ -1,4 +1,9 @@
+import json
+from types import SimpleNamespace
+
+import httpx
 import pytest
+from mistralai import Mistral, models
 from mistralai.models import (
     AssistantMessage,
     ChatCompletionChoice,
@@ -11,6 +16,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.instrumentation.mistralai import (
+    _emit_message_events,
     _set_model_input_attributes,
     _set_model_response_attributes,
 )
@@ -874,6 +880,162 @@ def test_missing_finish_reason_is_skipped(tracer_provider, span_exporter):
         lambda s: _set_model_response_attributes(s, LLMRequestTypeValues.CHAT, response),
     )
     assert GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS not in span.attributes
+
+
+@pytest.fixture
+def tool_message_type():
+    message_type = getattr(models, "ToolMessage", None)
+    if message_type is None:
+        pytest.skip("This Mistral SDK does not export ToolMessage")
+    return message_type
+
+
+@pytest.mark.parametrize("role", ["tool", None])
+def test_mistralai_chat_emit_message_events_with_tool_message(
+    instrument_with_content, logger_provider, log_exporter, tool_message_type, role
+):
+    logger = logger_provider.get_logger("mistralai_test")
+    tool_message = tool_message_type(content="Sunny and 22C", tool_call_id="call_abc")
+    if role is None:
+        # Older Mistral SDK versions accept a null tool role.
+        tool_message = tool_message.model_copy(update={"role": None})
+    messages = [
+        UserMessage(content="What is the weather in Paris?"),
+        tool_message,
+        AssistantMessage(content="The weather in Paris is sunny and 22C."),
+    ]
+
+    _emit_message_events("mistralai.chat", (messages,), {}, logger)
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 3
+
+    assert_message_in_logs(
+        logs[0], "gen_ai.user.message", {"content": "What is the weather in Paris?"}
+    )
+    assert_message_in_logs(logs[1], "gen_ai.tool.message", {"content": "Sunny and 22C"})
+    assert_message_in_logs(
+        logs[2], "gen_ai.assistant.message", {"content": "The weather in Paris is sunny and 22C."}
+    )
+
+
+def _tool_contents():
+    yield "tool output"
+    # Early 1.x SDKs only accept strings for ToolMessage.content.
+    tool = getattr(models, "ToolMessage", None)
+    if tool is not None and tool.model_fields["content"].annotation is not str:
+        yield [models.TextChunk(text="tool "), models.TextChunk(text="output")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("tool_content", list(_tool_contents()))
+async def test_mistralai_chat_preserves_tool_first_prompt_events(
+    instrument_with_content, log_exporter, tool_message_type, streaming, use_async, tool_content
+):
+    response = ChatCompletionResponse(
+        id="response",
+        object="chat.completion",
+        created=0,
+        model="mistral-tiny",
+        choices=[
+            ChatCompletionChoice(
+                index=0, message=AssistantMessage(content="answer"), finish_reason="stop"
+            )
+        ],
+        usage=UsageInfo(prompt_tokens=2, completion_tokens=1, total_tokens=3),
+    )
+
+    def respond(request):
+        body = response.model_dump(mode="json")
+        if not streaming:
+            return httpx.Response(200, json=body)
+        body["object"] = "chat.completion.chunk"
+        choice = body["choices"][0]
+        choice["delta"] = choice.pop("message")
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            text=f"data: {json.dumps(body)}\n\ndata: [DONE]\n\n",
+        )
+
+    transport = httpx.MockTransport(respond)
+    params = {
+        "model": "mistral-tiny",
+        "messages": [
+            tool_message_type(content=tool_content, tool_call_id="call_xyz"),
+            UserMessage(content="follow-up query"),
+        ],
+    }
+    if use_async:
+        async with httpx.AsyncClient(transport=transport) as client:
+            chat = Mistral(api_key="test_api_key", async_client=client).chat
+            if streaming:
+                stream = await chat.stream_async(**params)
+                assert [chunk.data.choices[0].delta.content async for chunk in stream] == ["answer"]
+            else:
+                await chat.complete_async(**params)
+    else:
+        with httpx.Client(transport=transport) as client:
+            chat = Mistral(api_key="test_api_key", client=client).chat
+            if streaming:
+                assert [chunk.data.choices[0].delta.content for chunk in chat.stream(**params)] == ["answer"]
+            else:
+                chat.complete(**params)
+
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 3
+    assert_message_in_logs(logs[0], "gen_ai.tool.message", {"content": "tool output"})
+    assert_message_in_logs(logs[1], "gen_ai.user.message", {"content": "follow-up query"})
+    assert_message_in_logs(
+        logs[2],
+        "gen_ai.choice",
+        {"index": 0, "finish_reason": "stop", "message": {"content": "answer"}},
+    )
+
+
+def test_mistralai_chat_emit_message_events_with_custom_message(
+    instrument_with_content, logger_provider, log_exporter
+):
+    logger = logger_provider.get_logger("mistralai_test")
+    messages = [
+        UserMessage(content="first message"),
+        SimpleNamespace(role="assistant", content="custom message"),
+        SimpleNamespace(role="assistant", content=[models.TextChunk(text="chunk")]),
+    ]
+
+    _emit_message_events("mistralai.chat", (messages,), {}, logger)
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 3
+    assert_message_in_logs(logs[0], "gen_ai.user.message", {"content": "first message"})
+    assert_message_in_logs(logs[1], "gen_ai.assistant.message", {"content": "custom message"})
+    assert json.loads(logs[2].log_record.body["content"]) == [
+        messages[2].content[0].model_dump(mode="json", exclude_none=True)
+    ]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_message_events_capture_custom_roles_only_with_content(request, capture, logger_provider, log_exporter):
+    request.getfixturevalue("instrument_with_content" if capture else "instrument_with_no_content")
+    logger = logger_provider.get_logger("mistralai_test")
+    messages = [
+        SimpleNamespace(role="private label", content="private prompt"),
+        {"role": "another private label", "content": "private prompt"},
+        UserMessage(content="follow-up query"),
+    ]
+
+    _emit_message_events("mistralai.chat", (messages,), {}, logger)
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 3
+    for log, message in zip(logs, messages):
+        expected = {}
+        if capture:
+            role = message["role"] if isinstance(message, dict) else message.role
+            content = message["content"] if isinstance(message, dict) else message.content
+            expected["content"] = content
+            if role != "user":
+                expected["role"] = role
+        assert_message_in_logs(log, "gen_ai.user.message", expected)
 
 
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
