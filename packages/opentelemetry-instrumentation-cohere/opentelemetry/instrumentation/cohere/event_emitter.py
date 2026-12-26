@@ -67,7 +67,7 @@ def emit_response_events(event_logger, llm_request_type: str, response):
                 _parse_response_event(index, llm_request_type, generation),
                 event_logger,
             )
-    else:
+    elif llm_request_type in (LLMRequestTypeValues.CHAT, LLMRequestTypeValues.RERANK):
         emit_event(_parse_response_event(0, llm_request_type, response), event_logger)
 
 
