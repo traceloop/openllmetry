@@ -116,6 +116,12 @@ class SpanAttributes:
     PINECONE_QUERY_TOP_K = "pinecone.query.top_k"
     PINECONE_QUERY_EMBEDDINGS_COUNT = "db.pinecone.query.embeddings_count"
     PINECONE_QUERY_RESULT_COUNT = "db.pinecone.query.result_count"
+    PINECONE_UPSERT_VECTORS_COUNT = "db.pinecone.upsert.vectors_count"
+    PINECONE_UPSERT_NAMESPACE = "db.pinecone.upsert.namespace"
+    PINECONE_DELETE_IDS_COUNT = "db.pinecone.delete.ids_count"
+    PINECONE_DELETE_NAMESPACE = "db.pinecone.delete.namespace"
+    PINECONE_DELETE_DELETE_ALL = "db.pinecone.delete.delete_all"
+    PINECONE_DELETE_FILTER = "db.pinecone.delete.filter"
 
     # LLM Workflows
     TRACELOOP_SPAN_KIND = "traceloop.span.kind"
