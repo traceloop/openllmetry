@@ -281,9 +281,9 @@ def _set_token_usage(span, request_kwargs, complete_response):
     # Use token usage from API response only
     if complete_response.get("usage"):
         usage = complete_response["usage"]
-        if usage.get("prompt_tokens"):
+        if usage.get("prompt_tokens") is not None:
             prompt_usage = usage["prompt_tokens"]
-        if usage.get("completion_tokens"):
+        if usage.get("completion_tokens") is not None:
             completion_usage = usage["completion_tokens"]
 
     # span record

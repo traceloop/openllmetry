@@ -402,7 +402,8 @@ def _set_span_stream_usage(span, prompt_tokens, completion_tokens):
     if (
         isinstance(prompt_tokens, int)
         and isinstance(completion_tokens, int)
-        and completion_tokens + prompt_tokens >= 0
+        and prompt_tokens >= 0
+        and completion_tokens >= 0
     ):
         _set_span_attribute(
             span,
