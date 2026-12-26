@@ -372,3 +372,98 @@ def test_set_model_response_attributes_missing_token_counts(
         for c in token_histogram.record.call_args_list
     }
     assert recorded["output"] == expected_output
+
+
+def _stream_chunk(text, finish_reason=None):
+    from google.genai import types
+
+    return types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part(text=text)],
+                ),
+                finish_reason=finish_reason,
+            )
+        ]
+    )
+
+
+def _output_messages_from_span(span):
+    output_messages_attribute = GenAIAttributes.GEN_AI_OUTPUT_MESSAGES
+    for call in span.set_attribute.call_args_list:
+        if call.args[0] == output_messages_attribute:
+            return json.loads(call.args[1])
+    raise AssertionError("Output messages were not recorded")
+
+
+def test_streaming_output_messages_include_all_chunks(monkeypatch):
+    from opentelemetry.instrumentation.google_generativeai import span_utils
+    from opentelemetry.instrumentation.google_generativeai import (
+        _build_from_streaming_response,
+    )
+    from google.genai import types
+
+    monkeypatch.setattr(span_utils, "should_send_prompts", lambda: True)
+    span = MagicMock()
+    span.is_recording.return_value = True
+    chunks = iter(
+        [
+            _stream_chunk("The answer "),
+            _stream_chunk("is "),
+            _stream_chunk("forty-two.", types.FinishReason.STOP),
+        ]
+    )
+
+    output_chunks = list(
+        _build_from_streaming_response(span, chunks, "gemini-test", None, None)
+    )
+    assert [chunk.text for chunk in output_chunks] == [
+        "The answer ",
+        "is ",
+        "forty-two.",
+    ]
+
+    messages = _output_messages_from_span(span)
+    assert messages[0]["parts"][0]["content"] == "The answer is forty-two."
+    assert messages[0]["finish_reason"] == "stop"
+    assert span.end.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_async_streaming_output_messages_include_all_chunks(monkeypatch):
+    from opentelemetry.instrumentation.google_generativeai import span_utils
+    from opentelemetry.instrumentation.google_generativeai import (
+        _abuild_from_streaming_response,
+    )
+    from google.genai import types
+
+    monkeypatch.setattr(span_utils, "should_send_prompts", lambda: True)
+    span = MagicMock()
+    span.is_recording.return_value = True
+
+    async def response():
+        for text, finish_reason in [
+            ("The answer ", None),
+            ("is ", None),
+            ("forty-two.", types.FinishReason.STOP),
+        ]:
+            yield _stream_chunk(text, finish_reason)
+
+    output_chunks = [
+        chunk
+        async for chunk in _abuild_from_streaming_response(
+            span, response(), "gemini-test", None, None
+        )
+    ]
+
+    assert [chunk.text for chunk in output_chunks] == [
+        "The answer ",
+        "is ",
+        "forty-two.",
+    ]
+    messages = _output_messages_from_span(span)
+    assert messages[0]["parts"][0]["content"] == "The answer is forty-two."
+    assert messages[0]["finish_reason"] == "stop"
+    assert span.end.call_count == 1
