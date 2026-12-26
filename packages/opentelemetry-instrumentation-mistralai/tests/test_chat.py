@@ -1014,9 +1014,9 @@ def test_mistralai_chat_emit_message_events_with_custom_message(
     ]
 
 
-def test_prompt_capture_disabled_hides_custom_roles(
-    instrument_with_no_content, logger_provider, log_exporter
-):
+@pytest.mark.parametrize("capture", [True, False])
+def test_message_events_hide_custom_roles(request, capture, logger_provider, log_exporter):
+    request.getfixturevalue("instrument_with_content" if capture else "instrument_with_no_content")
     logger = logger_provider.get_logger("mistralai_test")
     messages = [
         SimpleNamespace(role="private label", content="private prompt"),
@@ -1027,8 +1027,8 @@ def test_prompt_capture_disabled_hides_custom_roles(
     _emit_message_events("mistralai.chat", (messages,), {}, logger)
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
-    for log in logs:
-        assert_message_in_logs(log, "gen_ai.user.message", {})
+    for log, content in zip(logs, ["private prompt", "private prompt", "follow-up query"]):
+        assert_message_in_logs(log, "gen_ai.user.message", {"content": content} if capture else {})
 
 
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):

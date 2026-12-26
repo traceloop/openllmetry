@@ -55,12 +55,11 @@ def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
 
     if isinstance(event.role, str) and event.role in VALID_MESSAGE_ROLES:
         name = "gen_ai.{}.message".format(event.role)
-        # According to the semantic conventions, the role is conditionally required if available
-        # and not equal to the "role" in the message name. So, remove the role from the body if
-        # it is the same as the in the event name.
-        body.pop("role", None)
     else:
         name = "gen_ai.user.message"
+
+    # The event name conveys known roles. Custom labels may contain private text.
+    body.pop("role", None)
 
     # According to the semantic conventions, only the assistant role has tool call
     if event.role != Roles.ASSISTANT.value and event.tool_calls is not None:
@@ -69,8 +68,6 @@ def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
         del body["tool_calls"]
 
     if not should_send_prompts():
-        # Custom role labels can contain user-provided text.
-        body.pop("role", None)
         del body["content"]
         if body.get("tool_calls") is not None:
             for tool_call in body["tool_calls"]:
