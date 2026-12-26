@@ -7,6 +7,7 @@ from opentelemetry.instrumentation.groq.event_models import ChoiceEvent, Message
 from opentelemetry.instrumentation.groq.span_utils import _map_groq_finish_reason
 from opentelemetry.instrumentation.groq.utils import (
     dont_throw,
+    model_as_dict,
     should_emit_events,
     should_send_prompts,
 )
@@ -15,6 +16,23 @@ from opentelemetry.semconv._incubating.attributes import (
 )
 
 from groq.types.chat.chat_completion import ChatCompletion
+
+
+def _normalize_tool_calls(tool_calls):
+    """Return tool calls as a list of plain dicts (from dicts, SDK models, or an index-keyed dict), or None."""
+    if not tool_calls:
+        return None
+    items = [tool_calls[key] for key in sorted(tool_calls)] if isinstance(tool_calls, dict) else list(tool_calls)
+    normalized = []
+    for item in items:
+        tc = item if isinstance(item, dict) else model_as_dict(item)
+        if not isinstance(tc, dict):
+            continue
+        tc = dict(tc)
+        if isinstance(tc.get("function"), dict):
+            tc["function"] = dict(tc["function"])
+        normalized.append(tc)
+    return normalized or None
 
 
 class Roles(Enum):
@@ -38,7 +56,7 @@ def emit_message_events(kwargs: dict, event_logger):
             MessageEvent(
                 content=message.get("content"),
                 role=message.get("role", "unknown"),
-                tool_calls=message.get("tool_calls"),
+                tool_calls=_normalize_tool_calls(message.get("tool_calls")),
             ),
             event_logger=event_logger,
         )
@@ -55,7 +73,7 @@ def emit_choice_events(response: ChatCompletion, event_logger):
                     "role": choice.message.role or "unknown",
                 },
                 finish_reason=_map_groq_finish_reason(choice.finish_reason),
-                tool_calls=choice.message.tool_calls or None,
+                tool_calls=_normalize_tool_calls(choice.message.tool_calls),
             ),
             event_logger=event_logger,
         )
@@ -74,7 +92,7 @@ def emit_streaming_response_events(
             index=0,
             message={"content": accumulated_content, "role": "assistant"},
             finish_reason=_map_groq_finish_reason(finish_reason),
-            tool_calls=tool_calls,
+            tool_calls=_normalize_tool_calls(tool_calls),
         ),
         event_logger,
     )
