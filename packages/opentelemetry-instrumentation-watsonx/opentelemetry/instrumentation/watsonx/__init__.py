@@ -29,6 +29,7 @@ from opentelemetry.metrics import Counter, Histogram, get_meter
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     LLMRequestTypeValues,
@@ -488,6 +489,20 @@ def _with_tracer_wrapper(func):
 
 
 @dont_throw
+def _end_span_on_error(span, error: Exception) -> None:
+    """Mark a failed call's span ERROR and export it.
+
+    Telemetry must never replace the caller's exception: a span processor that
+    raises while exporting would otherwise be what the caller sees, so this is
+    wrapped in dont_throw and the re-raise stays outside it.
+    """
+    span.set_attribute(ERROR_TYPE, error.__class__.__name__)
+    span.record_exception(error)
+    span.set_status(Status(StatusCode.ERROR, str(error)))
+    span.end()
+
+
+@dont_throw
 def _handle_input(span, event_logger, name, instance, response_counter, args, kwargs):
     _set_api_attributes(span)
 
@@ -604,6 +619,8 @@ def _wrap(
             duration_histogram.record(duration, attributes=attributes)
         if exception_counter:
             exception_counter.add(1, attributes=attributes)
+
+        _end_span_on_error(span, e)
 
         raise e
 
