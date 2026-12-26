@@ -145,3 +145,18 @@ def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_con
     else:
         assert log.log_record.body
         assert dict(log.log_record.body) == expected_content
+
+
+@pytest.mark.vcr("test_alephalpha_completion.yaml")
+def test_alephalpha_completion_with_positional_model(
+    span_exporter, aleph_alpha_client, instrument_legacy
+):
+    request = CompletionRequest(
+        prompt=Prompt.from_text("Tell me a joke about OpenTelemetry."),
+        maximum_tokens=1000,
+    )
+    aleph_alpha_client.complete(request, "luminous-base")
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "luminous-base"
