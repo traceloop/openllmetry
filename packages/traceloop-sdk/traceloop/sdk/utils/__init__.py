@@ -1,3 +1,25 @@
+import asyncio.coroutines
+import inspect
+
+# Before inspect.markcoroutinefunction (Python 3.12), libraries such as asgiref
+# marked sync callables that return awaitables with this attribute.
+# asyncio.iscoroutinefunction honours it and inspect.iscoroutinefunction does
+# not, so is_coroutine_function checks it too.
+_LEGACY_COROUTINE_MARKER = getattr(asyncio.coroutines, "_is_coroutine", None)
+
+
+def is_coroutine_function(func) -> bool:
+    """Same answer as the deprecated asyncio.iscoroutinefunction, without its
+    DeprecationWarning on Python 3.14+: inspect.iscoroutinefunction, plus the
+    legacy _is_coroutine marker."""
+    if inspect.iscoroutinefunction(func):
+        return True
+    return (
+        _LEGACY_COROUTINE_MARKER is not None
+        and getattr(func, "_is_coroutine", None) is _LEGACY_COROUTINE_MARKER
+    )
+
+
 def cameltosnake(camel_string: str) -> str:
     if not camel_string:
         return ""

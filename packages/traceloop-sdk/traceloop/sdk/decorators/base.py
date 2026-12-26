@@ -30,7 +30,7 @@ from traceloop.sdk.tracing.tracing import (
     set_entity_path,
     get_chained_entity_path,
 )
-from traceloop.sdk.utils import camel_to_snake
+from traceloop.sdk.utils import camel_to_snake, is_coroutine_function
 from traceloop.sdk.utils.json_encoder import JSONEncoder
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -263,7 +263,7 @@ def _should_send_prompts():
 
 def _is_async_method(fn):
     # check if co-routine function or async generator( example : using async & yield)
-    return inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn)
+    return is_coroutine_function(fn) or inspect.isasyncgenfunction(fn)
 
 
 def _setup_span(entity_name, tlp_span_kind, version):
