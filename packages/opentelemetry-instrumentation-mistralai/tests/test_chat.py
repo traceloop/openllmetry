@@ -918,12 +918,20 @@ def test_mistralai_chat_emit_message_events_with_tool_message(
     )
 
 
+def _tool_contents():
+    yield "tool output"
+    # Early 1.x SDKs only accept strings for ToolMessage.content.
+    tool = getattr(models, "ToolMessage", None)
+    if tool is not None and tool.model_fields["content"].annotation is not str:
+        yield [models.TextChunk(text="tool "), models.TextChunk(text="output")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("use_async", [False, True])
-@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("tool_content", list(_tool_contents()))
 async def test_mistralai_chat_preserves_tool_first_prompt_events(
-    instrument_with_content, log_exporter, tool_message_type, streaming, use_async, chunked
+    instrument_with_content, log_exporter, tool_message_type, streaming, use_async, tool_content
 ):
     response = ChatCompletionResponse(
         id="response",
@@ -952,11 +960,10 @@ async def test_mistralai_chat_preserves_tool_first_prompt_events(
         )
 
     transport = httpx.MockTransport(respond)
-    chunks = [models.TextChunk(text="tool "), models.TextChunk(text="output")]
     params = {
         "model": "mistral-tiny",
         "messages": [
-            tool_message_type(content=chunks if chunked else "tool output", tool_call_id="call_xyz"),
+            tool_message_type(content=tool_content, tool_call_id="call_xyz"),
             UserMessage(content="follow-up query"),
         ],
     }
@@ -1002,7 +1009,9 @@ def test_mistralai_chat_emit_message_events_with_custom_message(
     assert len(logs) == 3
     assert_message_in_logs(logs[0], "gen_ai.user.message", {"content": "first message"})
     assert_message_in_logs(logs[1], "gen_ai.assistant.message", {"content": "custom message"})
-    assert json.loads(logs[2].log_record.body["content"]) == [{"type": "text", "text": "chunk"}]
+    assert json.loads(logs[2].log_record.body["content"]) == [
+        messages[2].content[0].model_dump(mode="json", exclude_none=True)
+    ]
 
 
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):

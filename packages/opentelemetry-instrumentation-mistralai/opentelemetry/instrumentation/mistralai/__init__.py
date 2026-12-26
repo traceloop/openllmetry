@@ -347,7 +347,8 @@ def _accumulate_streaming_response(span, event_logger, llm_request_type, respons
         for idx, choice in enumerate(chunk_data.choices):
             if len(accumulated_response.choices) <= idx:
                 accumulated_response.choices.append(
-                    ChatCompletionChoice(
+                    # Early SDKs require a finish reason, which may only arrive in the last chunk.
+                    ChatCompletionChoice.model_construct(
                         index=idx,
                         message=AssistantMessage(role="assistant", content=""),
                         finish_reason=None,
@@ -393,7 +394,8 @@ async def _aaccumulate_streaming_response(
         for idx, choice in enumerate(chunk_data.choices):
             if len(accumulated_response.choices) <= idx:
                 accumulated_response.choices.append(
-                    ChatCompletionChoice(
+                    # Early SDKs require a finish reason, which may only arrive in the last chunk.
+                    ChatCompletionChoice.model_construct(
                         index=idx,
                         message=AssistantMessage(role="assistant", content=""),
                         finish_reason=None,
