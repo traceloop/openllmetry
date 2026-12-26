@@ -23,6 +23,7 @@ from opentelemetry.semconv_ai import (
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_TOOL_NAME,
 )
+from wrapt import ObjectProxy
 
 from traceloop.sdk.tracing import get_tracer, set_workflow_name, set_agent_name
 from traceloop.sdk.tracing.tracing import (
@@ -171,6 +172,27 @@ def _record_error(span, e):
     span.record_exception(e)
 
 
+class _PrimedGenerator(ObjectProxy):
+    """Prime the span cleanup without accepting a value before the first item."""
+
+    def __init__(self, gen):
+        super().__init__(gen)
+        self._self_started = False
+        next(gen)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return self.send(None)
+
+    def send(self, value, /):
+        if not self._self_started and value is not None and self.gi_frame is not None:
+            raise TypeError("can't send non-None value to a just-started generator")
+        self._self_started = True
+        return self.__wrapped__.send(value)
+
+
 def _handle_generator(span, gen_ctx, res):
     """Drive the wrapped sync generator one step at a time inside its own context.
 
@@ -187,19 +209,23 @@ def _handle_generator(span, gen_ctx, res):
     one, so whatever the body attached is still there when it resumes.
     """
     try:
-        # sync_wrap advances past this bare yield before returning the generator,
-        # so closing or dropping it before the first item still runs the finally
-        # below and ends the span. No user code runs before the first next().
-        yield
+        # Enter the finally block even if the caller closes before the first item.
+        resume = res.send
+        value = yield
         while True:
             token, added = _attach_step(gen_ctx)
             try:
-                item = next(res)
+                item = resume(value)
             except StopIteration as stop:
                 return stop.value
             finally:
                 gen_ctx = _detach_step(token, added)
-            yield item
+            try:
+                value = yield item
+                resume = res.send
+            except BaseException as exc:
+                # Forward GeneratorExit too. Python rejects a yield during close(), but allows it during throw().
+                resume, value = res.throw, exc
     except Exception as e:
         _record_error(span, e)
         raise
@@ -210,40 +236,6 @@ def _handle_generator(span, gen_ctx, res):
         token, added = _attach_step(gen_ctx)
         try:
             res.close()
-        except Exception as e:
-            _record_error(span, e)
-            raise
-        finally:
-            _detach_step(token, added)
-            span.end()
-
-
-async def _ahandle_generator(span, gen_ctx, res):
-    """Async version of ``_handle_generator``.
-
-    Async generators share their task's context, so holding the entity context
-    across a ``yield`` would let two generators stepped in turn in one task see
-    each other's names and detach out of order.
-    """
-    try:
-        while True:
-            token, added = _attach_step(gen_ctx)
-            try:
-                item = await res.__anext__()
-            except StopAsyncIteration:
-                return
-            finally:
-                gen_ctx = _detach_step(token, added)
-            yield item
-    except Exception as e:
-        _record_error(span, e)
-        raise
-    finally:
-        # Close the wrapped generator first, so its own cleanup runs inside the
-        # entity's span and context rather than whenever it is finalized.
-        token, added = _attach_step(gen_ctx)
-        try:
-            await res.aclose()
         except Exception as e:
             _record_error(span, e)
             raise
@@ -360,36 +352,48 @@ def entity_method(
 
                 @wraps(fn)
                 async def async_gen_wrap(*args: Any, **kwargs: Any) -> Any:
-                    if not TracerWrapper.verify_initialized():
-                        async for item in fn(*args, **kwargs):
-                            yield item
-                        return
+                    inner = fn(*args, **kwargs)
+                    span = None
+                    if TracerWrapper.verify_initialized():
+                        span, _, ctx_tokens = _setup_span(entity_name, tlp_span_kind, version)
+                        _handle_span_input(span, args, kwargs, cls=JSONEncoder)
+                        gen_ctx = context_api.get_current()
+                        _detach_tokens(ctx_tokens)
 
-                    span, ctx, ctx_tokens = _setup_span(
-                        entity_name, tlp_span_kind, version
-                    )
-                    _handle_span_input(span, args, kwargs, cls=JSONEncoder)
-                    # Restore the caller's context now; _ahandle_generator attaches
-                    # the entity context only while each step runs.
-                    gen_ctx = context_api.get_current()
-                    _detach_tokens(ctx_tokens)
-                    # Delegating with `async for` does not propagate close, so the
-                    # inner generator's finally (close the user's generator, end the
-                    # span) would only run whenever it happens to be finalized.
-                    # Closing it explicitly ties that cleanup to this wrapper's own
-                    # close.
-                    #
-                    # Abandoning an async generator (`break` without `aclose`) defers
-                    # that cleanup to the event loop's finalizer, so the span ends
-                    # late. The name does not leak: nothing stays attached to the
-                    # caller's context between steps. Callers who exit early should
-                    # use `contextlib.aclosing()` for deterministic cleanup.
-                    inner = _ahandle_generator(span, gen_ctx, fn(*args, **kwargs))
+                    async def step(operation):
+                        nonlocal gen_ctx
+                        if span is None:
+                            return await operation
+                        token, added = _attach_step(gen_ctx)
+                        try:
+                            return await operation
+                        except StopAsyncIteration:
+                            raise
+                        except Exception as exc:
+                            _record_error(span, exc)
+                            raise
+                        finally:
+                            gen_ctx = _detach_step(token, added)
+
+                    # An async for loop would discard asend values and athrow exceptions.
+                    resume, value = inner.asend, None
                     try:
-                        async for item in inner:
-                            yield item
+                        while True:
+                            try:
+                                item = await step(resume(value))
+                            except StopAsyncIteration:
+                                return
+                            try:
+                                value = yield item
+                                resume = inner.asend
+                            except BaseException as exc:
+                                resume, value = inner.athrow, exc
                     finally:
-                        await inner.aclose()
+                        try:
+                            await step(inner.aclose())
+                        finally:
+                            if span is not None:
+                                span.end()
 
                 return cast(F, async_gen_wrap)
             else:
@@ -437,9 +441,7 @@ def entity_method(
                 if isinstance(res, types.GeneratorType):
                     gen_ctx = context_api.get_current()
                     _detach_tokens(ctx_tokens)
-                    gen = _handle_generator(span, gen_ctx, res)
-                    next(gen)  # run to the priming yield, see _handle_generator
-                    return gen
+                    return _PrimedGenerator(_handle_generator(span, gen_ctx, res))
 
                 _handle_span_output(span, res, cls=JSONEncoder)
                 _cleanup_span(span, ctx_tokens)
