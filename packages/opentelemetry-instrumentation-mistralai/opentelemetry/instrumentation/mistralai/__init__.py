@@ -40,6 +40,8 @@ from mistralai.models import (
     ChatCompletionResponse,
     ChatCompletionChoice,
     AssistantMessage,
+    UserMessage,
+    SystemMessage,
     UsageInfo,
     EmbeddingResponse,
 )
@@ -347,8 +349,7 @@ def _accumulate_streaming_response(span, event_logger, llm_request_type, respons
         for idx, choice in enumerate(chunk_data.choices):
             if len(accumulated_response.choices) <= idx:
                 accumulated_response.choices.append(
-                    # Early SDKs require a finish reason, which may only arrive in the last chunk.
-                    ChatCompletionChoice.model_construct(
+                    ChatCompletionChoice(
                         index=idx,
                         message=AssistantMessage(role="assistant", content=""),
                         finish_reason=None,
@@ -394,8 +395,7 @@ async def _aaccumulate_streaming_response(
         for idx, choice in enumerate(chunk_data.choices):
             if len(accumulated_response.choices) <= idx:
                 accumulated_response.choices.append(
-                    # Early SDKs require a finish reason, which may only arrive in the last chunk.
-                    ChatCompletionChoice.model_construct(
+                    ChatCompletionChoice(
                         index=idx,
                         message=AssistantMessage(role="assistant", content=""),
                         finish_reason=None,
@@ -489,7 +489,10 @@ def _emit_message_events(method_wrapped: str, args, kwargs, event_logger):
     if method_wrapped == "mistralai.chat":
         messages = args[0] if len(args) > 0 else kwargs.get("messages", [])
         for message in messages:
-            if isinstance(message, dict):
+            if isinstance(message, (UserMessage, AssistantMessage, SystemMessage)):
+                role = message.role
+                content = message.content
+            elif isinstance(message, dict):
                 role = message.get("role", "unknown")
                 content = message.get("content")
             else:
