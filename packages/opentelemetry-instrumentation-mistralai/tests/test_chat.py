@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -917,8 +918,12 @@ def test_mistralai_chat_emit_message_events_with_tool_message(
     )
 
 
-def test_mistralai_chat_complete_preserves_tool_first_prompt_events(
-    instrument_with_content, log_exporter, tool_message_type
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_mistralai_chat_preserves_tool_first_prompt_events(
+    instrument_with_content, log_exporter, tool_message_type, streaming, use_async, chunked
 ):
     response = ChatCompletionResponse(
         id="response",
@@ -932,17 +937,44 @@ def test_mistralai_chat_complete_preserves_tool_first_prompt_events(
         ],
         usage=UsageInfo(prompt_tokens=2, completion_tokens=1, total_tokens=3),
     )
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json=response.model_dump(mode="json"))
-    )
-    with httpx.Client(transport=transport) as client:
-        Mistral(api_key="test_api_key", client=client).chat.complete(
-            model="mistral-tiny",
-            messages=[
-                tool_message_type(content="tool output", tool_call_id="call_xyz"),
-                UserMessage(content="follow-up query"),
-            ],
+
+    def respond(request):
+        body = response.model_dump(mode="json")
+        if not streaming:
+            return httpx.Response(200, json=body)
+        body["object"] = "chat.completion.chunk"
+        choice = body["choices"][0]
+        choice["delta"] = choice.pop("message")
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            text=f"data: {json.dumps(body)}\n\ndata: [DONE]\n\n",
         )
+
+    transport = httpx.MockTransport(respond)
+    chunks = [models.TextChunk(text="tool "), models.TextChunk(text="output")]
+    params = {
+        "model": "mistral-tiny",
+        "messages": [
+            tool_message_type(content=chunks if chunked else "tool output", tool_call_id="call_xyz"),
+            UserMessage(content="follow-up query"),
+        ],
+    }
+    if use_async:
+        async with httpx.AsyncClient(transport=transport) as client:
+            chat = Mistral(api_key="test_api_key", async_client=client).chat
+            if streaming:
+                stream = await chat.stream_async(**params)
+                assert [chunk.data.choices[0].delta.content async for chunk in stream] == ["answer"]
+            else:
+                await chat.complete_async(**params)
+    else:
+        with httpx.Client(transport=transport) as client:
+            chat = Mistral(api_key="test_api_key", client=client).chat
+            if streaming:
+                assert [chunk.data.choices[0].delta.content for chunk in chat.stream(**params)] == ["answer"]
+            else:
+                chat.complete(**params)
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -962,13 +994,15 @@ def test_mistralai_chat_emit_message_events_with_custom_message(
     messages = [
         UserMessage(content="first message"),
         SimpleNamespace(role="assistant", content="custom message"),
+        SimpleNamespace(role="assistant", content=[models.TextChunk(text="chunk")]),
     ]
 
     _emit_message_events("mistralai.chat", (messages,), {}, logger)
     logs = log_exporter.get_finished_logs()
-    assert len(logs) == 2
+    assert len(logs) == 3
     assert_message_in_logs(logs[0], "gen_ai.user.message", {"content": "first message"})
     assert_message_in_logs(logs[1], "gen_ai.assistant.message", {"content": "custom message"})
+    assert json.loads(logs[2].log_record.body["content"]) == [{"type": "text", "text": "chunk"}]
 
 
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):

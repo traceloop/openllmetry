@@ -487,15 +487,20 @@ def _emit_message_events(method_wrapped: str, args, kwargs, event_logger):
     if method_wrapped == "mistralai.chat":
         messages = args[0] if len(args) > 0 else kwargs.get("messages", [])
         for message in messages:
-            if ToolMessage is not None and isinstance(message, ToolMessage):
-                role = getattr(message, "role", None) or "tool"
-                content = getattr(message, "content", None)
-            elif isinstance(message, dict):
+            if isinstance(message, dict):
                 role = message.get("role", "unknown")
                 content = message.get("content")
             else:
-                role = getattr(message, "role", "unknown")
+                role = getattr(message, "role", None)
                 content = getattr(message, "content", None)
+                is_tool = ToolMessage is not None and isinstance(message, ToolMessage)
+                if is_tool and not role:
+                    role = "tool"
+                if isinstance(content, list):
+                    if is_tool and all(getattr(chunk, "type", None) == "text" for chunk in content):
+                        content = "".join(chunk.text for chunk in content)
+                    else:
+                        content = _content_as_str(content)
             emit_event(
                 MessageEvent(content=content, role=role or "unknown"), event_logger
             )
