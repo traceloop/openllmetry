@@ -32,6 +32,8 @@ To disable logging, set the `TRACELOOP_TRACE_CONTENT` environment variable to `f
 TRACELOOP_TRACE_CONTENT=false
 ```
 
+Regardless of `TRACELOOP_TRACE_CONTENT`, the `mcp.resource.uri` attribute strips URI userinfo, query parameters, and fragments while preserving the URI path (for example, `db://t?id=5` is recorded as `db://t`), so recorded `mcp.resource.uri` values exclude embedded credentials or signed-URL tokens and may not equal the full raw resource URI. When content capture is enabled (the default), `traceloop.entity.input` can still record the raw request URI; set `TRACELOOP_TRACE_CONTENT=false` to keep raw URIs out of span content.
+
 ## Diagnostics
 
 A failure inside this instrumentation never reaches your application: the traced call still goes out, and its result -- or its own exception -- is what the caller sees. Such a failure is logged at `WARNING` on the `opentelemetry.instrumentation.mcp` logger, with the stack at `DEBUG`.
