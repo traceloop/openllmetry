@@ -17,6 +17,8 @@ See packages/sample-app/sample_app/faithfulness_traces/BUG_agent_name_leak.md
 (shapes Q and T) for the discovery fixtures.
 """
 
+import asyncio
+
 import pytest
 from opentelemetry import context as context_api, trace
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
@@ -95,6 +97,26 @@ def test_sibling_agents_names_do_not_leak(exporter):
 
     assert by_name["weather.child"].attributes[GEN_AI_AGENT_NAME] == "weather_agent"
     assert by_name["synthesis"].attributes[GEN_AI_AGENT_NAME] == "trip_orchestrator"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_sync_agent_restores_parent_context(exporter):
+    future = asyncio.get_running_loop().create_future()
+    future.cancel()
+
+    @agent(name="lookup")
+    def lookup():
+        return future.result()
+
+    with trace.get_tracer(__name__).start_as_current_span("parent") as parent:
+        with pytest.raises(asyncio.CancelledError):
+            lookup()
+        _make_child_span("sibling")
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert "lookup.agent" in spans
+    assert spans["sibling"].parent.span_id == parent.get_span_context().span_id
+    assert GEN_AI_AGENT_NAME not in spans["sibling"].attributes
 
 
 @pytest.mark.asyncio
