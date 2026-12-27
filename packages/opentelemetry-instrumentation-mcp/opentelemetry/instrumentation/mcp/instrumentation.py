@@ -30,6 +30,10 @@ from opentelemetry.instrumentation.mcp.utils import (
 from opentelemetry.instrumentation.mcp.fastmcp_instrumentation import (
     FastMCPInstrumentor,
 )
+from opentelemetry.instrumentation.mcp.semconv import (
+    apply_request_semconv,
+    apply_response_semconv,
+)
 
 _instruments = ("mcp >= 1.6.0",)
 
@@ -410,6 +414,7 @@ class McpInstrumentor(BaseInstrumentor):
             clean_input = None
             with guard_trace(logger, "mcp.client.tool attributes"):
                 # Set tool-specific attributes
+                apply_request_semconv(span, method, params)
                 span.set_attribute(
                     SpanAttributes.TRACELOOP_SPAN_KIND,
                     TraceloopSpanKindValues.TOOL.value,
@@ -452,6 +457,7 @@ class McpInstrumentor(BaseInstrumentor):
             set_status_on_exception=False,
         ) as span:
             with guard_trace(logger, "mcp.client.method attributes"):
+                apply_request_semconv(span, method, params)
                 # The serialized request is content: it carries caller-supplied
                 # params, so it is recorded only when content capture is enabled.
                 if should_send_prompts():
@@ -497,6 +503,7 @@ class McpInstrumentor(BaseInstrumentor):
             else:
                 span.set_status(Status(StatusCode.OK))
         with guard_trace(logger, "mcp.client.send_request decorate"):
+            apply_response_semconv(span, method, traced)
             # Add output. The response body is content, so it is recorded only
             # when content capture is enabled.
             if not should_send_prompts():
