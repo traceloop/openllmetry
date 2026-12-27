@@ -2,7 +2,7 @@
   "name": "opentelemetry-semantic-conventions-ai",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "projectType": "library",
-  "sourceRoot": "packages/opentelemetry-semantic-conventions-ai/opentelemetry/semconv/ai",
+  "sourceRoot": "packages/opentelemetry-semantic-conventions-ai/opentelemetry/semconv_ai",
   "targets": {
     "lock": {
       "executor": "nx:run-commands",
