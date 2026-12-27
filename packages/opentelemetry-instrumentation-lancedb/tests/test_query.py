@@ -21,7 +21,7 @@ def add_data(collection):
         {"vector": [9.5, 56.2], "item": "buzz", "price": 200.0},
     ]
     tbl = db.open_table("my_table")
-    tbl.add(data=dataToAdd)
+    tbl.add(dataToAdd)
 
 
 def test_lancedb_add(exporter, collection):
@@ -39,7 +39,7 @@ def test_lancedb_add(exporter, collection):
 def test_lancedb_search(exporter, collection):
     add_data(collection)
     tbl = db.open_table("my_table")
-    tbl.search(query=[100, 100]).limit(2).to_pandas()
+    tbl.search([100, 100]).limit(2).to_pandas()
 
     spans = exporter.get_finished_spans()
     span = next(span for span in spans if span.name == "lancedb.search")
@@ -52,7 +52,7 @@ def test_lancedb_search(exporter, collection):
 def test_lancedb_delete(exporter, collection):
     add_data(collection)
     tbl = db.open_table("my_table")
-    tbl.delete(where='item = "fizz"')
+    tbl.delete('item = "fizz"')
 
     spans = exporter.get_finished_spans()
     span = next(span for span in spans if span.name == "lancedb.delete")

@@ -62,7 +62,7 @@ def insert_data(collection):
     ]
     for i in data:
         i["color_tag"] = "{}_{}".format(i["color"], i["tag"])
-    milvus.insert(collection_name=collection, data=data)
+    milvus.insert(collection, data)
 
 
 def test_milvus_insert(exporter, collection, reader):
@@ -253,9 +253,7 @@ def test_milvus_get_collection(exporter, collection):
 
 def test_milvus_delete_collection(exporter, collection, reader):
     insert_data(collection)
-    milvus.delete(
-        collection_name=collection, ids=[1000, 1001, 1002], timeout=10
-    )
+    milvus.delete(collection, [1000, 1001, 1002], timeout=10)
     spans = exporter.get_finished_spans()
     span = next(span for span in spans if span.name == "milvus.delete")
 

@@ -8,7 +8,7 @@ from typing import Callable, Collection, Optional
 
 from opentelemetry import context as context_api
 from opentelemetry import trace
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.together._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.together.config import Config
 from opentelemetry.instrumentation.together.event_emitter import (

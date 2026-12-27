@@ -13,7 +13,7 @@ import time
 from typing import Collection
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.litellm._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.litellm.config import Config
 from opentelemetry.instrumentation.litellm.event_emitter import emit_event
@@ -118,10 +118,17 @@ _ProviderName = GenAIAttributes.GenAiProviderNameValues
 _PROVIDER_ALIASES = {
     "azure": _ProviderName.AZURE_AI_OPENAI.value,
     "azure_ai": _ProviderName.AZURE_AI_INFERENCE.value,
+    "azure_text": _ProviderName.AZURE_AI_OPENAI.value,
     "bedrock": _ProviderName.AWS_BEDROCK.value,
+    "bedrock_mantle": _ProviderName.AWS_BEDROCK.value,
+    "cohere_chat": _ProviderName.COHERE.value,
     "vertex_ai": _ProviderName.GCP_VERTEX_AI.value,
+    "vertex_ai_beta": _ProviderName.GCP_VERTEX_AI.value,
     "gemini": _ProviderName.GCP_GEMINI.value,
     "mistral": _ProviderName.MISTRAL_AI.value,
+    "watsonx": _ProviderName.IBM_WATSONX_AI.value,
+    "watsonx_text": _ProviderName.IBM_WATSONX_AI.value,
+    "xai": _ProviderName.X_AI.value,
 }
 
 
@@ -176,6 +183,15 @@ def _set_request_attributes(span, kwargs):
     _set_span_attribute(
         span, GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS, kwargs.get("max_tokens")
     )
+
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_SEED, kwargs.get("seed"))
+    stop = kwargs.get("stop")
+    if stop:
+        if isinstance(stop, str):
+            stop = [stop]
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, stop)
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_FREQUENCY_PENALTY, kwargs.get("frequency_penalty"))
+    _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_PRESENCE_PENALTY, kwargs.get("presence_penalty"))
 
 
 def _build_tool_def(tool):
@@ -513,12 +529,12 @@ def _record_metrics(metrics, provider, model, duration, response_dict, request_t
         if prompt_tokens is not None:
             metrics["tokens_histogram"].record(
                 prompt_tokens,
-                attributes={**attributes, SpanAttributes.GEN_AI_USAGE_TOKEN_TYPE: "input"},
+                attributes={**attributes, GenAIAttributes.GEN_AI_TOKEN_TYPE: "input"},
             )
         if completion_tokens is not None:
             metrics["tokens_histogram"].record(
                 completion_tokens,
-                attributes={**attributes, SpanAttributes.GEN_AI_USAGE_TOKEN_TYPE: "output"},
+                attributes={**attributes, GenAIAttributes.GEN_AI_TOKEN_TYPE: "output"},
             )
 
     choices = response_dict.get("choices")

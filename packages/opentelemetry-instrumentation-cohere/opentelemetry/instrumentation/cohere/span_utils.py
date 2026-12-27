@@ -194,24 +194,16 @@ def set_span_response_attributes(span, response):
         meta_dict = to_dict(response_dict.get("meta", {}))
         billed_units = meta_dict.get("billed_units", {})
         billed_units_dict = to_dict(billed_units)
-        input_tokens = billed_units_dict.get("input_tokens", 0)
-        output_tokens = billed_units_dict.get("output_tokens", 0)
-
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_TOTAL_TOKENS,
-            input_tokens + output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
-            output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
-            input_tokens,
-        )
+        input_tokens = billed_units_dict.get("input_tokens")
+        output_tokens = billed_units_dict.get("output_tokens")
+        _set_span_attribute(span, SpanAttributes.LLM_USAGE_PROMPT_TOKENS, input_tokens)
+        _set_span_attribute(span, SpanAttributes.LLM_USAGE_COMPLETION_TOKENS, output_tokens)
+        if input_tokens is not None or output_tokens is not None:
+            _set_span_attribute(
+                span,
+                SpanAttributes.LLM_USAGE_TOTAL_TOKENS,
+                (input_tokens or 0) + (output_tokens or 0),
+            )
 
     # Cohere API v2
     if response_dict.get("usage"):
@@ -220,23 +212,16 @@ def set_span_response_attributes(span, response):
         # (possibly pre-prompted)")
         usage_dict = to_dict(response_dict.get("usage", {}))
         billed_units_dict = to_dict(usage_dict.get("billed_units", {}))
-        input_tokens = billed_units_dict.get("input_tokens", 0)
-        output_tokens = billed_units_dict.get("output_tokens", 0)
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_TOTAL_TOKENS,
-            input_tokens + output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_COMPLETION_TOKENS,
-            output_tokens,
-        )
-        _set_span_attribute(
-            span,
-            SpanAttributes.LLM_USAGE_PROMPT_TOKENS,
-            input_tokens,
-        )
+        input_tokens = billed_units_dict.get("input_tokens")
+        output_tokens = billed_units_dict.get("output_tokens")
+        _set_span_attribute(span, SpanAttributes.LLM_USAGE_PROMPT_TOKENS, input_tokens)
+        _set_span_attribute(span, SpanAttributes.LLM_USAGE_COMPLETION_TOKENS, output_tokens)
+        if input_tokens is not None or output_tokens is not None:
+            _set_span_attribute(
+                span,
+                SpanAttributes.LLM_USAGE_TOTAL_TOKENS,
+                (input_tokens or 0) + (output_tokens or 0),
+            )
 
 
 def _set_span_chat_response(span, response):

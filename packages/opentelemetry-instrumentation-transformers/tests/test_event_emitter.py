@@ -25,7 +25,7 @@ _SCRIPT = textwrap.dedent(
 
     os.environ["TRACELOOP_TRACE_CONTENT"] = "true"
 
-    from opentelemetry._logs import LogRecord
+    from opentelemetry.logs import LogRecord
     from opentelemetry.instrumentation.transformers.config import Config
     from opentelemetry.instrumentation.transformers.event_emitter import (
         emit_prompt_events,

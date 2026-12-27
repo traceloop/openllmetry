@@ -6,7 +6,7 @@
   "private": true,
   "devDependencies": {
     "@nx/devkit": "^24.1.1",
-    "@nxlv/python": "^22.2.2",
+    "@nxlv/python": "^23.6.0",
     "nx": "^24.1.1"
   },
   "overrides": {
