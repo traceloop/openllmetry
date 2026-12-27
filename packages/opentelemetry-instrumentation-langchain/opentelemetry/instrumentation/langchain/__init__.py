@@ -322,17 +322,20 @@ class LangchainInstrumentor(BaseInstrumentor):
                 logger.debug("Failed to wrap AgentMiddleware.%s: %s", hook_name, e)
 
     def _uninstrument(self, **kwargs):
-        unwrap("langchain_core.callbacks", "BaseCallbackManager.__init__")
+        # unwrap() takes a dotted class path plus a plain attribute name;
+        # the wrap-style ("langgraph.pregel", "Pregel.stream") form never
+        # resolves and silently leaves wrappers in place.
+        unwrap("langchain_core.callbacks.BaseCallbackManager", "__init__")
 
         # Unwrap LangGraph components
         if is_package_available("langgraph"):
             try:
-                unwrap("langgraph.pregel", "Pregel.stream")
-                unwrap("langgraph.pregel", "Pregel.astream")
+                unwrap("langgraph.pregel.Pregel", "stream")
+                unwrap("langgraph.pregel.Pregel", "astream")
             except Exception:
                 pass
             try:
-                unwrap("langgraph.types", "Command.__init__")
+                unwrap("langgraph.types.Command", "__init__")
             except Exception:
                 pass
 
@@ -342,7 +345,7 @@ class LangchainInstrumentor(BaseInstrumentor):
             async_hooks = ["abefore_model", "aafter_model", "abefore_agent", "aafter_agent"]
             for hook_name in sync_hooks + async_hooks:
                 try:
-                    unwrap("langchain.agents.middleware.types", f"AgentMiddleware.{hook_name}")
+                    unwrap("langchain.agents.middleware.types.AgentMiddleware", hook_name)
                 except Exception:
                     pass
 
@@ -370,17 +373,17 @@ class LangchainInstrumentor(BaseInstrumentor):
 
         if not self.disable_trace_context_propagation:
             if is_package_available("langchain_community"):
-                unwrap("langchain_community.llms.openai", "BaseOpenAI._generate")
-                unwrap("langchain_community.llms.openai", "BaseOpenAI._agenerate")
-                unwrap("langchain_community.llms.openai", "BaseOpenAI._stream")
-                unwrap("langchain_community.llms.openai", "BaseOpenAI._astream")
+                unwrap("langchain_community.llms.openai.BaseOpenAI", "_generate")
+                unwrap("langchain_community.llms.openai.BaseOpenAI", "_agenerate")
+                unwrap("langchain_community.llms.openai.BaseOpenAI", "_stream")
+                unwrap("langchain_community.llms.openai.BaseOpenAI", "_astream")
             if is_package_available("langchain_openai"):
-                unwrap("langchain_openai.llms.base", "BaseOpenAI._generate")
-                unwrap("langchain_openai.llms.base", "BaseOpenAI._agenerate")
-                unwrap("langchain_openai.llms.base", "BaseOpenAI._stream")
-                unwrap("langchain_openai.llms.base", "BaseOpenAI._astream")
-                unwrap("langchain_openai.chat_models.base", "BaseChatOpenAI._generate")
-                unwrap("langchain_openai.chat_models.base", "BaseChatOpenAI._agenerate")
+                unwrap("langchain_openai.llms.base.BaseOpenAI", "_generate")
+                unwrap("langchain_openai.llms.base.BaseOpenAI", "_agenerate")
+                unwrap("langchain_openai.llms.base.BaseOpenAI", "_stream")
+                unwrap("langchain_openai.llms.base.BaseOpenAI", "_astream")
+                unwrap("langchain_openai.chat_models.base.BaseChatOpenAI", "_generate")
+                unwrap("langchain_openai.chat_models.base.BaseChatOpenAI", "_agenerate")
                 # unwrap("langchain_openai.chat_models.base", "BaseOpenAI._stream")
                 # unwrap("langchain_openai.chat_models.base", "BaseOpenAI._astream")
 

@@ -1,0 +1,112 @@
+"""Regression test: LangChainInstrumentor.uninstrument() must remove wrappers.
+
+opentelemetry.instrumentation.utils.unwrap(obj, attr) splits a dotted obj
+string into module path + class name and then does getattr(obj, attr) with
+attr as a plain attribute name. The previous _uninstrument used wrap-style
+calls such as unwrap("langgraph.pregel", "Pregel.stream"), so attr
+"Pregel.stream" never resolves and uninstrument() silently did nothing
+for every class-method target.
+"""
+import wrapt
+from opentelemetry.sdk.trace import TracerProvider
+
+from opentelemetry.instrumentation.langchain import LangchainInstrumentor
+
+
+def _is_wrapped(fn):
+    # wrapt.ObjectProxy is available across the supported wrapt 1.x/2.x range;
+    # wrapt.BaseObjectProxy is not present in wrapt 1.x.
+    return isinstance(fn, wrapt.ObjectProxy) and hasattr(fn, "__wrapped__")
+
+
+def _targets():
+    targets = []
+
+    from langchain_core.callbacks import BaseCallbackManager
+
+    targets.append((BaseCallbackManager, "__init__"))
+
+    try:
+        from langgraph.pregel import Pregel
+    except ImportError:
+        Pregel = None
+    if Pregel is not None:
+        targets += [(Pregel, "stream"), (Pregel, "astream")]
+
+    try:
+        from langgraph.types import Command
+    except ImportError:
+        Command = None
+    if Command is not None:
+        targets.append((Command, "__init__"))
+
+    try:
+        from langchain.agents.middleware.types import AgentMiddleware
+    except ImportError:
+        AgentMiddleware = None
+    if AgentMiddleware is not None:
+        for hook in ("before_model", "after_model", "before_agent", "after_agent"):
+            if hasattr(AgentMiddleware, hook):
+                targets.append((AgentMiddleware, hook))
+
+    # Module-level factory functions, patched at both definition and
+    # re-export locations.
+    try:
+        import importlib as _il
+
+        _lg_executor = _il.import_module("langgraph.prebuilt.chat_agent_executor")
+        _lg_create = _il.import_module("langgraph.prebuilt")
+        if hasattr(_lg_executor, "create_react_agent"):
+            targets.append((_lg_executor, "create_react_agent"))
+        if hasattr(_lg_create, "create_react_agent"):
+            targets.append((_lg_create, "create_react_agent"))
+    except ImportError:
+        pass
+
+    try:
+        import importlib as _il
+
+        _lc_factory = _il.import_module("langchain.agents.factory")
+        _lc_create = _il.import_module("langchain.agents")
+        if hasattr(_lc_factory, "create_agent"):
+            targets.append((_lc_factory, "create_agent"))
+        if hasattr(_lc_create, "create_agent"):
+            targets.append((_lc_create, "create_agent"))
+    except ImportError:
+        pass
+
+    # Optional OpenAI LLM classes (wrapped only when those packages exist).
+    for module_path, class_name in (
+        ("langchain_community.llms.openai", "BaseOpenAI"),
+        ("langchain_openai.llms.base", "BaseOpenAI"),
+        ("langchain_openai.chat_models.base", "BaseChatOpenAI"),
+    ):
+        try:
+            import importlib
+
+            cls = getattr(importlib.import_module(module_path), class_name)
+        except (ImportError, AttributeError):
+            continue
+        for method in ("_generate", "_agenerate"):
+            if hasattr(cls, method):
+                targets.append((cls, method))
+
+    return targets
+
+
+def test_uninstrument_removes_wrappers():
+    instrumentor = LangchainInstrumentor()
+    instrumentor.instrument(tracer_provider=TracerProvider())
+    try:
+        for obj, method in _targets():
+            assert _is_wrapped(getattr(obj, method)), f"{obj}.{method} not wrapped"
+
+        instrumentor.uninstrument()
+
+        for obj, method in _targets():
+            assert not _is_wrapped(getattr(obj, method)), (
+                f"{obj}.{method} still wrapped after uninstrument()"
+            )
+    finally:
+        # never leave wrappers behind for other tests
+        instrumentor.uninstrument()
