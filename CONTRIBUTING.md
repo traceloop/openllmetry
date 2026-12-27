@@ -8,12 +8,25 @@ Please refer to our [Contributing Guide](https://traceloop.com/docs/openllmetry/
 
 A few steps to set up this repo locally.
 
-Run the following at repo root to setup the yarn dependencies.
+Run the following at the repo root to install the Node.js dependencies with npm.
 ```shell
 npm ci
 ```
 
+On Windows, if PowerShell reports that `npm.ps1` or `npx.ps1` cannot be loaded
+because running scripts is disabled, use `npm.cmd` and `npx.cmd` instead. For
+example:
+
+```powershell
+npm.cmd ci
+npx.cmd nx run opentelemetry-instrumentation-openai:test
+```
+
 Make sure `uv` is installed for python packages managed by `uv`.
+
+`npm ci` installs the Node.js dependencies only. Before running a package's
+lint or test target on a fresh checkout, run its `install` target so that the
+Python test dependencies are installed:
 
 On Linux, set `export UV_LINK_MODE=copy` before installing. uv hardlinks packages
 from its cache there, and nltk>=3.10 (pulled in by llama-index, e.g. in the
