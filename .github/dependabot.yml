@@ -246,6 +246,9 @@ updates:
     directory: "/tools/tox"
     schedule:
       interval: "weekly"
+    # Same minimum release age as the SDK canary: hijacked releases are usually pulled within days.
+    cooldown:
+      default-days: 7
     groups:
       gha:
         patterns:
