@@ -57,21 +57,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Free up disk space
-        run: |
-          # Remove unnecessary software and cached packages
-          sudo apt-get remove -y '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' azure-cli google-cloud-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri || true
-          sudo apt-get autoremove -y
-          sudo apt-get clean
-          # Remove Docker images and containers
-          docker system prune -af || true
-          # Remove additional system files
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          sudo rm -rf /imagegeneration || true
-          # Clear APT cache completely
-          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* || true
-          # Show available space
-          df -h
+      - name: Disk space before
+        run: df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -103,9 +90,14 @@ jobs:
       - run: npm ci --cache ~/.npm --prefer-offline
       - name: Clean npm cache
         run: npm cache clean --force || true
-      - run: npx nx affected -t install
-      - run: npx nx affected -t lint --parallel=3
+      # sample-app is excluded because its lock pulls several GB of CUDA wheels on Linux.
+      # Its lint target needs that same env (uv run syncs it).
+      - run: npx nx affected -t install --exclude='sample-app'
+      - run: npx nx affected -t lint --exclude='sample-app' --parallel=3
       - run: npx nx affected -t type-check --parallel=3
+      - name: Disk space after
+        if: always()
+        run: df -h /
 
   build-packages:
     name: Build Packages
@@ -115,21 +107,8 @@ jobs:
         python-version: ["3.11"]
 
     steps:
-      - name: Free up disk space
-        run: |
-          # Remove unnecessary software and cached packages
-          sudo apt-get remove -y '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' azure-cli google-cloud-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri || true
-          sudo apt-get autoremove -y
-          sudo apt-get clean
-          # Remove Docker images and containers
-          docker system prune -af || true
-          # Remove additional system files
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          sudo rm -rf /imagegeneration || true
-          # Clear APT cache completely
-          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* || true
-          # Show available space
-          df -h
+      - name: Disk space before
+        run: df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -160,11 +139,16 @@ jobs:
         run: npm cache clean --force || true
 
       - name: Install
-        run: npx nx affected -t install --parallel=2
+        # sample-app: see the comment in the Lint job. It has no build-release target.
+        run: npx nx affected -t install --exclude='sample-app' --parallel=2
 
 
       - name: Build
         run: npx nx affected -t build-release --parallel=2
+
+      - name: Disk space after
+        if: always()
+        run: df -h /
 
       - name: Clean build artifacts to save space
         run: |
@@ -184,21 +168,8 @@ jobs:
       UV_PYTHON: ${{ matrix.python-version }}
 
     steps:
-      - name: Free up disk space
-        run: |
-          # Remove unnecessary software and cached packages
-          sudo apt-get remove -y '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' azure-cli google-cloud-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri || true
-          sudo apt-get autoremove -y
-          sudo apt-get clean
-          # Remove Docker images and containers
-          docker system prune -af || true
-          # Remove additional system files
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          sudo rm -rf /imagegeneration || true
-          # Clear APT cache completely
-          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* || true
-          # Show available space
-          df -h
+      - name: Disk space before
+        run: df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -238,6 +209,10 @@ jobs:
         env:
           HAYSTACK_TELEMETRY_ENABLED: False
         run: npx nx affected -t test --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2
+
+      - name: Disk space after
+        if: always()
+        run: df -h /
 
       - name: Clean test artifacts to save space
         run: |
