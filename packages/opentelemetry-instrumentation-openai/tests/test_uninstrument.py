@@ -6,9 +6,44 @@ first arg as a dotted path and getattr(module, "Class.method") never
 resolves). Tracing stayed active after uninstrument(), and re-instrumenting
 stacked a second wrapper.
 """
+import pytest
 import wrapt
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.instrumentation.openai import OpenAIInstrumentor
+from opentelemetry.instrumentation.openai.shared.config import Config
+
+
+@pytest.fixture
+def restore_session_instrumentation(instrument_legacy, tracer_provider, meter_provider):
+    """Restore the session-scoped instrumentation after each test here.
+
+    instrument_legacy is session-scoped and OpenAIInstrumentor is a
+    singleton wrapping the SDK classes process-wide, so the
+    uninstrument() calls in these tests would otherwise leave every
+    later test in this process without spans. Snapshot Config first
+    (constructing a bare instrumentor in the tests resets it), then on
+    teardown uninstrument and re-instrument with the session providers.
+    """
+    config_snapshot = {
+        name: getattr(Config, name)
+        for name in (
+            "enrich_assistant",
+            "exception_logger",
+            "get_common_metrics_attributes",
+            "upload_base64_image",
+            "enable_trace_context_propagation",
+            "use_legacy_attributes",
+            "event_logger",
+        )
+    }
+    yield instrument_legacy
+    instrument_legacy.uninstrument()
+    for name, value in config_snapshot.items():
+        setattr(Config, name, value)
+    instrument_legacy.instrument(
+        tracer_provider=tracer_provider,
+        meter_provider=meter_provider,
+    )
 
 
 def _is_wrapped(fn):
@@ -58,7 +93,7 @@ def _targets():
     return targets
 
 
-def test_uninstrument_removes_wrappers():
+def test_uninstrument_removes_wrappers(restore_session_instrumentation):
     instrumentor = OpenAIInstrumentor()
     instrumentor.instrument(tracer_provider=TracerProvider())
     try:
@@ -76,7 +111,7 @@ def test_uninstrument_removes_wrappers():
         instrumentor.uninstrument()
 
 
-def test_reinstrument_does_not_stack_wrappers():
+def test_reinstrument_does_not_stack_wrappers(restore_session_instrumentation):
     instrumentor = OpenAIInstrumentor()
     instrumentor.instrument(tracer_provider=TracerProvider())
     try:
