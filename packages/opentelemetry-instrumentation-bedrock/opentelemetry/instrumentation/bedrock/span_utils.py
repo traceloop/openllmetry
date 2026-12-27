@@ -894,6 +894,9 @@ def set_converse_model_span_attributes(span, provider, model, kwargs):
             additional_fields = json.loads(additional_fields)
         except (json.JSONDecodeError, TypeError):
             additional_fields = {}
+    if not isinstance(additional_fields, dict):
+        # e.g. a JSON array/scalar: never interrupt span capture over it.
+        additional_fields = {}
     _set_span_attribute(
         span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, additional_fields.get("top_k")
     )

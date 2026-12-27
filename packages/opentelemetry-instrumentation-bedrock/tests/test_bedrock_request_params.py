@@ -7,6 +7,8 @@ top_k / stop_sequences).
 """
 from unittest.mock import MagicMock
 
+import pytest
+
 from opentelemetry.instrumentation.bedrock.span_utils import (
     _set_anthropic_messages_span_attributes,
     set_converse_model_span_attributes,
@@ -50,6 +52,38 @@ class TestConverseRequestParams:
         attrs = _attrs(span)
         assert "gen_ai.request.top_k" not in attrs
         assert "gen_ai.request.stop_sequences" not in attrs
+
+    def test_top_k_from_json_string_additional_fields(self):
+        span = MagicMock()
+        set_converse_model_span_attributes(
+            span,
+            provider="aws.bedrock",
+            model="anthropic.claude-3-haiku-20240307-v1:0",
+            kwargs={
+                "inferenceConfig": {},
+                "additionalModelRequestFields": '{"top_k": 250}',
+            },
+        )
+        assert _attrs(span)["gen_ai.request.top_k"] == 250
+
+    @pytest.mark.parametrize(
+        "fields",
+        ['["top_k"]', "null", "123", ["top_k"], 123],
+    )
+    def test_non_dict_additional_fields_do_not_raise(self, fields):
+        # A JSON array/scalar (or a non-string mapping-like value) must not
+        # interrupt span capture with AttributeError on .get().
+        span = MagicMock()
+        set_converse_model_span_attributes(
+            span,
+            provider="aws.bedrock",
+            model="m",
+            kwargs={
+                "inferenceConfig": {},
+                "additionalModelRequestFields": fields,
+            },
+        )
+        assert "gen_ai.request.top_k" not in _attrs(span)
 
 
 class TestInvokeModelRequestParams:
