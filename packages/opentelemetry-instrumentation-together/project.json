@@ -53,8 +53,7 @@
       "executor": "nx:run-commands",
       "inputs": [
         "default",
-        "{workspaceRoot}/tools/tox/pyproject.toml",
-        "{workspaceRoot}/tools/tox/uv.lock"
+        "{workspaceRoot}/tools/tox/**/*"
       ],
       "outputs": [
         "{workspaceRoot}/reports/packages/opentelemetry-instrumentation-together/unittests",
