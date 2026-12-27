@@ -9,10 +9,21 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from opentelemetry.instrumentation.bedrock.config import Config
 from opentelemetry.instrumentation.bedrock.span_utils import (
     _set_anthropic_messages_span_attributes,
     set_converse_model_span_attributes,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_token_enrichment(monkeypatch):
+    # Other test modules enable Config.enrich_token_usage globally via
+    # BedrockInstrumentor(enrich_token_usage=True) and never restore it.
+    # The Invoke Model tests here pass empty responses, which the enrich
+    # branch cannot process (TypeError on response_body.get("content")).
+    # monkeypatch restores the previous value after each test.
+    monkeypatch.setattr(Config, "enrich_token_usage", False)
 
 
 def _attrs(span):
@@ -53,6 +64,27 @@ class TestConverseRequestParams:
         assert "gen_ai.request.top_k" not in attrs
         assert "gen_ai.request.stop_sequences" not in attrs
 
+    def test_stop_sequences_withheld_when_content_tracing_off(self, monkeypatch):
+        monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+        span = MagicMock()
+        set_converse_model_span_attributes(
+            span,
+            provider="aws.bedrock",
+            model="anthropic.claude-3-haiku-20240307-v1:0",
+            kwargs={
+                "inferenceConfig": {
+                    "maxTokens": 512,
+                    "stopSequences": ["</answer>"],
+                },
+                "additionalModelRequestFields": {"top_k": 250},
+            },
+        )
+        attrs = _attrs(span)
+        assert "gen_ai.request.stop_sequences" not in attrs
+        # numeric request params are metadata, not content: still recorded
+        assert attrs["gen_ai.request.top_k"] == 250
+        assert attrs["gen_ai.request.max_tokens"] == 512
+
     def test_top_k_from_json_string_additional_fields(self):
         span = MagicMock()
         set_converse_model_span_attributes(
@@ -65,6 +97,28 @@ class TestConverseRequestParams:
             },
         )
         assert _attrs(span)["gen_ai.request.top_k"] == 250
+
+    def test_non_dict_additional_fields_handler_level(self):
+        # Through the Converse handler (not just the setter): a non-dict
+        # additionalModelRequestFields must not escape or set top_k, and
+        # the remaining request attributes are still recorded.
+        from opentelemetry.instrumentation.bedrock import _handle_converse
+
+        span = MagicMock()
+        _handle_converse(
+            span,
+            {
+                "modelId": "anthropic.claude-3-haiku-20240307-v1:0",
+                "inferenceConfig": {"maxTokens": 10},
+                "additionalModelRequestFields": ["top_k"],
+            },
+            {},
+            MagicMock(),
+            None,
+        )
+        attrs = _attrs(span)
+        assert "gen_ai.request.top_k" not in attrs
+        assert attrs["gen_ai.request.max_tokens"] == 10
 
     @pytest.mark.parametrize(
         "fields",
@@ -119,3 +173,23 @@ class TestInvokeModelRequestParams:
         attrs = _attrs(span)
         assert "gen_ai.request.top_k" not in attrs
         assert "gen_ai.request.stop_sequences" not in attrs
+
+    def test_stop_sequences_withheld_when_content_tracing_off(self, monkeypatch):
+        monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+        span = MagicMock()
+        _set_anthropic_messages_span_attributes(
+            span,
+            request_body={
+                "max_tokens": 512,
+                "top_k": 100,
+                "stop_sequences": ["</answer>"],
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+            response_body={},
+            headers={},
+            metric_params=MagicMock(),
+        )
+        attrs = _attrs(span)
+        assert "gen_ai.request.stop_sequences" not in attrs
+        assert attrs["gen_ai.request.top_k"] == 100
+        assert attrs["gen_ai.request.max_tokens"] == 512

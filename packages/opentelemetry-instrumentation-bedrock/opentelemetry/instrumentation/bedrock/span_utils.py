@@ -469,7 +469,9 @@ def _set_anthropic_messages_span_attributes(
         span, GenAIAttributes.GEN_AI_REQUEST_TOP_K, request_body.get("top_k")
     )
     stop_sequences = request_body.get("stop_sequences")
-    if stop_sequences:
+    # Stop strings are caller-supplied raw text: only record them when
+    # content tracing is enabled, like prompts/completions.
+    if stop_sequences and should_send_prompts():
         _set_span_attribute(
             span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, stop_sequences
         )
@@ -883,7 +885,9 @@ def set_converse_model_span_attributes(span, provider, model, kwargs):
         span, GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS, config.get("maxTokens")
     )
     stop_sequences = config.get("stopSequences")
-    if stop_sequences:
+    # Stop strings are caller-supplied raw text: only record them when
+    # content tracing is enabled, like prompts/completions.
+    if stop_sequences and should_send_prompts():
         _set_span_attribute(
             span, GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES, stop_sequences
         )
