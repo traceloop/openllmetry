@@ -2,6 +2,7 @@
 
 import pytest
 from langchain.agents.middleware.types import AgentMiddleware
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 from opentelemetry.instrumentation.langchain.patch import (
@@ -23,6 +24,15 @@ class State(TypedDict):
 def lookup(question: str) -> str:
     """Look something up."""
     raise ValueError(f"no answer for: {question}")
+
+
+class FailingChatModel(FakeListChatModel):
+    """A provider that rejects the request and quotes the prompt."""
+
+    responses: list[str] = []
+
+    def _call(self, messages, *args, **kwargs):
+        raise ValueError(f"no answer for: {messages[0].content}")
 
 
 def fail(state: State):
@@ -47,6 +57,8 @@ async def run(where: str, tracer_provider):
     with pytest.raises(ValueError, match=PRIVATE):
         if where == "tool":
             lookup.invoke(state)
+        elif where == "chat model":
+            FailingChatModel().invoke(PRIVATE)
         elif where == "graph":
             failing_graph().invoke(state)
         elif where == "async graph":
@@ -65,7 +77,7 @@ def failed_spans(span_exporter):
     return spans
 
 
-WHERE = ["tool", "graph", "async graph", "middleware", "async middleware"]
+WHERE = ["tool", "chat model", "graph", "async graph", "middleware", "async middleware"]
 
 
 @pytest.mark.asyncio
