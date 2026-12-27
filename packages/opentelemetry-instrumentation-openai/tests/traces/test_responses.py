@@ -14,8 +14,10 @@ from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
 from opentelemetry.instrumentation.openai.v1 import responses_wrappers
 from opentelemetry.instrumentation.openai.v1.responses_wrappers import (
+    async_responses_cancel_wrapper,
     async_responses_get_or_create_wrapper,
     get_tools_from_kwargs,
+    responses_cancel_wrapper,
     responses_get_or_create_wrapper,
 )
 from opentelemetry.sdk.trace import TracerProvider
@@ -925,6 +927,13 @@ async def _async_poll_until_done(client, response_id, poll_interval):
     raise AssertionError(f"{response_id} still {response.status}")
 
 
+def _assert_span_has_final_output(span, response):
+    assert response.output_text
+    output_parts = [message["parts"] for message in get_output_messages(span)]
+    assert output_parts == [[{"type": "text", "content": response.output_text}]]
+    assert span.attributes["openai.response.service_tier"] == response.service_tier
+
+
 @contextlib.contextmanager
 def _uninstrumented():
     """Calls made here stand in for another process that shares the response, unseen by this one."""
@@ -1201,7 +1210,29 @@ def test_polled_response_emits_one_span_with_original_input_then_is_removed(
     assert len(spans) == 1
     assert "original question" in spans[0].attributes["gen_ai.input.messages"]
     assert spans[0].start_time < between_create_and_retrieve, "span must start at create(), not retrieve()"
+    _assert_span_has_final_output(spans[0], completed)
     assert len(responses_wrappers.responses) == 0
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_polled_response_emits_one_span_with_original_input_then_is_removed.yaml")
+@pytest.mark.asyncio
+async def test_async_polled_response_span_has_final_output(
+    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
+    async_openai_client: AsyncOpenAI, poll_interval,
+):
+    """Async counterpart: the span has the output of the completed poll, not of the queued create()."""
+    created = await async_openai_client.responses.create(
+        model=_MODEL, input="original question: name one color.", background=True, max_output_tokens=16
+    )
+    assert created.status in _PENDING
+    assert created.output == []
+
+    completed = await _async_poll_until_done(async_openai_client, created.id, poll_interval)
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    _assert_span_has_final_output(spans[0], completed)
 
 
 @pytest.mark.vcr
@@ -1246,6 +1277,7 @@ def test_retrieve_after_interrupted_stream_keeps_original_input(
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 2, "the completed retrieve() must emit its own span after the stream span"
     assert "original question" in spans[-1].attributes["gen_ai.input.messages"]
+    _assert_span_has_final_output(spans[-1], completed)
     assert len(responses_wrappers.responses) == 0
 
 
@@ -1445,6 +1477,126 @@ async def test_failed_async_response_is_removed_and_emits_span(
 
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
+
+
+def _make_background_response(status, output, service_tier=None):
+    """A background response as a poll sees it while `status`.
+
+    Can't be recorded on demand: every recorded poll before completion has empty output, and the API
+    can't be made to fail a response on request.
+    """
+    from openai.types.responses import Response
+
+    return Response.model_validate({
+        "id": "resp_background",
+        "object": "response",
+        "created_at": 1,
+        "model": _MODEL,
+        "status": status,
+        "output": output,
+        "service_tier": service_tier,
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    })
+
+
+def _tool_call(arguments, status="completed"):
+    return {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "get_weather",
+        "arguments": arguments,
+        "status": status,
+    }
+
+
+def _message(text):
+    return {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "in_progress",
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
+
+
+async def _run_through_wrapper(
+    tracer, is_async, responses, wrappers=(responses_get_or_create_wrapper, async_responses_get_or_create_wrapper)
+):
+    """Pass the responses through the (sync, async) wrapper, create()/retrieve() by default, one after another."""
+    sync_wrapper, async_wrapper = wrappers
+    for response in responses:
+        if is_async:
+            async def wrapped(*args, **kwargs):
+                return response
+
+            await async_wrapper(tracer)(wrapped, None, (), {})
+        else:
+            sync_wrapper(tracer)(lambda *a, **kw: response, None, (), {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_completed_poll_replaces_unfinished_tool_call(
+    is_async, clean_responses_registry, span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+):
+    """The span has the finished tool call arguments, not the ones an earlier poll saw."""
+    await _run_through_wrapper(tracer_provider.get_tracer(__name__), is_async, [
+        _make_background_response("queued", []),
+        _make_background_response("in_progress", [_tool_call("", "in_progress")]),
+        _make_background_response("completed", [_tool_call('{"city": "Paris"}')]),
+    ])
+
+    (span,) = span_exporter.get_finished_spans()
+    assert get_output_messages(span)[0]["parts"] == [
+        {"type": "tool_call", "name": "get_weather", "id": "call_1", "arguments": {"city": "Paris"}}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("item, part", [
+    (_message("Bl"), {"type": "text", "content": "Bl"}),
+    (_tool_call("{}"), {"type": "tool_call", "name": "get_weather", "id": "call_1", "arguments": {}}),
+], ids=["text", "tool_call"])
+async def test_failed_poll_without_output_keeps_output_of_earlier_poll(
+    item, part, is_async, clean_responses_registry, span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider
+):
+    """A failed response without output or service tier doesn't erase what an earlier poll saw."""
+    await _run_through_wrapper(tracer_provider.get_tracer(__name__), is_async, [
+        _make_background_response("queued", [], "auto"),
+        _make_background_response("in_progress", [item], "default"),
+        _make_background_response("failed", []),
+    ])
+
+    (span,) = span_exporter.get_finished_spans()
+    assert get_output_messages(span) == [{"role": "assistant", "parts": [part], "finish_reason": "error"}]
+    assert span.attributes["openai.response.service_tier"] == "default"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_cancelled_response_span_has_output_of_last_poll(
+    is_async, clean_responses_registry, span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+):
+    """cancel() returns no output, so its span shows what the last poll saw."""
+    tracer = tracer_provider.get_tracer(__name__)
+    await _run_through_wrapper(tracer, is_async, [
+        _make_background_response("queued", [], "auto"),
+        _make_background_response("in_progress", [_message("Bl")], "default"),
+    ])
+    await _run_through_wrapper(
+        tracer, is_async, [_make_background_response("cancelled", [])],
+        wrappers=(responses_cancel_wrapper, async_responses_cancel_wrapper),
+    )
+
+    (span,) = span_exporter.get_finished_spans()
+    output_parts = [message["parts"] for message in get_output_messages(span)]
+    assert output_parts == [[{"type": "text", "content": "Bl"}]]
+    assert span.attributes["openai.response.service_tier"] == "default"
 
 
 @pytest.mark.vcr
