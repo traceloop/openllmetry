@@ -42,6 +42,16 @@ Inside a package directory, run tools through uv: `uv run pytest tests/test_x.py
 
 **Ruff:** configured per package in `pyproject.toml` under `[tool.ruff]` (line length 120, `select = ["E", "F", "W"]`). Lint must pass before you push.
 
+### SDK lanes (tox)
+
+A package with a `tox.ini` runs its `test` target through tox SDK lanes: `uv run --project ../../tools/tox --locked tox p`. tox itself comes from `tools/tox/`, one locked env for the whole repo that pins tox, tox-uv and the uv binary tox-uv runs for every lane. Change those versions there, never in a `project.json`. A tox package's `test` target lists `tools/tox/**/*` in its `inputs`, so a change there makes it affected in CI. There is one env per SDK line, with the same names in every package: `locked`, `compat-v<major>`, `compat-min` and `canary-latest`. Every lane syncs the package's locked env from `uv.lock`. A `compat-*` lane then installs its `SDK_PIN` over that env. `uv.lock` and the `install` target are not involved.
+
+- **Add a compat lane:** add the env name to `env_list` and one `SDK_PIN` line under `set_env`, e.g. `v1: SDK_PIN = together==1.6.0`. A pin can hold several space-separated requirements, for an old SDK that breaks with a locked dependency (`min: SDK_PIN = openai==1.31.1 httpx<0.28`). If a new pin was released after the `UV_EXCLUDE_NEWER` date, move that date forward too. `tools/tox/pytest_plugin/sdk_lane.py` prints the SDK version each lane runs and fails the run when it does not match `SDK_PIN`.
+- **Run one lane:** `uv run --project ../../tools/tox --locked tox -e <lane> -- tests/test_x.py -k name`. Arguments after `--` replace the lane's default test path, so always include a path: without one, `compat-min` collects the whole suite instead of its small default set. For the plain inner loop, use `uv run python -m pytest tests/test_x.py -k name`, never bare `pytest`.
+- **Record cassettes one lane at a time** (`-e <lane> -- tests/test_x.py --record-mode=once`), never with `tox p`: lanes on the same SDK line share a cassette directory, so parallel lanes would write the same files.
+- **Canary:** `canary-latest` is not in `env_list`. It upgrades only the SDK to its newest release; run it with `-e`.
+- **Copy the setup to another package:** copy together's `tox.ini` and its `test` target. Then change `SDK_NAME`, the `SDK_PIN` lines, `UV_EXCLUDE_NEWER`, the API keys in `pass_env` and the `compat-min` test path. The package needs a `test` dependency group. `uv pip install` also applies the package's `[tool.uv]` constraints and overrides; if a security floor there makes an old pin unsolvable, add `--no-config` to that lane's install only.
+
 ## Testing and VCR cassettes
 
 Tests use pytest with `pytest-recording` (vcrpy). Tests that hit a provider API are marked `@pytest.mark.vcr` and replay recorded HTTP from cassettes.

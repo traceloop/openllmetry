@@ -21,9 +21,9 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from together import AsyncTogether, Together
 
-# The suite runs once per together major line (see the `test` target in
-# project.json). 1.x replays the v1 cassettes, recorded with the 1.x SDK. 2.x and
-# 3.x share the rewritten SDK, so both replay the v3 cassettes, recorded with 3.x.
+# The suite runs once per together major line (see the lanes in tox.ini). 1.x replays
+# the v1 cassettes, recorded with the 1.x SDK. 2.x and 3.x share the rewritten SDK, so
+# both replay the v3 cassettes, recorded with 3.x.
 TOGETHER_MAJOR = int(version("together").split(".")[0])
 SDK_LINE = "v1" if TOGETHER_MAJOR < 2 else "v3"
 
