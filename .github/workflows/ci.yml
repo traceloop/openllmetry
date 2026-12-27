@@ -10,6 +10,12 @@ on:
   merge_group:
     types: [checks_requested]
 
+# A new push to a PR cancels that PR's older run. Runs on main and in the merge queue have
+# no PR number, so each gets its own group and is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   PIP_NO_CACHE_DIR: 1
   # nltk>=3.10 refuses to read hardlinked data files (CWE-59 guard), and uv
@@ -209,10 +215,6 @@ jobs:
         env:
           HAYSTACK_TELEMETRY_ENABLED: False
         run: npx nx affected -t test --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2
-
-      - name: Disk space after
-        if: always()
-        run: df -h /
 
       - name: Clean test artifacts to save space
         run: |
