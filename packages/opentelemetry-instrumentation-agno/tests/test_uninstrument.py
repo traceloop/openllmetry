@@ -14,9 +14,10 @@ from opentelemetry.instrumentation.agno import AgnoInstrumentor
 
 
 def _is_wrapped(fn):
-    # wrapt.ObjectProxy is available across the supported wrapt 1.x/2.x range;
-    # wrapt.BaseObjectProxy is not present in wrapt 1.x.
-    return isinstance(fn, wrapt.ObjectProxy) and hasattr(fn, "__wrapped__")
+    # wrapt 2.x function wrappers derive from BaseObjectProxy (ObjectProxy is
+    # only a compatibility subclass of it); wrapt 1.x has no BaseObjectProxy.
+    base = getattr(wrapt, "BaseObjectProxy", None) or wrapt.ObjectProxy
+    return isinstance(fn, base) and hasattr(fn, "__wrapped__")
 
 
 def _targets():
