@@ -182,6 +182,8 @@ jobs:
     env:
       # Without this, uv uses each package's .python-version and ignores the matrix.
       UV_PYTHON: ${{ matrix.python-version }}
+      # SDK lanes (tox.ini): 3.11 runs all of env_list, 3.12 and 3.13 only the locked lane.
+      TOX_LABELS: ${{ matrix.python-version != '3.11' && 'main' || '' }}
 
     steps:
       - name: Free up disk space
@@ -214,7 +216,10 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "latest"
-          enable-cache: false
+          enable-cache: true
+          cache-dependency-glob: |
+            packages/**/uv.lock
+            tools/tox/uv.lock
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -237,7 +242,12 @@ jobs:
       - name: Test
         env:
           HAYSTACK_TELEMETRY_ENABLED: False
-        run: npx nx affected -t test --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2
+        # stream: Nx's default style hides the output of passing targets, including which SDK each lane ran.
+        run: npx nx affected -t test --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2 --outputStyle=stream
+
+      - name: Show free disk space
+        if: always()
+        run: df -h
 
       - name: Clean test artifacts to save space
         run: |
