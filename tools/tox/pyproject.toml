@@ -1,6 +1,6 @@
 # The tox that runs every package's SDK lanes (packages with a tox.ini). One locked env
 # for the whole repo, so tox, tox-uv and the uv binary tox-uv drives for every lane are
-# the same version everywhere. Dependabot bumps the direct pins below; uv.lock holds the rest.
+# the same version everywhere. The direct pins are below; uv.lock holds the rest.
 [project]
 name = "openllmetry-tox"
 version = "0"
