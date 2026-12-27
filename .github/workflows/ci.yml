@@ -92,9 +92,9 @@ jobs:
         run: npm cache clean --force || true
       # sample-app is excluded because its lock pulls several GB of CUDA wheels on Linux.
       # Its lint target needs that same env (uv run syncs it).
-      - run: npx nx affected -t install --exclude='sample-app'
-      - run: npx nx affected -t lint --exclude='sample-app' --parallel=3
-      - run: npx nx affected -t type-check --parallel=3
+      - run: npx nx run-many -t install --exclude='sample-app'
+      - run: npx nx run-many -t lint --exclude='sample-app' --parallel=3
+      - run: npx nx run-many -t type-check --parallel=3
       - name: Disk space after
         if: always()
         run: df -h /
@@ -140,11 +140,11 @@ jobs:
 
       - name: Install
         # sample-app: see the comment in the Lint job. It has no build-release target.
-        run: npx nx affected -t install --exclude='sample-app' --parallel=2
+        run: npx nx run-many -t install --exclude='sample-app' --parallel=2
 
 
       - name: Build
-        run: npx nx affected -t build-release --parallel=2
+        run: npx nx run-many -t build-release --parallel=2
 
       - name: Disk space after
         if: always()
@@ -202,13 +202,13 @@ jobs:
 
       - name: Install
         # haystack is excluded from Test below; its haystack-ai<2.4 pin needs numpy<2 (no cp313 wheels)
-        run: npx nx affected -t install --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2
+        run: npx nx run-many -t install --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2
 
 
       - name: Test
         env:
           HAYSTACK_TELEMETRY_ENABLED: False
-        run: npx nx affected -t test --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2
+        run: npx nx run-many -t test --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2
 
       - name: Disk space after
         if: always()
