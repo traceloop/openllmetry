@@ -123,16 +123,18 @@ class AgnoInstrumentor(BaseInstrumentor):
             logger.debug(f"Could not instrument FunctionCall: {e}")
 
     def _uninstrument(self, **kwargs):
-        unwrap("agno.agent", "Agent.run")
-        unwrap("agno.agent", "Agent.arun")
+        # unwrap() takes a dotted class path plus a plain attribute name;
+        # the wrap-style ("agno.agent", "Agent.run") form never resolves.
+        unwrap("agno.agent.Agent", "run")
+        unwrap("agno.agent.Agent", "arun")
         try:
-            unwrap("agno.team", "Team.run")
-            unwrap("agno.team", "Team.arun")
+            unwrap("agno.team.Team", "run")
+            unwrap("agno.team.Team", "arun")
         except Exception:
             pass
         try:
-            unwrap("agno.tools", "FunctionCall.execute")
-            unwrap("agno.tools", "FunctionCall.aexecute")
+            unwrap("agno.tools.FunctionCall", "execute")
+            unwrap("agno.tools.FunctionCall", "aexecute")
         except Exception:
             pass
 
