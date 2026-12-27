@@ -17,13 +17,18 @@ from opentelemetry.instrumentation.bedrock.span_utils import (
 
 
 @pytest.fixture(autouse=True)
-def _isolate_token_enrichment(monkeypatch):
+def _isolate_global_state(monkeypatch):
     # Other test modules enable Config.enrich_token_usage globally via
     # BedrockInstrumentor(enrich_token_usage=True) and never restore it.
     # The Invoke Model tests here pass empty responses, which the enrich
     # branch cannot process (TypeError on response_body.get("content")).
     # monkeypatch restores the previous value after each test.
     monkeypatch.setattr(Config, "enrich_token_usage", False)
+    # stop_sequences are only recorded when content tracing is on, so pin
+    # it on here: an inherited TRACELOOP_TRACE_CONTENT=false would
+    # otherwise make the recorded-param tests fail with KeyError. Tests
+    # for the content-off behavior set it back to "false" locally.
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
 
 
 def _attrs(span):
