@@ -12,9 +12,10 @@ from opentelemetry.instrumentation.openai import OpenAIInstrumentor
 
 
 def _is_wrapped(fn):
-    # wrapt.ObjectProxy is available across the supported wrapt 1.x/2.x range;
-    # wrapt.BaseObjectProxy is not present in wrapt 1.x.
-    return isinstance(fn, wrapt.ObjectProxy) and hasattr(fn, "__wrapped__")
+    # wrapt 2.x function wrappers derive from BaseObjectProxy (ObjectProxy is
+    # only a compatibility subclass of it); wrapt 1.x has no BaseObjectProxy.
+    base = getattr(wrapt, "BaseObjectProxy", None) or wrapt.ObjectProxy
+    return isinstance(fn, base) and hasattr(fn, "__wrapped__")
 
 
 def _targets():
@@ -26,6 +27,17 @@ def _targets():
         (chat_completions.AsyncCompletions, "create"),
         (embeddings.Embeddings, "create"),
     ]
+
+    # AsyncEmbeddings and Images are unwrapped unconditionally in
+    # _uninstrument; only expect them when the installed SDK provides them.
+    if hasattr(embeddings, "AsyncEmbeddings"):
+        targets.append((embeddings.AsyncEmbeddings, "create"))
+    try:
+        import openai.resources.images as images
+    except ImportError:
+        images = None
+    if images is not None and hasattr(images, "Images"):
+        targets.append((images.Images, "generate"))
 
     # Completions.parse only exists on newer OpenAI SDKs, and _instrument
     # wraps it optionally via _try_wrap, so only expect it when present.
@@ -71,11 +83,12 @@ def test_reinstrument_does_not_stack_wrappers():
         instrumentor.uninstrument()
         instrumentor.instrument(tracer_provider=TracerProvider())
 
-        import openai.resources.chat.completions as chat_completions
-
-        fn = chat_completions.Completions.create
-        assert _is_wrapped(fn)
-        # a stacked wrapper would itself wrap a proxy
-        assert not _is_wrapped(fn.__wrapped__), "wrappers stacked on re-instrument"
+        for cls, method in _targets():
+            fn = getattr(cls, method)
+            assert _is_wrapped(fn), f"{cls.__name__}.{method} not re-wrapped"
+            # a stacked wrapper would itself wrap a proxy
+            assert not _is_wrapped(fn.__wrapped__), (
+                f"wrappers stacked on re-instrument: {cls.__name__}.{method}"
+            )
     finally:
         instrumentor.uninstrument()
