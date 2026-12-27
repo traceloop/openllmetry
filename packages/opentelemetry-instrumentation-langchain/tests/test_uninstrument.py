@@ -14,9 +14,10 @@ from opentelemetry.instrumentation.langchain import LangchainInstrumentor
 
 
 def _is_wrapped(fn):
-    # wrapt.ObjectProxy is available across the supported wrapt 1.x/2.x range;
-    # wrapt.BaseObjectProxy is not present in wrapt 1.x.
-    return isinstance(fn, wrapt.ObjectProxy) and hasattr(fn, "__wrapped__")
+    # wrapt 2.x function wrappers derive from BaseObjectProxy (ObjectProxy is
+    # only a compatibility subclass of it); wrapt 1.x has no BaseObjectProxy.
+    base = getattr(wrapt, "BaseObjectProxy", None) or wrapt.ObjectProxy
+    return isinstance(fn, base) and hasattr(fn, "__wrapped__")
 
 
 def _targets():
@@ -45,7 +46,16 @@ def _targets():
     except ImportError:
         AgentMiddleware = None
     if AgentMiddleware is not None:
-        for hook in ("before_model", "after_model", "before_agent", "after_agent"):
+        for hook in (
+            "before_model",
+            "after_model",
+            "before_agent",
+            "after_agent",
+            "abefore_model",
+            "aafter_model",
+            "abefore_agent",
+            "aafter_agent",
+        ):
             if hasattr(AgentMiddleware, hook):
                 targets.append((AgentMiddleware, hook))
 
@@ -87,7 +97,12 @@ def _targets():
             cls = getattr(importlib.import_module(module_path), class_name)
         except (ImportError, AttributeError):
             continue
-        for method in ("_generate", "_agenerate"):
+        # BaseOpenAI streaming methods are wrapped/unwrapped too;
+        # BaseChatOpenAI streaming is intentionally left unwrapped.
+        methods = ("_generate", "_agenerate")
+        if class_name == "BaseOpenAI":
+            methods += ("_stream", "_astream")
+        for method in methods:
             if hasattr(cls, method):
                 targets.append((cls, method))
 
