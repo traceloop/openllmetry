@@ -7,10 +7,44 @@ calls such as unwrap("langgraph.pregel", "Pregel.stream"), so attr
 "Pregel.stream" never resolves and uninstrument() silently did nothing
 for every class-method target.
 """
+import pytest
 import wrapt
 from opentelemetry.sdk.trace import TracerProvider
 
 from opentelemetry.instrumentation.langchain import LangchainInstrumentor
+from opentelemetry.instrumentation.langchain.config import Config
+
+
+@pytest.fixture
+def restore_session_instrumentation(instrument_legacy, tracer_provider, meter_provider):
+    """Restore the session-scoped LangChain instrumentation after the test.
+
+    instrument_legacy is session-scoped and LangchainInstrumentor is a
+    singleton wrapping classes process-wide, so the uninstrument() call
+    in this test would otherwise leave every later test in this process
+    without LangChain spans. Snapshot Config first (constructing a bare
+    instrumentor resets it), then on teardown uninstrument and
+    re-instrument with the session providers. instrument_legacy yields
+    nothing, so the singleton is fetched directly here.
+    """
+    config_snapshot = {
+        name: getattr(Config, name)
+        for name in (
+            "exception_logger",
+            "use_legacy_attributes",
+            "event_logger",
+            "metadata_key_prefix",
+        )
+    }
+    instrumentor = LangchainInstrumentor()
+    yield instrumentor
+    instrumentor.uninstrument()
+    for name, value in config_snapshot.items():
+        setattr(Config, name, value)
+    instrumentor.instrument(
+        tracer_provider=tracer_provider,
+        meter_provider=meter_provider,
+    )
 
 
 def _is_wrapped(fn):
@@ -109,7 +143,7 @@ def _targets():
     return targets
 
 
-def test_uninstrument_removes_wrappers():
+def test_uninstrument_removes_wrappers(restore_session_instrumentation):
     instrumentor = LangchainInstrumentor()
     instrumentor.instrument(tracer_provider=TracerProvider())
     try:
