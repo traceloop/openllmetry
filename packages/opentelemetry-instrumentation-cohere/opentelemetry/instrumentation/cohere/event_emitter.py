@@ -154,7 +154,10 @@ def _parse_response_event(index: int, llm_request_type: str, response) -> Choice
     response_dict = to_dict(response)
 
     if llm_request_type == LLMRequestTypeValues.RERANK:
-        results = response_dict.get("results") or []
+        if isinstance(response_dict, dict):
+            results = response_dict.get("results") or []
+        else:
+            results = getattr(response, "results", None) or []
         event_params["message"] = {
             "content": [
                 {
