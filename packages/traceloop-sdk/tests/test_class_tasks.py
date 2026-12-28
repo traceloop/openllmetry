@@ -1,4 +1,6 @@
 import json
+import sys
+from functools import singledispatchmethod
 
 import pytest
 from opentelemetry.semconv_ai import SpanAttributes
@@ -124,6 +126,25 @@ def test_task_accepts_classmethod_with_custom_constructor(exporter):
             return f"{cls.__name__}: {text}"
 
         run = TaggedMethod(run, "custom")
+
+    assert Worker.run("hello") == "Worker: hello"
+    (span,) = exporter.get_finished_spans()
+    assert json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_INPUT])["args"] == ["hello"]
+
+
+@pytest.mark.parametrize(
+    "outer, inner",
+    [(singledispatchmethod, classmethod)]
+    # Python 3.13 removed support for classmethod wrapping other descriptors.
+    + ([(classmethod, singledispatchmethod)] if sys.version_info < (3, 13) else []),
+)
+def test_task_preserves_singledispatch_classmethod(exporter, outer, inner):
+    @task(name="dispatch", method_name="run")
+    class Worker:
+        @outer
+        @inner
+        def run(cls, text):
+            return f"{cls.__name__}: {text}"
 
     assert Worker.run("hello") == "Worker: hello"
     (span,) = exporter.get_finished_spans()

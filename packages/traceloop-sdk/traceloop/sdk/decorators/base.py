@@ -471,16 +471,24 @@ def entity_class(
             None,
         )
         descriptor_type = type(descriptor)
+        resolved = getattr(cls, method_name)
+        # A nested descriptor can supply its own binding instead of a bound method.
+        is_classmethod = (
+            descriptor_type is classmethod
+            and inspect.ismethod(resolved)
+            and resolved.__self__ is cls
+            and resolved.__func__ is descriptor.__func__
+        )
         wrap = entity_method(
             name=task_name,
             version=version,
             tlp_span_kind=tlp_span_kind,
-            _is_classmethod=descriptor_type is classmethod,
+            _is_classmethod=is_classmethod,
         )
-        if descriptor_type is staticmethod or descriptor_type is classmethod:
+        if descriptor_type is staticmethod or is_classmethod:
             method = descriptor_type(wrap(descriptor.__func__))
         else:
-            method = wrap(getattr(cls, method_name))
+            method = wrap(resolved)
         setattr(cls, method_name, method)
         return cls
 
