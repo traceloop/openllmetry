@@ -95,3 +95,36 @@ async def test_agent_classmethod_binds_to_calling_subclass(exporter):
     assert [span.name for span in spans] == ["assistant.agent"] * 3
     inputs = [json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_INPUT]) for span in spans]
     assert [item["args"] for item in inputs] == [["base"], ["first"], ["second"]]
+
+
+def test_task_preserves_metaclass_method_receiver(exporter):
+    class Meta(type):
+        @classmethod
+        def run(cls, text):
+            return f"{cls.__name__}: {text}"
+
+    @task(name="meta", method_name="run")
+    class Worker(metaclass=Meta):
+        pass
+
+    assert Worker.run("hello") == "Meta: hello"
+    (span,) = exporter.get_finished_spans()
+    assert json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_INPUT])["args"] == ["hello"]
+
+
+def test_task_accepts_classmethod_with_custom_constructor(exporter):
+    class TaggedMethod(classmethod):
+        def __init__(self, fn, tag):
+            super().__init__(fn)
+            self.tag = tag
+
+    @task(name="tagged", method_name="run")
+    class Worker:
+        def run(cls, text):
+            return f"{cls.__name__}: {text}"
+
+        run = TaggedMethod(run, "custom")
+
+    assert Worker.run("hello") == "Worker: hello"
+    (span,) = exporter.get_finished_spans()
+    assert json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_INPUT])["args"] == ["hello"]

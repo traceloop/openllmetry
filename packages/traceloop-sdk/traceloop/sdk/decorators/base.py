@@ -464,16 +464,21 @@ def entity_class(
 ):
     def decorator(cls):
         task_name = name if name else camel_to_snake(cls.__qualname__)
-        # Inspect before binding so inherited methods bind to the caller's class.
-        descriptor = inspect.getattr_static(cls, method_name, None)
+        # Only rebuild built-in descriptors from the class hierarchy. Metaclass
+        # methods and custom descriptors need their own binding behavior.
+        descriptor = next(
+            (vars(base)[method_name] for base in cls.__mro__ if method_name in vars(base)),
+            None,
+        )
+        descriptor_type = type(descriptor)
         wrap = entity_method(
             name=task_name,
             version=version,
             tlp_span_kind=tlp_span_kind,
-            _is_classmethod=isinstance(descriptor, classmethod),
+            _is_classmethod=descriptor_type is classmethod,
         )
-        if isinstance(descriptor, (staticmethod, classmethod)):
-            method = type(descriptor)(wrap(descriptor.__func__))
+        if descriptor_type is staticmethod or descriptor_type is classmethod:
+            method = descriptor_type(wrap(descriptor.__func__))
         else:
             method = wrap(getattr(cls, method_name))
         setattr(cls, method_name, method)
