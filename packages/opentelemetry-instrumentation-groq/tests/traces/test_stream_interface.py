@@ -5,7 +5,9 @@ Frameworks such as Pydantic AI use the returned stream as a context manager
 instrumentor returned a plain generator.
 """
 
+import asyncio
 import json
+import threading
 
 import httpx
 import pytest
@@ -40,6 +42,36 @@ class _SSEStream(httpx.SyncByteStream, httpx.AsyncByteStream):
 
     async def __aiter__(self):
         yield SSE_BODY.encode()
+
+
+class _BlockingSSEStream(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """Sends the first chunk, then blocks until released, so a second read stays pending."""
+
+    def __init__(self):
+        self.waiting = threading.Event()
+        self.release = threading.Event()
+        self.async_waiting = asyncio.Event()
+        self.async_release = asyncio.Event()
+
+    def __iter__(self):
+        yield f"data: {json.dumps(_chunk('Hel'))}\n\n".encode()
+        self.waiting.set()
+        self.release.wait(timeout=5)
+        yield SSE_BODY.encode()
+
+    async def __aiter__(self):
+        yield f"data: {json.dumps(_chunk('Hel'))}\n\n".encode()
+        self.async_waiting.set()
+        await self.async_release.wait()
+        yield SSE_BODY.encode()
+
+
+def _blocking_client(client_cls, http_client_cls):
+    body = _BlockingSSEStream()
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=body, headers={"content-type": "text/event-stream"})
+    )
+    return client_cls(api_key="test", http_client=http_client_cls(transport=transport)), body
 
 
 def _handler(request):
@@ -130,4 +162,43 @@ async def test_async_stream_closed_before_iteration(instrument_legacy, mock_asyn
     await stream.close()
 
     assert stream.response.is_closed
+    _single_span(span_exporter)
+
+
+def test_stream_closed_during_pending_read(instrument_legacy, span_exporter):
+    client, body = _blocking_client(Groq, httpx.Client)
+    stream = _create(client)
+    next(stream)
+
+    reader = threading.Thread(target=lambda: next(stream, None))
+    reader.start()
+    try:
+        assert body.waiting.wait(timeout=5)
+        assert not stream.response.is_closed
+        stream.close()  # must not raise while the reader thread is inside the generator
+        assert stream.response.is_closed
+    finally:
+        body.release.set()
+        reader.join(timeout=5)
+
+    _single_span(span_exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_stream_closed_during_pending_read(instrument_legacy, span_exporter):
+    client, body = _blocking_client(AsyncGroq, httpx.AsyncClient)
+    stream = await _create(client)
+    await stream.__anext__()
+
+    reader = asyncio.ensure_future(stream.__anext__())
+    try:
+        await asyncio.wait_for(body.async_waiting.wait(), timeout=5)
+        assert not stream.response.is_closed
+        await stream.close()  # must not raise while the reader task is awaiting the next chunk
+        assert stream.response.is_closed
+    finally:
+        body.async_release.set()
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+
     _single_span(span_exporter)

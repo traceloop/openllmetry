@@ -98,7 +98,11 @@ class _GroqStream(ObjectProxy):
 
     def close(self):
         # Closing the processor ends the span if iteration started; otherwise end it here.
-        self._self_processor.close()
+        try:
+            self._self_processor.close()
+        except Exception as e:
+            # e.g. another thread is mid-read; the response must still be closed.
+            logger.debug("Failed to close the groq stream processor: %s", e)
         if self._self_span.is_recording():
             self._self_span.end()
         self.__wrapped__.close()
@@ -125,7 +129,11 @@ class _GroqAsyncStream(ObjectProxy):
         await self.close()
 
     async def close(self):
-        await self._self_processor.aclose()
+        try:
+            await self._self_processor.aclose()
+        except Exception as e:
+            # e.g. another task is mid-read; the response must still be closed.
+            logger.debug("Failed to close the groq stream processor: %s", e)
         if self._self_span.is_recording():
             self._self_span.end()
         await self.__wrapped__.close()
