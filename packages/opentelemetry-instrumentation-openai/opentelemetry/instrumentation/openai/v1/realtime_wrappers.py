@@ -13,6 +13,7 @@ Key concepts:
 - Token usage is captured from response.done events
 """
 
+from contextlib import nullcontext
 import time
 from typing import Optional
 
@@ -43,6 +44,27 @@ from opentelemetry.instrumentation.openai.utils import (
 
 SPAN_NAME_SESSION = "openai.session"
 SPAN_NAME_RESPONSE = "openai.realtime"
+
+
+def _activate_span(span):
+    if span is None:
+        return nullcontext()
+    return trace.use_span(
+        span,
+        end_on_exit=False,
+        record_exception=False,
+        set_status_on_exception=False,
+    )
+
+
+def _end_span_safely(span) -> None:
+    if span is None:
+        return
+    try:
+        if span.is_recording():
+            span.end()
+    except Exception:
+        pass
 
 
 class RealtimeSessionState:
@@ -366,7 +388,13 @@ class RealtimeConnectionWrapper:
     async def send(self, event):
         """Send an event, tracking response.create."""
         self._process_outgoing_event(event)
-        return await self._connection.send(event)
+        event_type = event.get("type") if isinstance(event, dict) else getattr(event, "type", None)
+        if isinstance(event_type, str) and event_type.startswith(("session.", "conversation.")):
+            active_span = self._state.session_span
+        else:
+            active_span = self._state.response_span or self._state.session_span
+        with _activate_span(active_span):
+            return await self._connection.send(event)
 
     def __aiter__(self):
         """Return async iterator for events."""
@@ -498,7 +526,8 @@ class RealtimeSessionWrapper:
 
     async def update(self, **kwargs):
         """Wrap session.update to track configuration changes."""
-        result = await self._session.update(**kwargs)
+        with _activate_span(self._state.session_span):
+            result = await self._session.update(**kwargs)
 
         # Track session config updates
         if "session" in kwargs:
@@ -555,7 +584,8 @@ class RealtimeConversationItemWrapper:
 
     async def create(self, **kwargs):
         """Wrap item.create to track user input."""
-        result = await self._item.create(**kwargs)
+        with _activate_span(self._state.session_span):
+            result = await self._item.create(**kwargs)
 
         # Track input for the span
         if "item" in kwargs:
@@ -591,11 +621,13 @@ class RealtimeResponseWrapper:
         # Start the response span before making the call
         self._processor.start_response_span(end_existing=True, set_input=True)
 
-        return await self._response.create(**kwargs)
+        with _activate_span(self._state.response_span):
+            return await self._response.create(**kwargs)
 
     async def cancel(self):
         """Wrap response.cancel to handle span cleanup."""
-        result = await self._response.cancel()
+        with _activate_span(self._state.response_span or self._state.session_span):
+            result = await self._response.cancel()
 
         # End the response span with cancellation status
         if self._state.response_span and self._state.response_span.is_recording():
@@ -663,8 +695,23 @@ class RealtimeConnectionManagerWrapper:
                 GenAiOperationNameValues.CHAT.value,
             )
 
-        # Enter the underlying connection manager
-        connection = await self._connection_manager.__aenter__()
+        # Enter the underlying connection manager with the session span active
+        with _activate_span(self._state.session_span):
+            try:
+                connection = await self._connection_manager.__aenter__()
+            except Exception as e:
+                try:
+                    if self._state.session_span and self._state.session_span.is_recording():
+                        self._state.session_span.set_status(Status(StatusCode.ERROR, str(e)))
+                        self._state.session_span.record_exception(e)
+                except Exception:
+                    pass
+                finally:
+                    _end_span_safely(self._state.session_span)
+                raise
+            except BaseException:
+                _end_span_safely(self._state.session_span)
+                raise
 
         # Wrap the connection
         self._connection = RealtimeConnectionWrapper(connection, self._state)

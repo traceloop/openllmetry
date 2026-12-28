@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import logging
 import time
 
@@ -26,6 +27,7 @@ from opentelemetry.semconv._incubating.attributes import (
 )
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import GenAiOperationNameValues
 from opentelemetry.trace import SpanKind, Status, StatusCode
+from wrapt import ObjectProxy
 
 from openai._legacy_response import LegacyAPIResponse
 from openai.types.beta.threads.run import Run
@@ -243,6 +245,54 @@ def messages_list_wrapper(tracer, wrapped, instance, args, kwargs):
     return response
 
 
+class _AssistantStreamManagerWrapper(ObjectProxy):
+    """Activates the assistant run_stream span while the underlying stream manager opens its HTTP request."""
+
+    def __init__(self, wrapped, span):
+        super().__init__(wrapped)
+        self._self_span = span
+
+    def __enter__(self):
+        ctx = (
+            nullcontext()
+            if self._self_span is None
+            else trace.use_span(
+                self._self_span,
+                end_on_exit=False,
+                record_exception=False,
+                set_status_on_exception=False,
+            )
+        )
+        with ctx:
+            try:
+                return self.__wrapped__.__enter__()
+            except Exception as e:
+                try:
+                    if self._self_span is not None and self._self_span.is_recording():
+                        self._self_span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+                        self._self_span.record_exception(e)
+                        self._self_span.set_status(Status(StatusCode.ERROR, str(e)))
+                except Exception:
+                    logger.debug("OpenLLMetry failed to record assistant stream error", exc_info=True)
+                finally:
+                    try:
+                        if self._self_span is not None and self._self_span.is_recording():
+                            self._self_span.end()
+                    except Exception:
+                        pass
+                raise
+            except BaseException:
+                try:
+                    if self._self_span is not None and self._self_span.is_recording():
+                        self._self_span.end()
+                except Exception:
+                    pass
+                raise
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return self.__wrapped__.__exit__(exc_type, exc_val, exc_tb)
+
+
 @_with_tracer_wrapper
 def runs_create_and_stream_wrapper(tracer, wrapped, instance, args, kwargs):
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
@@ -316,7 +366,7 @@ def runs_create_and_stream_wrapper(tracer, wrapped, instance, args, kwargs):
 
         try:
             response = wrapped(*args, **kwargs)
-            return response
+            return _AssistantStreamManagerWrapper(response, span)
         except Exception as e:
             span.set_attribute(ERROR_TYPE, e.__class__.__name__)
             span.record_exception(e)

@@ -6,6 +6,7 @@ from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from typing_extensions import override
 
@@ -101,15 +102,21 @@ class EventHandleWrapper(AssistantEventHandler):
             f"gen_ai.response.{self._current_text_index}.id",
             message.id,
         )
-        emit_event(
-            ChoiceEvent(
-                index=self._current_text_index,
-                message={
-                    "content": [item.model_dump() for item in message.content],
-                    "role": message.role,
-                },
+        with trace.use_span(
+            self._span,
+            end_on_exit=False,
+            record_exception=False,
+            set_status_on_exception=False,
+        ):
+            emit_event(
+                ChoiceEvent(
+                    index=self._current_text_index,
+                    message={
+                        "content": [item.model_dump() for item in message.content],
+                        "role": message.role,
+                    },
+                )
             )
-        )
         self._original_handler.on_message_done(message)
         self._current_text_index += 1
 
