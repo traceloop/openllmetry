@@ -1,3 +1,4 @@
+import openai
 from opentelemetry.instrumentation.openai.shared import propagate_trace_context
 from opentelemetry.sdk.trace import TracerProvider
 
@@ -21,6 +22,15 @@ def test_propagate_trace_context_does_not_mutate_callers_headers():
 def test_propagate_trace_context_handles_none_extra_headers():
     span = _span()
     kwargs = {"extra_headers": None}
+
+    propagate_trace_context(span, kwargs)
+
+    assert "traceparent" in kwargs["extra_headers"]
+
+
+def test_propagate_trace_context_handles_not_given_extra_headers():
+    span = _span()
+    kwargs = {"extra_headers": openai.NOT_GIVEN}
 
     propagate_trace_context(span, kwargs)
 
