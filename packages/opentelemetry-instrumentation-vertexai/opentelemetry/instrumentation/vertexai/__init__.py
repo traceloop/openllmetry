@@ -30,6 +30,7 @@ from opentelemetry.semconv_ai import (
     LLMRequestTypeValues,
     SpanAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
@@ -202,6 +203,13 @@ def _handle_response(span, event_logger, response, llm_model):
         span.set_status(Status(StatusCode.OK))
 
 
+def _end_span_with_error(span, error):
+    span.set_attribute(ERROR_TYPE, error.__class__.__name__)
+    span.record_exception(error)
+    span.set_status(Status(StatusCode.ERROR, str(error)))
+    span.end()
+
+
 def _with_tracer_wrapper(func):
     """Helper for providing tracer for wrapper functions."""
 
@@ -245,7 +253,11 @@ async def _awrap(tracer, event_logger, to_wrap, wrapped, instance, args, kwargs)
 
     await _handle_request(span, event_logger, args, kwargs, llm_model)
 
-    response = await wrapped(*args, **kwargs)
+    try:
+        response = await wrapped(*args, **kwargs)
+    except Exception as e:
+        _end_span_with_error(span, e)
+        raise
 
     if response:
         if is_streaming_response(response):
@@ -299,7 +311,11 @@ def _wrap(tracer, event_logger, to_wrap, wrapped, instance, args, kwargs):
     else:
         set_input_attributes_sync(span, args)
 
-    response = wrapped(*args, **kwargs)
+    try:
+        response = wrapped(*args, **kwargs)
+    except Exception as e:
+        _end_span_with_error(span, e)
+        raise
 
     if response:
         if is_streaming_response(response):
