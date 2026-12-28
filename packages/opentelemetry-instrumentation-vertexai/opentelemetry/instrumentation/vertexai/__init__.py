@@ -203,6 +203,7 @@ def _handle_response(span, event_logger, response, llm_model):
         span.set_status(Status(StatusCode.OK))
 
 
+@dont_throw
 def _end_span_with_error(span, error):
     span.set_attribute(ERROR_TYPE, error.__class__.__name__)
     span.record_exception(error)
