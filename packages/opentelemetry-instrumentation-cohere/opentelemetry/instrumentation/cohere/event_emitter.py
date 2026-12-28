@@ -7,6 +7,7 @@ from opentelemetry.instrumentation.cohere.event_models import ChoiceEvent, Messa
 from opentelemetry.instrumentation.cohere.utils import (
     should_emit_events,
     should_send_prompts,
+    to_dict,
 )
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -38,7 +39,7 @@ def emit_input_event(event_logger, llm_request_type: str, kwargs):
     event_params = {}
 
     if llm_request_type == LLMRequestTypeValues.CHAT:
-        event_params = {"content": kwargs.get("message"), "role": "user"}
+        event_params = {"content": kwargs.get("message", kwargs.get("messages")), "role": "user"}
     elif llm_request_type == LLMRequestTypeValues.RERANK:
         event_params = {
             "content": {
@@ -54,7 +55,7 @@ def emit_input_event(event_logger, llm_request_type: str, kwargs):
 
 
 def emit_response_events(event_logger, llm_request_type: str, response):
-    if not should_emit_events() or event_logger is None:
+    if not should_emit_events() or event_logger is None or response is None:
         return
 
     if llm_request_type == LLMRequestTypeValues.EMBEDDING:
@@ -150,16 +151,24 @@ def _emit_choice_event(event: ChoiceEvent, event_logger: Logger) -> None:
 
 def _parse_response_event(index: int, llm_request_type: str, response) -> ChoiceEvent:
     event_params = {"index": index, "message": {}, "finish_reason": "unknown"}
+    response_dict = to_dict(response)
 
     if llm_request_type == LLMRequestTypeValues.RERANK:
+        results = response_dict.get("results") or []
         event_params["message"] = {
             "content": [
                 {
+                    "index": result.get("index"),
+                    "document": result.get("document"),
+                    "relevance_score": result.get("relevance_score"),
+                }
+                if isinstance(result, dict)
+                else {
                     "index": result.index,
                     "document": result.document,
                     "relevance_score": result.relevance_score,
                 }
-                for result in response.results
+                for result in results
             ],
             "role": "assistant",
         }
@@ -167,7 +176,12 @@ def _parse_response_event(index: int, llm_request_type: str, response) -> Choice
         LLMRequestTypeValues.CHAT,
         LLMRequestTypeValues.COMPLETION,
     ):
-        event_params["message"] = {"content": response.text, "role": "assistant"}
-        event_params["finish_reason"] = response.finish_reason
+        if isinstance(response_dict, dict) and "message" in response_dict:
+            message = to_dict(response_dict.get("message")) or {}
+            event_params["message"] = {"content": message.get("content"), "role": "assistant"}
+            event_params["finish_reason"] = response_dict.get("finish_reason") or "unknown"
+        else:
+            event_params["message"] = {"content": response.text, "role": "assistant"}
+            event_params["finish_reason"] = response.finish_reason
 
     return ChoiceEvent(**event_params)

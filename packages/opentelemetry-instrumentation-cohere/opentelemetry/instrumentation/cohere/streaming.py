@@ -148,7 +148,10 @@ async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_ty
 def _accumulate_stream_item(item, current_content_item, current_tool_call_item, final_response):
     item_dict = to_dict(item)
     if item_dict.get("type") == "message-start":
-        final_response["message"] = (item_dict.get("delta") or {}).get("message") or {**DEFAULT_MESSAGE}
+        message = {**DEFAULT_MESSAGE, **((item_dict.get("delta") or {}).get("message") or {})}
+        message["content"] = list(message.get("content") or [])
+        message["tool_calls"] = list(message.get("tool_calls") or [])
+        final_response["message"] = message
         final_response["id"] = item_dict.get("id")
     elif item_dict.get("type") == "content-start":
         new_content_item = ((item_dict.get("delta") or {}).get("message") or {}).get("content")
