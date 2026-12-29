@@ -7,7 +7,7 @@
   "devDependencies": {
     "@nx/devkit": "^24.1.1",
     "@nxlv/python": "^23.6.0",
-    "nx": "^24.1.1"
+    "nx": "^24.2.1"
   },
   "overrides": {
     "axios": "^1.21.1",
