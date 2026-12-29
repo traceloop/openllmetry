@@ -70,6 +70,10 @@ jobs:
   report:
     name: Report failures
     needs: sdk-lanes
+    # One at a time, so a second failing run finds the first one's issue instead of opening another.
+    concurrency:
+      group: sdk-compat-report
+      cancel-in-progress: false
     # Not failure(): a job that hits timeout-minutes is cancelled, which failure() doesn't count.
     if: always() && needs.sdk-lanes.result != 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
