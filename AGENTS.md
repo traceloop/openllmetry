@@ -15,9 +15,10 @@ A monorepo of PyPI packages, orchestrated by Nx (`nx.json`, `@nxlv/python` plugi
 
 **Releasing:**
 
-- commitizen (`.cz.toml`, run by the release workflow) bumps every released package, semconv included, and rewrites each dependent's `opentelemetry-semantic-conventions-ai>=<version>,<1`. Leave `version` fields, `version.py` files and that minimum to it.
+- commitizen (`.cz.toml`, run by the release workflow) bumps every released package, semconv included, and rewrites each dependent's `opentelemetry-semantic-conventions-ai>=<version>,<1`. Leave `version` fields, `version.py` files and that minimum to it, except in a new package.
 - Dependents use the local semconv (`[tool.uv.sources]`), so one PR can add an attribute and use it.
-- A new package needs that semconv requirement, the uv source, `implicitDependencies`, a `build-release` target and its `.cz.toml` `version_files` entries (`^version`, `version.py`, the semconv minimum). `scripts/rehearse-release.sh` checks all of them.
+- A new package needs that semconv requirement, the uv source, `opentelemetry-semantic-conventions-ai` in `implicitDependencies`, a `build-release` target and its `.cz.toml` `version_files` entries (`^version`, `version.py`, the semconv minimum). Write its version, `version.py` and semconv minimum by hand once, at the current repo version. `scripts/rehearse-release.sh` checks all of this.
+- A new package also needs a PyPI trusted publisher for `release.yml`, which the rehearsal can't check. Set it up before the package's first release.
 - Resume a failed release only with "Re-run failed jobs", after reading the header of `.github/workflows/release.yml`.
 
 ## Commands
