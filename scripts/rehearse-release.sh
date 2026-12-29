@@ -95,6 +95,9 @@ DIST="$WORK/dist"
 # Outside every project, so that uv doesn't pick up settings from the caller's directory.
 cd "$WORK"
 
+# Otherwise uv runs the checks on an active virtualenv's Python, which may be too old for them.
+export UV_PYTHON=3.11
+
 # Nx shares its cache between the checkouts of a repository, and its daemon would outlive us.
 export NX_DAEMON=false
 export NX_CACHE_DIRECTORY="$TREE/.nx/cache"
