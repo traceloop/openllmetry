@@ -2,6 +2,8 @@ import datetime
 import json
 
 import pytest
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from opentelemetry import trace
 from langchain_core.output_parsers.openai_functions import JsonOutputFunctionsParser
 from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_core.output_parsers import StrOutputParser
@@ -1010,3 +1012,38 @@ def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_con
     else:
         assert log.log_record.body
         assert dict(log.log_record.body) == expected_content
+
+
+def _fake_chain():
+    return ChatPromptTemplate.from_messages([("user", "{q}")]) | FakeListChatModel(
+        responses=["ok"]
+    )
+
+
+def test_sequence_batch_does_not_leak_span_context(instrument_legacy, span_exporter):
+    _fake_chain().batch([{"q": "a"}, {"q": "b"}])
+    span_exporter.clear()
+
+    assert not trace.get_current_span().get_span_context().is_valid
+
+    _fake_chain().invoke({"q": "c"})
+
+    workflows = [s for s in span_exporter.get_finished_spans() if s.name.endswith(".workflow")]
+    assert len(workflows) == 1
+    assert workflows[0].parent is None
+
+
+@pytest.mark.asyncio
+async def test_sequence_abatch_does_not_leak_span_context(
+    instrument_legacy, span_exporter
+):
+    await _fake_chain().abatch([{"q": "a"}, {"q": "b"}])
+    span_exporter.clear()
+
+    assert not trace.get_current_span().get_span_context().is_valid
+
+    await _fake_chain().ainvoke({"q": "c"})
+
+    workflows = [s for s in span_exporter.get_finished_spans() if s.name.endswith(".workflow")]
+    assert len(workflows) == 1
+    assert workflows[0].parent is None
