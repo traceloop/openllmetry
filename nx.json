@@ -9,6 +9,21 @@
       }
     }
   ],
+  "namedInputs": {
+    "sharedGlobals": [
+      "{workspaceRoot}/.github/workflows/ci.yml",
+      "{workspaceRoot}/scripts/build-release.sh"
+    ],
+    "default": ["{projectRoot}/**/*", "sharedGlobals"]
+  },
+  "targetDefaults": {
+    "test": {
+      "inputs": ["default"]
+    },
+    "build-release": {
+      "inputs": ["default"]
+    }
+  },
   "affected": {
     "legacy": true
   }
