@@ -481,3 +481,23 @@ def test_noop_tracer_spans_do_not_block_context_cleanup(ambient_span):
         assert _association_properties() == {"user_id": user_id}
         _end_root(handler, run_id)
         assert _association_properties() == {}
+
+
+def test_shared_invalid_span_does_not_restore_an_older_context():
+    tracer = MagicMock()
+    tracer.start_span.return_value = trace.INVALID_SPAN
+    handler = TraceloopCallbackHandler(tracer, None, None)
+    remote_span = trace.NonRecordingSpan(
+        trace.SpanContext(trace_id=1, span_id=1, is_remote=True)
+    )
+
+    token = context_api.attach(trace.set_span_in_context(remote_span))
+    first, second = uuid4(), uuid4()
+    _start_root(handler, first)
+    _end_root(handler, first)
+    assert _current_span() is remote_span
+    context_api.detach(token)
+
+    _start_root(handler, second)
+    _end_root(handler, second)
+    assert not _current_span().get_span_context().is_valid

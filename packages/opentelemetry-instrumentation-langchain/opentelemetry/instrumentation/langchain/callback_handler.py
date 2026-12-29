@@ -75,7 +75,13 @@ from opentelemetry.semconv_ai import (
     SpanAttributes,
     TraceloopSpanKindValues,
 )
-from opentelemetry.trace import SpanKind, Tracer, get_current_span, set_span_in_context
+from opentelemetry.trace import (
+    INVALID_SPAN,
+    SpanKind,
+    Tracer,
+    get_current_span,
+    set_span_in_context,
+)
 from opentelemetry.instrumentation.langchain.patch import (
     LANGGRAPH_FLOW_KEY,
     LANGGRAPH_GRAPH_SPAN_KEY,
@@ -260,8 +266,9 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         first_token = span_holder.association_properties_token or span_holder.token
         if first_token:
             context = self._context_before(first_token)
-            # A no-op tracer hands back the span that was already current.
-            if get_current_span(context) is not span_holder.span:
+            # A no-op tracer hands back a shared span: INVALID_SPAN or the span that
+            # was already current.
+            if span_holder.span not in (INVALID_SPAN, get_current_span(context)):
                 self._ended_span_contexts[span_holder.span] = context
 
         if span_holder.token:
