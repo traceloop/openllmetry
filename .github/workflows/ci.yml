@@ -164,7 +164,8 @@ jobs:
           persist-credentials: false
           # Needs the tags: without them commitizen silently bumps from the whole history.
           fetch-depth: 0
-          ref: ${{  github.event.pull_request.head.sha }}
+          # No ref, so a PR is tested merged into main. GitHub takes this file from that merge commit, and
+          # the head of an older PR has no rehearsal script.
 
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
         with:
