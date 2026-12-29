@@ -1,5 +1,6 @@
 """OpenTelemetry Vertex AI instrumentation"""
 
+import asyncio
 import logging
 import types
 from typing import Collection
@@ -191,7 +192,10 @@ async def _handle_request(span, event_logger, args, kwargs, llm_model):
         await set_input_attributes(span, args)
 
 
+@dont_throw
 def _handle_response(span, event_logger, response, llm_model):
+    if span.is_recording():
+        span.set_status(Status(StatusCode.OK))
     set_model_response_attributes(span, llm_model, response.usage_metadata)
     if should_emit_events():
         emit_response_events(response, event_logger)
@@ -199,8 +203,6 @@ def _handle_response(span, event_logger, response, llm_model):
         set_response_attributes(
             span, llm_model, response.candidates[0].text if response.candidates else ""
         )
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
 
 
 @dont_throw
@@ -252,11 +254,10 @@ async def _awrap(tracer, event_logger, to_wrap, wrapped, instance, args, kwargs)
         },
     )
 
-    await _handle_request(span, event_logger, args, kwargs, llm_model)
-
     try:
+        await _handle_request(span, event_logger, args, kwargs, llm_model)
         response = await wrapped(*args, **kwargs)
-    except Exception as e:
+    except (Exception, asyncio.CancelledError) as e:
         _end_span_with_error(span, e)
         raise
 
@@ -305,14 +306,14 @@ def _wrap(tracer, event_logger, to_wrap, wrapped, instance, args, kwargs):
         },
     )
 
-    # Use sync version for non-async wrapper to avoid image processing for now
-    set_model_input_attributes(span, kwargs, llm_model)
-    if should_emit_events():
-        emit_prompt_events(args, event_logger)
-    else:
-        set_input_attributes_sync(span, args)
-
     try:
+        # Use sync version for non-async wrapper to avoid image processing for now
+        set_model_input_attributes(span, kwargs, llm_model)
+        if should_emit_events():
+            emit_prompt_events(args, event_logger)
+        else:
+            set_input_attributes_sync(span, args)
+
         response = wrapped(*args, **kwargs)
     except Exception as e:
         _end_span_with_error(span, e)
