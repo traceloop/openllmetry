@@ -1,14 +1,20 @@
 # If a release fails (files on PyPI can never be replaced):
 # - Partly published: fix the cause, then "Re-run failed jobs" on the same run, within 14 days.
-# - Never "Re-run all jobs", and never re-run verify-release after any upload.
+# - Never "Re-run all jobs", and never re-run verify-release after any upload. If someone did, that run can't be
+#   finished any more: release a new version.
 # - bump-version failed: check whether the new v* tag is on GitHub. The commit and tag land together or not at
 #   all. No tag: nothing happened, so dispatch a new release.
-# - Tag present after a failed bump-version, or verify-release says the tag isn't on main: don't re-run. Nothing
-#   is on PyPI. A maintainer inspects the tag and main, then releases a new version from a new commit. Never move
-#   the tag.
-# - create-github-release failed: re-run it. Publishing doesn't wait for it.
+# - Tag present after a failed bump-version, or verify-release says the tag isn't on main: don't re-run, and never
+#   move the tag. Nothing is on PyPI. If the tag is on main, release a new version. If not, main still has the old
+#   version, and a release that computes the tag's version again fails. First set main to the tag's version by hand,
+#   in every file that commitizen updates, so that the next release moves past it.
+# - create-github-release failed: re-run it. Publishing doesn't wait for it. If it fails with a 403, main has moved
+#   on and re-running won't help: publish the draft it may have left, or create the release by hand on the commit
+#   of the v* tag.
 # - verify-release failed otherwise: the tag and GitHub release exist without packages. Re-run it if the cause was
 #   temporary. If the code needs a fix, merge it, release a new version, and delete or edit that GitHub release.
+# - To release a new version when the failed bump commit is on main, merge a new commit, then dispatch with MINOR:
+#   auto finds nothing to bump if only `ci:` or `chore:` commits were merged since.
 name: Release - Traceloop SDK & Standalone Instrumentations
 
 on:
@@ -43,7 +49,7 @@ jobs:
         env:
           INCREMENT: ${{ inputs.increment }}
         run: |
-          if grep -qxF 'version = "0.64.2"' .cz.toml && [ "$INCREMENT" != MINOR ]; then
+          if grep -qE '^version = "0\.64\.' .cz.toml && [ "$INCREMENT" != MINOR ]; then
             echo "::error::the first lockstep release must be a minor; dispatch again with increment = MINOR"
             exit 1
           fi
@@ -218,7 +224,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: refs/tags/${{ needs.bump-version.outputs.tag }}
 
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -242,8 +248,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.bump-version.outputs.tag }}
         run: |
+          # The checked-out commit, not the tag name, which GitHub could resolve to a branch.
+          sha="$(git rev-parse HEAD)"
           # Assigned on its own line so that a failing gh api fails the step.
-          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$TAG...main" --jq .status)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status)"
           case "$status" in
             ahead | identical) ;;
             *)
@@ -294,7 +302,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: refs/tags/${{ needs.bump-version.outputs.tag }}
 
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -349,7 +357,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: refs/tags/${{ needs.bump-version.outputs.tag }}
 
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -404,7 +412,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: refs/tags/${{ needs.bump-version.outputs.tag }}
 
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
