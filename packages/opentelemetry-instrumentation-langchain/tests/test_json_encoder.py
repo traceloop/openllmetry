@@ -122,3 +122,41 @@ def test_strip_callbacks_handles_deep_nesting_without_recursion_error():
         node = node["child"]
     assert "callbacks" not in node
 
+
+def test_strip_callbacks_preserves_callbacks_in_schema_properties():
+    data = {
+        "name": "search_tool",
+        "description": "Tool description",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "callbacks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "User callbacks for the search",
+                },
+                "query": {"type": "string"},
+            },
+        },
+        "callbacks": ["handler"],
+    }
+    parsed = json.loads(json.dumps(data, cls=CallbackFilteredJSONEncoder))
+    assert parsed == {
+        "name": "search_tool",
+        "description": "Tool description",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "callbacks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "User callbacks for the search",
+                },
+                "query": {"type": "string"},
+            },
+        },
+    }
+    assert "callbacks" not in parsed
+    assert "callbacks" in parsed["parameters"]["properties"]
+
+

@@ -33,7 +33,7 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
         def assign_root(val):
             root_holder[0] = val
 
-        stack = [("visit", o, assign_root)]
+        stack = [("visit", o, assign_root, None)]
 
         while stack:
             frame = stack.pop()
@@ -47,7 +47,7 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
                 setter(result)
                 continue
 
-            _, obj, setter = frame
+            _, obj, setter, parent_key = frame
             if not isinstance(obj, (dict, list, tuple)):
                 setter(obj)
                 continue
@@ -62,13 +62,15 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
                 copy = {}
                 memo[obj_id] = copy
                 setter(copy)
-                items = [(k, v) for k, v in obj.items() if k != "callbacks"]
+                is_schema_properties = parent_key == "properties"
+                items = [(k, v) for k, v in obj.items() if is_schema_properties or k != "callbacks"]
                 for k, v in reversed(items):
                     stack.append(
                         (
                             "visit",
                             v,
                             lambda val, d=copy, key=k: d.__setitem__(key, val),
+                            k,
                         )
                     )
             elif isinstance(obj, list):
@@ -82,6 +84,7 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
                             "visit",
                             items[idx],
                             lambda val, lst=copy, i=idx: lst.__setitem__(i, val),
+                            None,
                         )
                     )
             else:
@@ -98,6 +101,7 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
                             "visit",
                             items[idx],
                             lambda val, lst=buf, i=idx: lst.__setitem__(i, val),
+                            None,
                         )
                     )
 
