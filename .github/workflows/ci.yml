@@ -163,6 +163,8 @@ jobs:
     env:
       # Without this, uv uses each package's .python-version and ignores the matrix.
       UV_PYTHON: ${{ matrix.python-version }}
+      # SDK lanes (tox.ini): 3.11 runs all of env_list, 3.12 and 3.13 only the locked lane.
+      TOX_LABELS: ${{ matrix.python-version != '3.11' && 'main' || '' }}
       # haystack's tests can't run on 3.13: its haystack-ai<2.4 pin needs numpy<2 (no cp313 wheels).
       TEST_EXCLUDE: ${{ matrix.python-version == '3.13' && 'sample-app,opentelemetry-instrumentation-haystack' || 'sample-app' }}
 
@@ -205,4 +207,9 @@ jobs:
       - name: Test
         env:
           HAYSTACK_TELEMETRY_ENABLED: False
-        run: npx nx affected -t test --exclude="$TEST_EXCLUDE" --parallel=2
+        # stream: Nx's default style hides the output of passing targets, including which SDK each lane ran.
+        run: npx nx affected -t test --exclude="$TEST_EXCLUDE" --parallel=2 --outputStyle=stream
+
+      - name: Disk space after
+        if: always()
+        run: df -h /

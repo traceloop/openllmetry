@@ -1,8 +1,12 @@
+from tempfile import TemporaryDirectory
+
 import lancedb
 import pytest
 from opentelemetry.semconv_ai import SpanAttributes
 
-db = lancedb.connect("data/sample-lancedb")
+# Not a fixed path: tox SDK lanes run this file at the same time in the same directory.
+db_dir = TemporaryDirectory(ignore_cleanup_errors=True)
+db = lancedb.connect(db_dir.name)
 
 
 @pytest.fixture
