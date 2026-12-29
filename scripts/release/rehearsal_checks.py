@@ -162,14 +162,16 @@ def _check_versions(repo: Path, packages: list[Package], version: str) -> list[s
     for package in packages:
         pyproject = f"packages/{package.dir_name}/pyproject.toml"
         required = [(pyproject, "^version")]
-        if package.depends_on_semconv:
+        if package.project != SEMCONV:
             required.append((pyproject, PIN_PATTERN))
         for path, pattern in required:
             to_check.add((path, pattern))
             if (path, pattern) not in listed:
                 problems.append(f".cz.toml: version_files is missing {path}:{pattern}")
         # _check_package compares the pin as a specifier set, which also accepts `<1,>=V`.
-        to_check.discard((pyproject, PIN_PATTERN))
+        # Without a pin to compare, the line check has to stay.
+        if package.depends_on_semconv:
+            to_check.discard((pyproject, PIN_PATTERN))
 
         version_files = _find_version_files(repo, package)
         if len(version_files) != 1:
@@ -195,7 +197,7 @@ def _check_package(repo: Path, package: Package, version: str) -> list[str]:
     problems = []
     if "build-release" not in targets:
         problems.append(f"{project_json}: no build-release target")
-    if not package.depends_on_semconv:
+    if package.project == SEMCONV:
         return problems
 
     implicit = project.get("implicitDependencies")
@@ -339,7 +341,7 @@ def _check_wheel(package: Package, wheel: Path, version: str):
     pins = [r for r in requirements if _is_semconv(r)]
     if package.project == SEMCONV:
         problems += [f"{wheel.name}: requires itself: '{pin}'" for pin in pins]
-    elif package.depends_on_semconv or pins:
+    else:
         expected = f"{SEMCONV}>={version},<1"
         if len(pins) != 1:
             problems.append(f"{wheel.name}: expected exactly one {SEMCONV} requirement, found {len(pins)}")

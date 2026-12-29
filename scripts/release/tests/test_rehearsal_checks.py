@@ -196,6 +196,40 @@ def test_repo_without_packages_fails(tmp_path):
     assert_reports(check_tree(tmp_path), SEMCONV)
 
 
+def test_removed_semconv_pin_fails(repo):
+    edit(pyproject(repo), f'  "{PIN}",\n', "")
+    messages = check_tree(repo)
+    assert_reports(messages, OPENAI, "exactly one", "found 0")
+    assert_reports(messages, OPENAI, "does not contain", f"{SEMCONV}>=")
+
+
+def test_semconv_pin_moved_to_optional_dependencies_fails(repo):
+    edit(pyproject(repo), f'  "{PIN}",\n', "")
+    edit(pyproject(repo), "[tool.uv.sources]", f'[project.optional-dependencies]\nx = ["{PIN}"]\n\n[tool.uv.sources]')
+    assert_reports(check_tree(repo), OPENAI, "exactly one", "found 0")
+
+
+def test_new_instrumentation_without_wiring_names_every_missing_piece(repo):
+    project = "opentelemetry-instrumentation-new"
+    package = repo / "packages" / project
+    (package / "opentelemetry/instrumentation/new").mkdir(parents=True)
+    (package / "opentelemetry/instrumentation/new/version.py").write_text(f'__version__ = "{V}"\n')
+    (package / "pyproject.toml").write_text(f'[project]\nname = "{project}"\nversion = "{V}"\ndependencies = []\n')
+    (package / "project.json").write_text(json.dumps({"name": project, "targets": {}}))
+
+    messages = check_tree(repo)
+    for needle in [
+        "pyproject.toml:^version",
+        "opentelemetry/instrumentation/new/version.py",
+        f"pyproject.toml:{SEMCONV}>=",
+        "found 0",
+        "tool.uv.sources",
+        "implicitDependencies",
+        "build-release",
+    ]:
+        assert_reports(messages, project, needle)
+
+
 def test_discover_packages_groups(repo):
     packages = {p.project: (p.group, p.depends_on_semconv) for p in rehearsal_checks.discover_packages(repo)}
     assert packages == {
@@ -269,6 +303,12 @@ def test_stale_semconv_cap_fails(repo, dist):
 def test_missing_semconv_requirement_fails(repo, dist):
     rebuild(dist, OPENAI, ["httpx>=0.23"])
     assert_reports(check_dists(repo, dist), "instrumentation_openai", "exactly one")
+
+
+def test_pin_removed_from_tree_and_dists_fails(repo, dist):
+    edit(pyproject(repo), f'  "{PIN}",\n', "")
+    rebuild(dist, OPENAI, ["httpx>=0.23"])
+    assert_reports(check_dists(repo, dist), "instrumentation_openai", "exactly one", "found 0")
 
 
 def test_conditional_semconv_requirement_fails(repo, dist):
