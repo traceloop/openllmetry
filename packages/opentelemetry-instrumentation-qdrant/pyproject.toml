@@ -35,7 +35,7 @@ test = [
   "opentelemetry-sdk>=1.38.0,<2",
   "pytest-sugar==1.1.1",
   "pytest>=9.0.3,<10",
-  "qdrant-client>=1.9.1,<1.21",
+  "qdrant-client>=1.9.1,<1.22",
 ]
 
 [build-system]
