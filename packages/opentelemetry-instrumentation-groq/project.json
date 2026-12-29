@@ -2,6 +2,9 @@
   "name": "opentelemetry-instrumentation-groq",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "projectType": "library",
+  "implicitDependencies": [
+    "opentelemetry-semantic-conventions-ai"
+  ],
   "sourceRoot": "packages/opentelemetry-instrumentation-groq/opentelemetry_instrumentation_groq",
   "targets": {
     "lock": {
