@@ -70,7 +70,8 @@ jobs:
   report:
     name: Report failures
     needs: sdk-lanes
-    if: failure() && github.ref == 'refs/heads/main'
+    # Not failure(): a job that hits timeout-minutes is cancelled, which failure() doesn't count.
+    if: always() && needs.sdk-lanes.result != 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -94,7 +95,7 @@ jobs:
             echo
             echo "The run page lists the packages that failed. To reproduce one, see \`tools/tox/AGENTS.md\`."
           } > body.md
-          issue=$(gh issue list --state open --author "app/github-actions" --limit 200 --json number,title \
+          issue=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json number,title \
             --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body-file body.md
