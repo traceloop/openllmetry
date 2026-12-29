@@ -2,7 +2,7 @@ import asyncio
 
 import opentelemetry.instrumentation.vertexai as vertexai
 import pytest
-from opentelemetry.instrumentation.vertexai import _awrap, _wrap
+from opentelemetry.instrumentation.vertexai import _awrap, _wrap, span_utils
 from opentelemetry.instrumentation.vertexai.config import Config
 from opentelemetry.instrumentation.vertexai.utils import dont_throw
 from opentelemetry.trace.status import StatusCode
@@ -58,19 +58,26 @@ async def test_async_cancellation_ends_span(tracer_provider, span_exporter):
     assert span.attributes["error.type"] == "CancelledError"
 
 
-def test_sync_request_handling_error_ends_span(
+def test_sync_request_handling_error_does_not_block_call(
     tracer_provider, span_exporter, monkeypatch
 ):
     def broken(*args, **kwargs):
         raise RuntimeError("request handling failed")
 
-    monkeypatch.setattr(vertexai, "set_model_input_attributes", broken)
+    sentinel = object()
+    calls = []
+
+    def succeeding():
+        calls.append(1)
+        return sentinel
+
+    monkeypatch.setattr(span_utils, "_set_span_attribute", broken)
 
     wrapper = _wrap(tracer_provider.get_tracer(__name__), None, TO_WRAP)
-    with pytest.raises(RuntimeError):
-        wrapper(lambda: None, object(), (), {})
+    assert wrapper(succeeding, object(), (), {}) is sentinel
 
-    _assert_failed_span(span_exporter)
+    assert len(calls) == 1
+    assert len(span_exporter.get_finished_spans()) == 1
 
 
 async def test_async_request_handling_error_does_not_block_call(
@@ -121,3 +128,19 @@ def test_failing_exception_logger_does_not_throw(monkeypatch):
     monkeypatch.setattr(Config, "exception_logger", broken_logger)
 
     assert dont_throw(failing)() is None
+
+
+
+def test_span_ends_when_recording_the_error_fails(tracer_provider, span_exporter):
+    class UnprintableError(RuntimeError):
+        def __str__(self):
+            raise ValueError("cannot format")
+
+    def failing():
+        raise UnprintableError()
+
+    wrapper = _wrap(tracer_provider.get_tracer(__name__), None, TO_WRAP)
+    with pytest.raises(UnprintableError):
+        wrapper(failing, object(), (), {})
+
+    assert len(span_exporter.get_finished_spans()) == 1

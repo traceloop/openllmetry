@@ -207,10 +207,12 @@ def _handle_response(span, event_logger, response, llm_model):
 
 @dont_throw
 def _end_span_with_error(span, error):
-    span.set_attribute(ERROR_TYPE, error.__class__.__name__)
-    span.record_exception(error)
-    span.set_status(Status(StatusCode.ERROR, str(error)))
-    span.end()
+    try:
+        span.set_attribute(ERROR_TYPE, error.__class__.__name__)
+        span.record_exception(error)
+        span.set_status(Status(StatusCode.ERROR, str(error)))
+    finally:
+        span.end()
 
 
 def _with_tracer_wrapper(func):
