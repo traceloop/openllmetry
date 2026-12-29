@@ -115,18 +115,11 @@ checks() {
 }
 
 bump() {
-    if [ -n "$INCREMENT" ]; then
-        commitizen bump --files-only --yes --increment "$INCREMENT"
-        return
-    fi
     local status=0
-    commitizen bump --files-only --yes || status=$?
-    if [ "$status" -eq "$COMMITIZEN_NOTHING_TO_BUMP" ]; then
-        echo "No commit calls for a release, rehearsing a patch release"
-        commitizen bump --files-only --yes --increment PATCH
-    elif [ "$status" -ne 0 ]; then
-        return "$status"
-    fi
+    commitizen bump --files-only --yes "$@" >"$WORK/bump.log" 2>&1 || status=$?
+    # Commitizen warns about each of the old tags without a "v", which would bury the rest.
+    sed "/^Invalid version tag: /d" "$WORK/bump.log"
+    return "$status"
 }
 
 step "Create a worktree at HEAD"
@@ -140,7 +133,18 @@ NPM_PID=$!
 if [ "$BUMP" = true ]; then
     step "Bump the versions"
     PREVIOUS_VERSION="$(commitizen version --project)"
-    bump
+    if [ -n "$INCREMENT" ]; then
+        bump --increment "$INCREMENT"
+    else
+        bump_status=0
+        bump || bump_status=$?
+        if [ "$bump_status" -eq "$COMMITIZEN_NOTHING_TO_BUMP" ]; then
+            echo "No commit calls for a release, rehearsing a patch release"
+            bump --increment PATCH
+        elif [ "$bump_status" -ne 0 ]; then
+            exit "$bump_status"
+        fi
+    fi
     VERSION="$(commitizen version --project)"
     step "Check the source tree at $VERSION"
     checks check-tree --repo "$TREE" --version "$VERSION" --commitizen-version "$COMMITIZEN_VERSION" \
