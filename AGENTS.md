@@ -11,7 +11,7 @@ A monorepo of independently published PyPI packages, orchestrated by Nx (`nx.jso
 | `opentelemetry-instrumentation-<lib>` (32 packages: `openai`, `anthropic`, `bedrock`, `langchain`, `llamaindex`, `mcp`, `chromadb`, ...) | Instrument one AI/vector-DB/framework library | `opentelemetry/instrumentation/<lib>/` (hyphens become underscores, e.g. `openai_agents`, `google_generativeai`) |
 | `opentelemetry-semantic-conventions-ai` | Shared GenAI attribute/metric constants | `opentelemetry/semconv_ai/` |
 | `traceloop-sdk` | `Traceloop.init()`, decorators, exporters | `traceloop/sdk/` |
-| `sample-app` | Example apps; excluded from CI tests | `sample_app/` |
+| `sample-app` | Example apps; linted in CI, but excluded from CI install and tests | `sample_app/` |
 
 Versions are bumped repo-wide by commitizen (`.cz.toml`) in the release workflow. Do not edit `version` fields or `version.py` files by hand.
 
@@ -33,7 +33,8 @@ Install Node deps once at the repo root with `npm ci`; `nx` is a local devDepend
 npx nx run opentelemetry-instrumentation-openai:install
 npx nx run opentelemetry-instrumentation-openai:lint
 npx nx run opentelemetry-instrumentation-openai:test
-npx nx affected -t lint      # what CI runs: affected install, lint, type-check, build-release, test
+npx nx affected -t lint      # CI runs affected install, lint, type-check, build-release, test
+npx nx affected -t install --exclude='sample-app'  # as in CI: sample-app pulls several GB on Linux; same for test
 npx nx run-many -t test      # all packages
 npx nx graph
 ```
