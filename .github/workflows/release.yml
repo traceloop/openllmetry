@@ -46,6 +46,7 @@ jobs:
         with:
           github_token: ${{ steps.app-token.outputs.token }}
           changelog_increment_filename: body.md
+          commitizen_version: 4.20.6
 
       - name: Create Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
