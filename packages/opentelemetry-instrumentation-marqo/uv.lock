@@ -237,7 +237,7 @@ test = [
     { name = "pytest-asyncio", specifier = ">=1.3.0,<2" },
     { name = "pytest-recording", specifier = ">=0.13.1,<0.16.0" },
     { name = "pytest-sugar", specifier = "==1.1.1" },
-    { name = "vcrpy", specifier = ">=8.0.0,<10" },
+    { name = "vcrpy", specifier = ">=8.0.0,<11" },
 ]
 
 [[package]]
@@ -619,15 +619,15 @@ wheels = [
 
 [[package]]
 name = "vcrpy"
-version = "9.4.2"
+version = "10.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pyyaml" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1a/41/8dc8359ffee99a6e762bf4d55081944c354bfadff62c72b05d59c69c3e04/vcrpy-9.4.2.tar.gz", hash = "sha256:2ffc051adf50d9a83326c8d365c29929cd6788cef647326b55502b59276d443a", size = 123096, upload-time = "2026-11-02T20:24:46.692Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/79/5a43858af03e70201b2f5ce0598ef566ba94c1c3c1fa421104089ca1839c/vcrpy-10.0.0.tar.gz", hash = "sha256:6a83f2fd75f12fb87758d19cea1e8af91cc59b18b84052f6ae1858db97d06b77", size = 141971, upload-time = "2026-12-20T17:32:40.926Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1a/96/f52f4a4c664fc3f9680fc6590bbdaf032833a3e1cefaed33d2b3c8b8be0a/vcrpy-9.4.2-py3-none-any.whl", hash = "sha256:ae6644e018e0663d4afd7cb232e029b4557ffccac2473b9ad4717f135b010b75", size = 57930, upload-time = "2026-11-02T20:24:45.152Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/6a/bf99cf3e28c6195ecf711f99542d4cc60a070ad21bffca23f50c3da95c46/vcrpy-10.0.0-py3-none-any.whl", hash = "sha256:95a7e2fb062f53e6159b2fbacc3e55968489d69f75a41917a8f4fc2befd5cca2", size = 62777, upload-time = "2026-12-20T17:32:39.572Z" },
 ]
 
 [[package]]
