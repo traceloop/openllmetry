@@ -473,10 +473,26 @@ def git_repo(tmp_path):
     return repo
 
 
-def test_untagged_sha_passes(git_repo):
+@pytest.fixture
+def released_repo(git_repo):
+    """A release tag on an earlier commit, then an unreleased HEAD."""
     git(git_repo, "tag", "v0.64.0")
     git(git_repo, "commit", "-q", "--allow-empty", "-m", "two")
-    publish_checks.check_unreleased(git(git_repo, "rev-parse", "HEAD"), git_repo)
+    return git_repo
+
+
+def test_untagged_sha_passes(released_repo):
+    publish_checks.check_unreleased(git(released_repo, "rev-parse", "HEAD"), released_repo)
+
+
+@pytest.mark.parametrize(
+    "options, reason", [(["--depth", "1"], "shallow"), (["--no-tags"], "no v\\* tags")], ids=["shallow", "no-tags"]
+)
+def test_incomplete_checkout_does_not_pass(released_repo, tmp_path, options, reason):
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", *options, released_repo.as_uri(), str(clone))
+    with pytest.raises(CheckError, match=f"{reason}.*fetch-depth: 0"):
+        publish_checks.check_unreleased(git(clone, "rev-parse", "HEAD"), clone)
 
 
 def test_sha_contained_in_v_tag_fails(git_repo):
@@ -488,15 +504,15 @@ def test_sha_contained_in_v_tag_fails(git_repo):
         publish_checks.check_unreleased(sha, git_repo)
 
 
-def test_bare_version_tag_ignored(git_repo):
-    git(git_repo, "tag", "0.64.1")
-    publish_checks.check_unreleased(git(git_repo, "rev-parse", "HEAD"), git_repo)
+def test_bare_version_tag_ignored(released_repo):
+    git(released_repo, "tag", "0.64.1")
+    publish_checks.check_unreleased(git(released_repo, "rev-parse", "HEAD"), released_repo)
 
 
 @pytest.mark.parametrize("sha", ["f" * 40, "", "--help"])
-def test_git_failure_does_not_pass(git_repo, sha):
-    with pytest.raises(CheckError, match="git"):
-        publish_checks.check_unreleased(sha, git_repo)
+def test_git_failure_does_not_pass(released_repo, sha):
+    with pytest.raises(CheckError, match="git tag --contains"):
+        publish_checks.check_unreleased(sha, released_repo)
 
 
 def test_missing_git_does_not_pass(git_repo, monkeypatch):
@@ -539,9 +555,9 @@ def test_cli_check_unpublished(manifest_file, monkeypatch, capsys):
     assert "publishing already started" in capsys.readouterr().out
 
 
-def test_cli_check_unreleased(git_repo, monkeypatch, capsys):
-    monkeypatch.chdir(git_repo)
+def test_cli_check_unreleased(released_repo, monkeypatch, capsys):
+    monkeypatch.chdir(released_repo)
     assert publish_checks.main(["check-unreleased", "--sha", "HEAD"]) == 0
-    git(git_repo, "tag", "v1.0.0")
+    git(released_repo, "tag", "v1.0.0")
     assert publish_checks.main(["check-unreleased", "--sha", "HEAD"]) == 1
     assert "v1.0.0" in capsys.readouterr().out

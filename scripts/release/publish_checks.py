@@ -241,16 +241,27 @@ def check_unpublished(
     _poll(projects, check, sleep, clock, timeout)
 
 
-def check_unreleased(sha: str, repo: Path) -> None:
-    """Fail if a release tag already contains `sha`. Bare `0.64.1`-style tags are not release tags."""
-    command = ["git", "-C", str(repo), "tag", "--contains", sha, "--list", "v*"]
+def _git(repo: Path, *args: str) -> str:
     try:
-        result = subprocess.run(command, capture_output=True, text=True, check=True)
+        result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True)
     except subprocess.CalledProcessError as error:
-        raise CheckError(f"git tag --contains {sha!r} failed: {error.stderr.strip()}") from error
+        raise CheckError(f"git {' '.join(args)} failed: {error.stderr.strip()}") from error
     except OSError as error:
         raise CheckError(f"cannot run git: {error}") from error
-    tags = result.stdout.split()
+    return result.stdout.strip()
+
+
+def check_unreleased(sha: str, repo: Path) -> None:
+    """Fail if a release tag already contains `sha`. Bare `0.64.1`-style tags are not release tags.
+
+    A shallow or tagless checkout cannot answer this, so it fails too.
+    """
+    needs = "the checkout needs full history and tags (fetch-depth: 0)"
+    if _git(repo, "rev-parse", "--is-shallow-repository") != "false":
+        raise CheckError(f"shallow repository: {needs}")
+    if not _git(repo, "tag", "--list", "v*"):
+        raise CheckError(f"no v* tags in the repository: {needs}")
+    tags = _git(repo, "tag", "--contains", sha, "--list", "v*").split()
     if tags:
         raise CheckError(f"{sha} is already released in {', '.join(tags)}")
 
