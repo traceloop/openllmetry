@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import traceback
 import types
 from typing import Collection
 
@@ -21,7 +22,11 @@ from opentelemetry.instrumentation.vertexai.span_utils import (
     set_model_response_attributes,
     set_response_attributes,
 )
-from opentelemetry.instrumentation.vertexai.utils import dont_throw, should_emit_events
+from opentelemetry.instrumentation.vertexai.utils import (
+    dont_throw,
+    should_emit_events,
+    should_send_prompts,
+)
 from opentelemetry.instrumentation.vertexai.version import __version__
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -205,12 +210,30 @@ def _handle_response(span, event_logger, response, llm_model):
         )
 
 
+def _frames_without_content(error):
+    """Stack frames without source lines, which can repeat the error message."""
+    return "\n".join(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(error.__traceback__)
+    )
+
+
 @dont_throw
 def _end_span_with_error(span, error):
     try:
         span.set_attribute(ERROR_TYPE, error.__class__.__name__)
-        span.record_exception(error)
-        span.set_status(Status(StatusCode.ERROR, str(error)))
+        span.set_status(Status(StatusCode.ERROR))
+        if should_send_prompts():
+            span.record_exception(error)
+            span.set_status(Status(StatusCode.ERROR, str(error)))
+        else:
+            span.record_exception(
+                error,
+                attributes={
+                    "exception.message": "",
+                    "exception.stacktrace": _frames_without_content(error),
+                },
+            )
     finally:
         span.end()
 

@@ -143,4 +143,23 @@ def test_span_ends_when_recording_the_error_fails(tracer_provider, span_exporter
     with pytest.raises(UnprintableError):
         wrapper(failing, object(), (), {})
 
-    assert len(span_exporter.get_finished_spans()) == 1
+    (span,) = span_exporter.get_finished_spans()
+    assert span.status.status_code == StatusCode.ERROR
+
+
+def test_error_message_is_withheld_when_content_capture_is_off(
+    tracer_provider, span_exporter, monkeypatch
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+
+    def failing():
+        raise RuntimeError("SECRET-PROMPT")
+
+    wrapper = _wrap(tracer_provider.get_tracer(__name__), None, TO_WRAP)
+    with pytest.raises(RuntimeError):
+        wrapper(failing, object(), (), {})
+
+    _assert_failed_span(span_exporter)
+    (span,) = span_exporter.get_finished_spans()
+    assert "SECRET-PROMPT" not in span.to_json()
+    assert "in failing" in span.events[0].attributes["exception.stacktrace"]
