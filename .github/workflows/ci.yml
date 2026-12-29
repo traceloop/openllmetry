@@ -152,6 +152,76 @@ jobs:
         if: always()
         run: df -h /
 
+  rehearse-release:
+    name: Rehearse Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Needs the tags: without them commitizen silently bumps from the whole history.
+          fetch-depth: 0
+          ref: ${{  github.event.pull_request.head.sha }}
+
+      - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+        with:
+          # See the comment in the Lint job.
+          use-previous-merge-group-commit: false
+
+      - name: Check for release input changes
+        id: changes
+        run: |
+          # Assigned on its own line so that a failing git diff fails the step.
+          files="$(git diff --name-only "$NX_BASE" "$NX_HEAD" -- \
+            .cz.toml 'packages/*/pyproject.toml' 'packages/*/project.json' 'packages/*/version.py' \
+            nx.json package.json package-lock.json scripts/ .github/workflows/release.yml)"
+          if [ -n "$files" ]; then
+            echo "$files"
+            echo "rehearse=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rehearse=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python 3.11
+        if: steps.changes.outputs.rehearse == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.11
+
+      - name: Install uv
+        if: steps.changes.outputs.rehearse == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.changes.outputs.rehearse == 'true'
+        with:
+          node-version: 22
+
+      - name: Test the release scripts
+        if: steps.changes.outputs.rehearse == 'true'
+        run: uv run --no-project --with pytest==9.2.0 --with packaging==25.0 python -m pytest scripts/release/tests -q
+
+      - name: Lint the release scripts
+        if: steps.changes.outputs.rehearse == 'true'
+        run: uvx ruff==0.14.11 check --line-length 120 --select E,F,W scripts/release
+
+      - name: Rehearse the release
+        if: steps.changes.outputs.rehearse == 'true'
+        run: |
+          # The release's bump commit on main already has its v* tag, where commitizen finds nothing to bump.
+          tags="$(git tag --points-at HEAD --list 'v*')"
+          if [ -n "$tags" ]; then
+            time scripts/rehearse-release.sh --no-bump
+          else
+            time scripts/rehearse-release.sh
+          fi
+
   test-packages:
     name: Test Packages
     runs-on: ubuntu-latest
