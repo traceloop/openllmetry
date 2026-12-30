@@ -70,6 +70,18 @@ OPERATION_NAME = GenAiOperationNameValues.CHAT
 logger = logging.getLogger(__name__)
 
 
+def _is_pydantic_ai_chat_span_active() -> bool:
+    span = trace.get_current_span()
+    scope = getattr(span, "instrumentation_scope", None)
+    return getattr(scope, "name", None) == "pydantic-ai" and getattr(span, "name", "").startswith("chat ")
+
+
+@dont_throw
+def _propagate_pydantic_ai_trace_context(kwargs):
+    if Config.enable_trace_context_propagation:
+        propagate_trace_context(trace.get_current_span(), kwargs)
+
+
 @_with_chat_telemetry_wrapper
 def chat_wrapper(
     tracer: Tracer,
@@ -87,6 +99,9 @@ def chat_wrapper(
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
+        return wrapped(*args, **kwargs)
+    if _is_pydantic_ai_chat_span_active():
+        _propagate_pydantic_ai_trace_context(kwargs)
         return wrapped(*args, **kwargs)
     _materialize_one_shot_iterables(kwargs)
     # span needs to be opened and closed manually because the response is a generator
@@ -187,6 +202,9 @@ async def achat_wrapper(
     if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
+        return await wrapped(*args, **kwargs)
+    if _is_pydantic_ai_chat_span_active():
+        _propagate_pydantic_ai_trace_context(kwargs)
         return await wrapped(*args, **kwargs)
     _materialize_one_shot_iterables(kwargs)
 

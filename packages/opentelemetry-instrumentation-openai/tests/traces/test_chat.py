@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from openai import AsyncOpenAI, OpenAI
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageFunctionToolCall,
 )
@@ -15,6 +16,34 @@ from opentelemetry.trace import StatusCode
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
 
 from .utils import assert_request_contains_tracecontext, spy_decorator, get_input_messages, get_output_messages
+
+
+def _mock_chat_response(request):
+    return httpx.Response(
+        200,
+        json={
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gpt-4o-mini",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "mock completion"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        },
+    )
+
+
+def _mock_chat_transport(requests):
+    def handle_request(request):
+        requests.append(request)
+        return _mock_chat_response(request)
+
+    return httpx.MockTransport(handle_request)
 
 
 @pytest.mark.vcr
@@ -60,6 +89,77 @@ def test_chat(instrument_legacy, span_exporter, log_exporter, openai_client):
     assert (
         len(logs) == 0
     ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+
+
+def test_chat_inside_pydantic_ai_span_is_not_duplicated(instrument_legacy, tracer_provider, span_exporter):
+    requests = []
+    client = OpenAI(
+        api_key="test-key",
+        http_client=httpx.Client(transport=_mock_chat_transport(requests)),
+    )
+    native_span_attributes = {
+        GenAIAttributes.GEN_AI_OPERATION_NAME: "chat",
+        GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS: 3,
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS: 2,
+    }
+    try:
+        with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+            "chat gpt-4o-mini", attributes=native_span_attributes
+        ) as pydantic_ai_span:
+            response = client.chat.completions.create(
+                model="gpt-4o-mini", messages=[{"role": "user", "content": "test prompt"}]
+            )
+    finally:
+        client.close()
+
+    assert response.choices[0].message.content == "mock completion"
+    chat_spans = [
+        span
+        for span in span_exporter.get_finished_spans()
+        if span.attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == "chat"
+    ]
+    assert len(chat_spans) == 1
+    assert chat_spans[0].instrumentation_scope.name == "pydantic-ai"
+    assert chat_spans[0].attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 3
+    assert chat_spans[0].attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 2
+    assert requests[0].headers["traceparent"].split("-")[1] == f"{pydantic_ai_span.context.trace_id:032x}"
+
+
+@pytest.mark.asyncio
+async def test_async_chat_inside_pydantic_ai_span_is_not_duplicated(
+    instrument_legacy, tracer_provider, span_exporter
+):
+    requests = []
+    client = AsyncOpenAI(
+        api_key="test-key",
+        http_client=httpx.AsyncClient(transport=_mock_chat_transport(requests)),
+    )
+    native_span_attributes = {
+        GenAIAttributes.GEN_AI_OPERATION_NAME: "chat",
+        GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS: 3,
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS: 2,
+    }
+    try:
+        with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+            "chat gpt-4o-mini", attributes=native_span_attributes
+        ) as pydantic_ai_span:
+            response = await client.chat.completions.create(
+                model="gpt-4o-mini", messages=[{"role": "user", "content": "test prompt"}]
+            )
+    finally:
+        await client.close()
+
+    assert response.choices[0].message.content == "mock completion"
+    chat_spans = [
+        span
+        for span in span_exporter.get_finished_spans()
+        if span.attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == "chat"
+    ]
+    assert len(chat_spans) == 1
+    assert chat_spans[0].instrumentation_scope.name == "pydantic-ai"
+    assert chat_spans[0].attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 3
+    assert chat_spans[0].attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 2
+    assert requests[0].headers["traceparent"].split("-")[1] == f"{pydantic_ai_span.context.trace_id:032x}"
 
 
 @pytest.mark.vcr
