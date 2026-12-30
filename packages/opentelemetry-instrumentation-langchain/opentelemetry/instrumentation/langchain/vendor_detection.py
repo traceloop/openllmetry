@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Set, List
+from typing import Set, List, Sequence
 
 
 @dataclass(frozen=True)
@@ -102,24 +102,27 @@ def _get_vendor_rules() -> List[VendorRule]:
     ]
 
 
-def detect_vendor_from_class(class_name: str) -> str:
+def detect_vendor_from_class(class_name: str, namespace: Sequence[str] = ()) -> str:
     """
     Detect vendor from LangChain model class name.
     Uses unified detection rules combining exact matches and patterns.
 
     Args:
         class_name: The class name extracted from serialized model information
+        namespace: The LangChain namespace of the class (serialized id without
+            the class name). Checked, last segment first, when the class name
+            matches no rule, so subclasses of e.g. ChatOpenAI are detected.
 
     Returns:
         Vendor string, defaults to "langchain" if no match found
     """
-    if not class_name:
-        return "langchain"
-
     vendor_rules = _get_vendor_rules()
 
-    for rule in vendor_rules:
-        if rule.matches(class_name):
-            return rule.vendor_name
+    for name in [class_name, *reversed(namespace)]:
+        if not name:
+            continue
+        for rule in vendor_rules:
+            if rule.matches(name):
+                return rule.vendor_name
 
     return "langchain"
