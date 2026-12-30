@@ -62,6 +62,10 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
 
 
 def _encode_query(_query):
+    # numpy arrays have no truth value, so turn them into lists first
+    if hasattr(_query, "tolist"):
+        _query = _query.tolist()
+
     _query_str = None
     if _query:
         _query_str = str(_query)
@@ -70,10 +74,11 @@ def _encode_query(_query):
 
 
 def _count_or_none(obj):
-    if obj:
-        return len(obj)
+    # len() instead of truthiness: a pandas DataFrame raises on bool()
+    if obj is None:
+        return None
 
-    return None
+    return len(obj) or None
 
 
 @dont_throw
