@@ -1,4 +1,8 @@
-from opentelemetry.instrumentation.marqo.utils import dont_throw
+from opentelemetry.instrumentation.marqo.utils import (
+    dont_throw,
+    get_call_arguments,
+    should_send_prompts,
+)
 from opentelemetry.semconv.trace import SpanAttributes
 
 from opentelemetry import context as context_api
@@ -41,12 +45,13 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
         span.set_attribute(SpanAttributes.DB_SYSTEM, "marqo")
         span.set_attribute(SpanAttributes.DB_OPERATION, to_wrap.get("method"))
 
+        call_args = get_call_arguments(wrapped, args, kwargs)
         if to_wrap.get("method") == "add_documents":
-            _set_add_documents_attributes(span, kwargs)
+            _set_add_documents_attributes(span, call_args)
         elif to_wrap.get("method") == "search":
-            _set_search_attributes(span, kwargs)
+            _set_search_attributes(span, call_args)
         elif to_wrap.get("method") == "delete_documents":
-            _set_delete_documents_attributes(span, kwargs)
+            _set_delete_documents_attributes(span, call_args)
 
         return_value = wrapped(*args, **kwargs)
         if to_wrap.get("method") == "search":
@@ -82,7 +87,8 @@ def _set_add_documents_attributes(span, kwargs):
 
 @dont_throw
 def _set_search_attributes(span, kwargs):
-    _set_span_attribute(span, "db.marqo.search.query", kwargs.get("q"))
+    if should_send_prompts():
+        _set_span_attribute(span, "db.marqo.search.query", kwargs.get("q"))
 
 
 @dont_throw

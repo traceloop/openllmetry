@@ -1,6 +1,12 @@
+import inspect
 import logging
+import os
 import traceback
+
+from opentelemetry import context as context_api
 from opentelemetry.instrumentation.marqo.config import Config
+
+TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
 
 def dont_throw(func):
@@ -26,3 +32,34 @@ def dont_throw(func):
                 Config.exception_logger(e)
 
     return wrapper
+
+
+def should_send_prompts():
+    return (
+        os.getenv(TRACELOOP_TRACE_CONTENT) or "true"
+    ).lower() == "true" or context_api.get_value("override_enable_content_tracing")
+
+
+def get_call_arguments(wrapped, args, kwargs):
+    """
+    Returns the arguments of a wrapped call as a single name -> value dict.
+
+    The Marqo client accepts its arguments positionally as well as by keyword
+    (``index.add_documents(DOCUMENTS)``), so reading ``kwargs`` alone would
+    silently drop them. Extra keyword arguments collected by a ``**kwargs``
+    parameter are flattened into the result. Falls back to ``kwargs`` if the
+    signature cannot be bound.
+    """
+    try:
+        signature = inspect.signature(wrapped)
+        bound = signature.bind_partial(*args, **kwargs)
+        call_args = {}
+        for name, value in bound.arguments.items():
+            kind = signature.parameters[name].kind
+            if kind is inspect.Parameter.VAR_KEYWORD:
+                call_args.update(value)
+            elif kind is not inspect.Parameter.VAR_POSITIONAL:
+                call_args[name] = value
+        return call_args
+    except Exception:
+        return dict(kwargs)
