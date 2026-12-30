@@ -250,8 +250,6 @@ def _create_stream_processor(response, span, event_logger):
             usage,
             event_logger,
         )
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     finally:
         span.end()
 
@@ -295,8 +293,6 @@ async def _create_async_stream_processor(response, span, event_logger):
             usage,
             event_logger,
         )
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     finally:
         span.end()
 
@@ -401,8 +397,6 @@ def _wrap(
                 str(ex),
             )
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     span.end()
     return response
 
@@ -492,8 +486,6 @@ async def _awrap(
                 str(ex),
             )
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     span.end()
     return response
 

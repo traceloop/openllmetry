@@ -249,8 +249,8 @@ class TestAccumulateToolCalls:
 
 
 class TestCreateStreamProcessor:
-    def test_span_not_recording_skips_set_status(self):
-        span = _span(recording=False)
+    def test_success_leaves_status_unset(self):
+        span = _span()
         chunk = MagicMock()
         chunk.choices = []  # _process_streaming_chunk returns (None, "", [], [], None)
 
@@ -314,8 +314,8 @@ class TestCreateAsyncStreamProcessor:
         span.end.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_span_not_recording_skips_set_status(self):
-        span = _span(recording=False)
+    async def test_success_leaves_status_unset(self):
+        span = _span()
 
         chunk = MagicMock()
         chunk.choices = []
@@ -447,12 +447,9 @@ class TestWrap:
 
         span.end.assert_called_once()
 
-    def test_span_not_recording_after_response_skips_set_status(self):
-        """Covers span.is_recording() False at the final OK status check."""
+    def test_success_leaves_status_unset(self):
         tracer = MagicMock()
-        span = MagicMock()
-        # Calls: set_model_input_attributes, set_input_attributes, final check
-        span.is_recording.side_effect = [True, True, False]
+        span = _span()
         tracer.start_span.return_value = span
 
         response = MagicMock()
@@ -596,11 +593,9 @@ class TestAwrap:
         span.end.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_span_not_recording_after_response_skips_set_status(self):
-        """Covers span.is_recording() False at the final OK status check."""
+    async def test_success_leaves_status_unset(self):
         tracer = MagicMock()
-        span = MagicMock()
-        span.is_recording.side_effect = [True, True, False]
+        span = _span()
         tracer.start_span.return_value = span
 
         response = MagicMock()
