@@ -11,6 +11,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GenAiSystemValues,
 )
 from opentelemetry.semconv_ai import GenAISystem
+from opentelemetry.trace.status import StatusCode
 
 from opentelemetry.instrumentation.dspy.instrumentation import (
     _infer_provider,
@@ -62,6 +63,7 @@ def test_lm_forward_chat_span(span_exporter):
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
     span = spans[0]
+    assert span.status.status_code == StatusCode.UNSET
     assert span.name == "chat openai/gpt-4o"
     assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "openai/gpt-4o"
@@ -135,7 +137,7 @@ def test_lm_forward_exception_keeps_input_messages(span_exporter):
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
     span = spans[0]
-    assert span.status.status_code.name == "ERROR"
+    assert span.status.status_code == StatusCode.ERROR
     assert GenAIAttributes.GEN_AI_INPUT_MESSAGES in span.attributes
     payload = json.loads(span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
     assert payload[0]["role"] == "user"
@@ -228,6 +230,7 @@ async def test_lm_aforward_chat_span(span_exporter):
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
     span = spans[0]
+    assert span.status.status_code == StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 10
 
@@ -262,7 +265,7 @@ def test_predict_forward_span_name_and_no_chat_op(span_exporter):
     predict_spans = [s for s in spans if s.name.endswith(".predict")]
     assert len(predict_spans) == 1
     span = predict_spans[0]
-    assert span.status.status_code.name == "OK"
+    assert span.status.status_code == StatusCode.UNSET
     assert span.attributes.get("dspy.signature") is not None
     # Predict is an INTERNAL task, not a chat operation — child LM span owns the chat op.
     assert GenAIAttributes.GEN_AI_OPERATION_NAME not in span.attributes

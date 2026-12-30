@@ -7,6 +7,7 @@ from opentelemetry import context as context_api
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
 from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+from opentelemetry.trace.status import StatusCode
 
 from opentelemetry.instrumentation.dspy import instrumentation
 from .test_dspy_instrumentation import _fake_litellm_result
@@ -67,7 +68,7 @@ async def test_content_policy(monkeypatch, span_exporter, is_async, input_form, 
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
     span = spans[0]
-    assert span.status.status_code.name == "OK"
+    assert span.status.status_code == StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "openai/gpt-4o"
     assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "openai/gpt-4o"
     assert span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
@@ -103,7 +104,7 @@ async def test_content_opt_out_preserves_errors(monkeypatch, span_exporter, is_a
     completion.assert_called_once()
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].status.status_code.name == "ERROR"
+    assert spans[0].status.status_code == StatusCode.ERROR
     assert GenAIAttributes.GEN_AI_INPUT_MESSAGES not in spans[0].attributes
     assert GenAIAttributes.GEN_AI_OUTPUT_MESSAGES not in spans[0].attributes
 
@@ -185,8 +186,9 @@ async def test_dspy_suppression_and_restoration(span_exporter, is_async, kind, s
     spans = span_exporter.get_finished_spans()
     assert len(spans) == (2 if kind == "predict" else 1)
     lm_span = next(span for span in spans if span.name == "chat openai/gpt-4o")
-    assert lm_span.status.status_code.name == "OK"
+    assert lm_span.status.status_code == StatusCode.UNSET
     if kind == "predict":
         predict_span = next(span for span in spans if span.name.endswith(".predict"))
+        assert predict_span.status.status_code == StatusCode.UNSET
         assert predict_span.attributes["dspy.signature"]
         assert lm_span.parent.span_id == predict_span.context.span_id

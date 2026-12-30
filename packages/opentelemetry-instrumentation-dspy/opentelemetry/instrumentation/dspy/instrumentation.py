@@ -256,7 +256,6 @@ def wrap_lm_forward(
         finally:
             _safe_record_lm_duration(duration_histogram, result, model, provider, start)
         _safe_set_lm_span_output(span, result, model, provider, token_histogram)
-        span.set_status(Status(StatusCode.OK))
         return result
 
 
@@ -295,7 +294,6 @@ async def wrap_lm_aforward(
         finally:
             _safe_record_lm_duration(duration_histogram, result, model, provider, start)
         _safe_set_lm_span_output(span, result, model, provider, token_histogram)
-        span.set_status(Status(StatusCode.OK))
         return result
 
 
@@ -355,7 +353,6 @@ def wrap_predict_forward(tracer: Tracer, wrapped, instance, args, kwargs):
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
             raise
-        span.set_status(Status(StatusCode.OK))
         return result
 
 
@@ -376,7 +373,6 @@ async def wrap_predict_aforward(tracer: Tracer, wrapped, instance, args, kwargs)
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
             raise
-        span.set_status(Status(StatusCode.OK))
         return result
 
 

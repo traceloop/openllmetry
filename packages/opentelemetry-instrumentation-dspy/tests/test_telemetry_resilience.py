@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 from opentelemetry.instrumentation.dspy import instrumentation as inst
+from opentelemetry.trace.status import StatusCode
 
 from .test_dspy_instrumentation import _fake_litellm_result
 
@@ -92,7 +93,7 @@ async def test_lm_telemetry_failures_preserve_application(
         assert tokens.record.call_count == 2
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
-    assert spans[0].status.status_code.name == ("ERROR" if outcome == "error" else "OK")
+    assert spans[0].status.status_code == (StatusCode.ERROR if outcome == "error" else StatusCode.UNSET)
 
 
 @pytest.mark.parametrize("broken_duration", [False, True])
