@@ -5,7 +5,6 @@ import logging
 import os
 
 from opentelemetry.trace import Tracer
-from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 from wrapt import register_post_import_hook, wrap_function_wrapper
 
@@ -176,9 +175,6 @@ class FastMCPInstrumentor:
                     content = getattr(result, "content", None)
                     record_tool_error(tool_span, content)
                     record_tool_error(mcp_span, content)
-                else:
-                    tool_span.set_status(Status(StatusCode.OK))
-                    mcp_span.set_status(Status(StatusCode.OK))
 
             with guard_trace(logger, "mcp.server.tool output"):
                 if self._should_send_prompts() and result:

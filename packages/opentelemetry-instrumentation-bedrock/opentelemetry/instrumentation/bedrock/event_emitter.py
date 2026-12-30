@@ -3,7 +3,7 @@ from dataclasses import asdict
 from enum import Enum
 from typing import List, Optional, Union
 
-from opentelemetry._logs import Logger, LogRecord
+from opentelemetry.instrumentation.bedrock._logs_compat import Logger, LogRecord
 from opentelemetry.instrumentation.bedrock.event_models import ChoiceEvent, MessageEvent
 from opentelemetry.instrumentation.bedrock.span_utils import _map_finish_reason
 from opentelemetry.instrumentation.bedrock.utils import (

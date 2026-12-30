@@ -1,13 +1,11 @@
-import os
 import random
 
 import pymilvus
 import pytest
 from opentelemetry.semconv_ai import Events, SpanAttributes, EventAttributes, Meters
-from .utils import find_metrics_by_name
+from .utils import MILVUS_DB, find_metrics_by_name
 
-path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "milvus.db")
-milvus = pymilvus.MilvusClient(uri=path)
+milvus = pymilvus.MilvusClient(uri=MILVUS_DB)
 
 
 @pytest.fixture
@@ -73,8 +71,8 @@ def test_milvus_single_vector_search(exporter, collection, reader):
     ]
     search_params = {"radius": 0.5, "metric_type": "COSINE", "index_type": "IVF_FLAT"}
     milvus.search(
-        collection_name=collection,
-        data=query_vectors,
+        collection,
+        query_vectors,
         anns_field="vector",
         search_params=search_params,
         output_fields=["color_tag"],
@@ -154,8 +152,8 @@ def test_milvus_multiple_vector_search(exporter, collection):
     ]
     search_params = {"radius": 0.5, "metric_type": "COSINE", "index_type": "IVF_FLAT"}
     milvus.search(
-        collection_name=collection,
-        data=query_vectors,
+        collection,
+        query_vectors,
         anns_field="vector",
         search_params=search_params,
         output_fields=["color_tag"],

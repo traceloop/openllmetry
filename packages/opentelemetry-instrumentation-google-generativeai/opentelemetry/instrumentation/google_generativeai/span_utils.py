@@ -14,7 +14,6 @@ from opentelemetry.semconv._incubating.attributes import (
 from opentelemetry.semconv_ai import (
     SpanAttributes,
 )
-from opentelemetry.trace.status import Status, StatusCode
 
 _GCP_GEN_AI = GenAIAttributes.GenAiProviderNameValues.GCP_GEN_AI.value
 _GEN_CONTENT = GenAIAttributes.GenAiOperationNameValues.GENERATE_CONTENT.value
@@ -815,5 +814,3 @@ def set_model_response_attributes(
                 GenAIAttributes.GEN_AI_RESPONSE_MODEL: llm_model,
             },
         )
-
-    span.set_status(Status(StatusCode.OK))

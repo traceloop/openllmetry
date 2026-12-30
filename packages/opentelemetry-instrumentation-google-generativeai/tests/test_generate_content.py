@@ -8,7 +8,7 @@ from opentelemetry.semconv_ai import (
     SpanAttributes,
     Meters
 )
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -42,7 +42,7 @@ def test_client_spans(exporter, genai_client):
     span = gen_spans[-1]
 
     assert span.kind == SpanKind.CLIENT
-    assert span.status.status_code == StatusCode.OK
+    assert span.status.status_code == StatusCode.UNSET
 
     attrs = span.attributes
 

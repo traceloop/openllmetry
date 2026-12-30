@@ -608,7 +608,7 @@ async def test_non_tool_result_survives_a_decoration_failure(
     )
     assert returned is result
     span = span_exporter.get_finished_spans()[0]
-    assert span.status.status_code is StatusCode.OK
+    assert span.status.status_code is StatusCode.UNSET
     assert SpanAttributes.TRACELOOP_ENTITY_OUTPUT not in span.attributes
 
 
@@ -760,8 +760,10 @@ async def test_wrapped_task_result_records_the_tool_output(tracer_provider, span
     )
     assert returned is wrapper
     span = span_exporter.get_finished_spans()[0]
-    assert span.status.status_code is StatusCode.OK
-    assert "ok" in span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT]
+    assert span.status.status_code is StatusCode.UNSET
+    # A single block keeps the scalar format, not a one-item list.
+    output = json.loads(span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT])
+    assert output == {"result": "ok"}
 
 
 async def test_task_accepted_result_leaves_the_tool_span_unset(tracer_provider, span_exporter):

@@ -11,7 +11,6 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import unwrap
 from opentelemetry.trace import get_tracer, Tracer
 from wrapt import ObjectProxy, register_post_import_hook, wrap_function_wrapper
-from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 
 from opentelemetry.instrumentation.mcp.version import __version__
@@ -489,13 +488,6 @@ class McpInstrumentor(BaseInstrumentor):
         with guard_trace(logger, "mcp.client.send_request status"):
             if getattr(traced, "isError", False):
                 record_tool_error(span, getattr(traced, "content", None))
-            elif is_create_task_result(traced):
-                # A task-augmented call returns as soon as the task is
-                # accepted; the tool's outcome arrives later via tasks/result.
-                # Leave the status unset rather than claim a success.
-                pass
-            else:
-                span.set_status(Status(StatusCode.OK))
         with guard_trace(logger, "mcp.client.send_request decorate"):
             # Add output. The response body is content, so it is recorded only
             # when content capture is enabled.
@@ -569,17 +561,23 @@ class McpInstrumentor(BaseInstrumentor):
 
         try:
             if method == "tools/call":
-                # For tool calls, extract the actual result content
+                # For tool calls, extract the actual result content: one block
+                # stays a scalar, several become a list in their original order.
                 output = {}
                 if hasattr(result, "content") and result.content:
-                    if len(result.content) > 0:
-                        content_item = result.content[0]
+                    items = []
+                    for content_item in result.content:
                         if hasattr(content_item, "text"):
-                            output["result"] = content_item.text
+                            items.append(content_item.text)
+                        elif hasattr(content_item, "model_dump"):
+                            # Nested models (EmbeddedResource) and URLs
+                            # (ResourceLink) are not JSON-serializable via __dict__.
+                            items.append(content_item.model_dump(mode="json"))
                         elif hasattr(content_item, "__dict__"):
-                            output["result"] = content_item.__dict__
+                            items.append(content_item.__dict__)
                         else:
-                            output["result"] = str(content_item)
+                            items.append(str(content_item))
+                    output["result"] = items[0] if len(items) == 1 else items
 
                 # Check if this is an error response
                 if hasattr(result, "isError") and result.isError:

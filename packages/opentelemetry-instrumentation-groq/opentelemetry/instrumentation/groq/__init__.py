@@ -7,7 +7,7 @@ import warnings
 from typing import Callable, Collection, Optional, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.groq._logs_compat import Logger, get_logger
 from opentelemetry.instrumentation.groq.config import Config
 from opentelemetry.instrumentation.groq.event_emitter import (
     emit_choice_events,
@@ -374,8 +374,6 @@ def _create_stream_processor(
         _record_streaming_metrics(
             usage, token_histogram, duration_histogram, start_time, llm_model, response_model
         )
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     finally:
         span.end()
 
@@ -424,8 +422,6 @@ async def _create_async_stream_processor(
         _record_streaming_metrics(
             usage, token_histogram, duration_histogram, start_time, llm_model, response_model
         )
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     finally:
         span.end()
 
@@ -531,8 +527,6 @@ def _wrap(
                 str(ex),
             )
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     span.end()
     return response
 
@@ -623,8 +617,6 @@ async def _awrap(
                 str(ex),
             )
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     span.end()
     return response
 

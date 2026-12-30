@@ -476,7 +476,7 @@ class TestRealtimeFullFlow:
         assert session_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
         assert session_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "gpt-4o-realtime-preview"
         assert session_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == "chat"
-        assert session_span.status.status_code == StatusCode.OK
+        assert session_span.status.status_code == StatusCode.UNSET
 
         response_span = next(s for s in spans if s.name == "openai.realtime")
         assert response_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
@@ -617,7 +617,7 @@ class TestRealtimeFullFlow:
 
         spans = exporter.get_finished_spans()
         response_span = next(s for s in spans if s.name == "openai.realtime")
-        assert response_span.status.status_code == StatusCode.OK
+        assert response_span.status.status_code == StatusCode.UNSET
 
         # Verify finish_reasons top-level attribute
         assert response_span.attributes[
@@ -698,6 +698,28 @@ class TestRealtimeFullFlow:
 
         spans = exporter.get_finished_spans()
         session_span = next(s for s in spans if s.name == "openai.session")
+        assert session_span.status.status_code == StatusCode.ERROR
+
+    @pytest.mark.asyncio
+    async def test_connection_exit_keeps_error_status(self, tracer_provider_and_exporter):
+        """Test that ending the session does not replace an error recorded on it."""
+        from opentelemetry.instrumentation.openai.v1.realtime_wrappers import (
+            RealtimeConnectionWrapper,
+            RealtimeSessionState,
+        )
+
+        provider, exporter = tracer_provider_and_exporter
+        tracer = provider.get_tracer("test")
+        state = RealtimeSessionState(tracer, "gpt-4o-realtime-preview")
+        state.session_span = tracer.start_span("openai.session")
+        mock_connection = MagicMock()
+        mock_connection.__aexit__ = AsyncMock(return_value=None)
+
+        with pytest.raises(ConnectionError):
+            async with RealtimeConnectionWrapper(mock_connection, state):
+                raise ConnectionError("WebSocket disconnected")
+
+        (session_span,) = exporter.get_finished_spans()
         assert session_span.status.status_code == StatusCode.ERROR
 
 
@@ -865,7 +887,7 @@ class TestRealtimeResponseWrapper:
         # Cancel it
         await wrapper.cancel()
 
-        # Verify span was ended with cancellation
-        mock_span.set_status.assert_called()
+        # Verify span was ended with cancellation, which is not an error
+        mock_span.set_status.assert_not_called()
         mock_span.set_attribute.assert_called_with("response.cancelled", True)
         mock_span.end.assert_called()
