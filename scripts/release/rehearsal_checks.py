@@ -24,6 +24,9 @@ from packaging.version import InvalidVersion, Version
 
 SEMCONV = "opentelemetry-semantic-conventions-ai"
 NOT_RELEASED = {"sample-app"}
+# Released packages that don't use semconv. They are bumped and published like the others, without the
+# semconv checks. Every other package must depend on it, so that a pin dropped by mistake is caught.
+NO_SEMCONV: set[str] = set()
 MANIFEST_NAME = "release-manifest.json"
 
 SDK = "traceloop-sdk"
@@ -81,6 +84,10 @@ def _parse_requirement(text: str, where: str) -> Requirement:
 
 def _is_semconv(requirement: Requirement) -> bool:
     return canonicalize_name(requirement.name) == SEMCONV
+
+
+def _needs_semconv(package: Package) -> bool:
+    return package.project != SEMCONV and package.project not in NO_SEMCONV
 
 
 def _semconv_dependencies(data: dict, relative: str) -> list[Requirement]:
@@ -162,7 +169,7 @@ def _check_versions(repo: Path, packages: list[Package], version: str) -> list[s
     for package in packages:
         pyproject = f"packages/{package.dir_name}/pyproject.toml"
         required = [(pyproject, "^version")]
-        if package.project != SEMCONV:
+        if _needs_semconv(package):
             required.append((pyproject, PIN_PATTERN))
         for path, pattern in required:
             to_check.add((path, pattern))
@@ -197,7 +204,9 @@ def _check_package(repo: Path, package: Package, version: str) -> list[str]:
     problems = []
     if "build-release" not in targets:
         problems.append(f"{project_json}: no build-release target")
-    if package.project == SEMCONV:
+    if not _needs_semconv(package):
+        if package.depends_on_semconv:
+            problems.append(f"{base}/pyproject.toml: depends on {SEMCONV}, remove {package.project} from NO_SEMCONV")
         return problems
 
     implicit = project.get("implicitDependencies")
@@ -341,6 +350,8 @@ def _check_wheel(package: Package, wheel: Path, version: str):
     pins = [r for r in requirements if _is_semconv(r)]
     if package.project == SEMCONV:
         problems += [f"{wheel.name}: requires itself: '{pin}'" for pin in pins]
+    elif not _needs_semconv(package):
+        problems += [f"{wheel.name}: requires '{pin}', but {package.project} is in NO_SEMCONV" for pin in pins]
     else:
         expected = f"{SEMCONV}>={version},<1"
         if len(pins) != 1:

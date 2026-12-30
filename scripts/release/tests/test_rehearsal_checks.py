@@ -230,6 +230,61 @@ def test_new_instrumentation_without_wiring_names_every_missing_piece(repo):
         assert_reports(messages, project, needle)
 
 
+@pytest.fixture
+def exempt_openai(monkeypatch):
+    monkeypatch.setattr(rehearsal_checks, "NO_SEMCONV", {OPENAI})
+
+
+def drop_semconv(repo):
+    """Leave openai as a package that never used semconv."""
+    edit(pyproject(repo), f'  "{PIN}",\n', "")
+    edit(pyproject(repo), SOURCE, "")
+    edit(repo / ".cz.toml", f'    "packages/{OPENAI}/pyproject.toml:{SEMCONV}>=",\n', "")
+    path = project_json(repo)
+    data = json.loads(path.read_text())
+    del data["implicitDependencies"]
+    path.write_text(json.dumps(data))
+
+
+def test_no_package_is_exempt_from_semconv_yet():
+    assert rehearsal_checks.NO_SEMCONV == set()
+
+
+def test_exempt_package_without_semconv_passes(repo, exempt_openai):
+    drop_semconv(repo)
+    assert check_tree(repo) == []
+
+
+def test_exemption_covers_only_the_listed_package(repo, exempt_openai):
+    drop_semconv(repo)
+    edit(pyproject(repo, ANTHROPIC), f'  "{PIN}",\n', "")
+    messages = check_tree(repo)
+    assert_reports(messages, ANTHROPIC, "exactly one", "found 0")
+    assert not any(OPENAI in message for message in messages), messages
+
+
+def test_exempt_package_depending_on_semconv_fails(repo, exempt_openai):
+    assert_reports(check_tree(repo), OPENAI, "NO_SEMCONV")
+
+
+def test_exempt_package_with_leftover_pin_entry_fails(repo, exempt_openai):
+    drop_semconv(repo)
+    edit(repo / ".cz.toml", "version_files = [\n",
+         f'version_files = [\n    "packages/{OPENAI}/pyproject.toml:{SEMCONV}>=",\n')
+    assert_reports(check_tree(repo), OPENAI, "does not contain", f"{SEMCONV}>=")
+
+
+def test_exempt_package_is_still_bumped_and_built(repo, exempt_openai):
+    drop_semconv(repo)
+    edit(repo / ".cz.toml", f'    "packages/{OPENAI}/pyproject.toml:^version",\n', "")
+    edit(repo / ".cz.toml", f'    "packages/{OPENAI}/opentelemetry/instrumentation/openai/version.py",\n', "")
+    edit(pyproject(repo), f'version = "{V}"', 'version = "0.64.2"')
+    edit(project_json(repo), "build-release", "build")
+    messages = check_tree(repo)
+    for needle in ["is missing packages/", "version.py", "does not contain", "build-release"]:
+        assert_reports(messages, OPENAI, needle)
+
+
 def test_discover_packages_groups(repo):
     packages = {p.project: (p.group, p.depends_on_semconv) for p in rehearsal_checks.discover_packages(repo)}
     assert packages == {
@@ -314,6 +369,29 @@ def test_pin_removed_from_tree_and_dists_fails(repo, dist):
 def test_conditional_semconv_requirement_fails(repo, dist):
     rebuild(dist, OPENAI, [f'{PIN}; python_version < "3.12"'])
     assert_reports(check_dists(repo, dist), "instrumentation_openai", "marker")
+
+
+def test_exempt_dists_without_semconv_pass(repo, dist, exempt_openai):
+    drop_semconv(repo)
+    rebuild(dist, OPENAI, ["httpx>=0.23"])
+    assert check_dists(repo, dist) == []
+
+
+@pytest.mark.parametrize("requirement", [PIN, f'{SEMCONV}<0.6.0; extra == "x"'])
+def test_exempt_dists_requiring_semconv_fail(repo, dist, exempt_openai, requirement):
+    drop_semconv(repo)
+    rebuild(dist, OPENAI, [requirement])
+    assert_reports(check_dists(repo, dist), "instrumentation_openai", "NO_SEMCONV")
+
+
+def test_exempt_dists_are_still_required(repo, dist, exempt_openai, tmp_path):
+    drop_semconv(repo)
+    (dist / f"opentelemetry_instrumentation_openai-{V}.tar.gz").unlink()
+    assert_reports(check_dists(repo, dist), OPENAI, "sdist")
+    make_sdist(dist, OPENAI, V, ["httpx>=0.23"])
+    manifest = rehearsal_checks.write_manifest(repo, dist, V, "a" * 40, tmp_path / "manifest.json")
+    entries = [entry for entry in manifest["distributions"] if entry["project"] == OPENAI]
+    assert [entry["group"] for entry in entries] == ["instrumentation", "instrumentation"]
 
 
 def test_semconv_requiring_itself_fails(repo, dist):
