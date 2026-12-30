@@ -239,6 +239,25 @@ class TestNormalizeTaskOutput:
         assert normalized["tool_input"] == "search"
         assert normalized["question"] == "What is the capital?"
 
+    @pytest.mark.parametrize(
+        "required, present, expected",
+        [
+            ("completion", ["response", "answer", "text"], "text"),
+            ("response", ["answer", "completion"], "completion"),
+            ("query", ["instructions", "prompt", "question"], "question"),
+            ("question", ["instructions", "prompt"], "prompt"),
+            ("context", ["ground_truth", "reference"], "reference"),
+        ],
+    )
+    def test_several_synonyms_present_maps_the_first_declared_one(
+        self, required, present, expected
+    ):
+        """When the output carries several synonyms of a missing required field,
+        the one declared first in its group is mapped, whatever the hash seed"""
+        task_output = {field: field for field in present}
+        normalized = normalize_task_output(task_output, [required])
+        assert normalized[required] == expected
+
 
 class TestGetFieldSuggestions:
     """Tests for get_field_suggestions function"""

@@ -5,26 +5,28 @@ This module provides synonym mapping to allow users to use flexible field names
 in their task outputs, which are automatically normalized to match evaluator requirements.
 """
 
-from typing import Dict, Any, Set, List
+from typing import Dict, Any, Set, List, Tuple
 
 
 # Synonym groups - each group contains fields that can be used interchangeably
-# The first field in each group is the "canonical" form that gets preserved
+# The first field in each group is the "canonical" form that gets preserved.
+# Groups are tuples so that this order holds: when a task output carries more
+# than one field of a group, the earliest one is mapped.
 SYNONYM_GROUPS = [
     # Output/Response fields - the most common synonyms
-    {"text", "completion", "answer", "response"},
+    ("text", "completion", "answer", "response"),
 
     # Reference/Truth/Context fields - source of truth for comparison
-    {"reference", "ground_truth", "context"},
+    ("reference", "ground_truth", "context"),
 
     # Input/Question fields - user input variations
-    {"question", "prompt", "instructions", "query"},
+    ("question", "prompt", "instructions", "query"),
 
     # Conversation/Trajectory prompts
-    {"prompts", "trajectory_prompts"},
+    ("prompts", "trajectory_prompts"),
 
     # Conversation/Trajectory completions
-    {"completions", "trajectory_completions"},
+    ("completions", "trajectory_completions"),
 ]
 
 
@@ -40,13 +42,18 @@ def _build_synonym_map() -> Dict[str, Set[str]]:
     for group in SYNONYM_GROUPS:
         # Each field in the group maps to all fields in the group
         for field in group:
-            synonym_map[field] = group
+            synonym_map[field] = set(group)
 
     return synonym_map
 
 
 # Pre-built synonym map for efficient lookup
 _SYNONYM_MAP = _build_synonym_map()
+
+# Each field mapped to its group in declaration order
+_SYNONYM_ORDER: Dict[str, Tuple[str, ...]] = {
+    field: group for group in SYNONYM_GROUPS for field in group
+}
 
 
 def get_synonyms(field: str) -> Set[str]:
@@ -102,8 +109,8 @@ def normalize_task_output(
             mapped_keys.add(required_field)
             continue
 
-        # Get all possible synonyms for this required field
-        synonyms = get_synonyms(required_field)
+        # Get all possible synonyms for this required field, in group order
+        synonyms = _SYNONYM_ORDER.get(required_field, (required_field,))
 
         # Find which synonym (if any) exists in the task output
         found_key = None
