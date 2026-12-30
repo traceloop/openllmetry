@@ -1,6 +1,26 @@
 """Utilities for extracting LangGraph graph structure."""
 
+import sys
 from typing import Any
+
+
+def is_langgraph_bubble_up(error: BaseException) -> bool:
+    """Return True if error is a LangGraph control-flow signal rather than a failure."""
+    if "langgraph" not in sys.modules:
+        return False
+
+    try:
+        from langgraph import errors as langgraph_errors
+    except ImportError:
+        return False
+
+    bubble_up_types = tuple(
+        cls
+        for name in ("GraphBubbleUp", "GraphInterrupt")
+        if isinstance((cls := getattr(langgraph_errors, name, None)), type)
+        and issubclass(cls, BaseException)
+    )
+    return bool(bubble_up_types) and isinstance(error, bubble_up_types)
 
 
 def extract_graph_structure(graph_instance: Any) -> tuple[list[str], list[str]]:

@@ -8,6 +8,7 @@ from opentelemetry.trace import Tracer, Span, SpanKind, Status, StatusCode
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import GenAiOperationNameValues
 from opentelemetry.semconv_ai import GenAICustomOperationName, SpanAttributes
+from opentelemetry.instrumentation.langchain.langgraph_utils import is_langgraph_bubble_up
 from opentelemetry.instrumentation.langchain.span_utils import SpanHolder
 from typing import Any
 
@@ -107,6 +108,21 @@ def _get_graph_name(instance, args, kwargs) -> str:
     return "LangGraph"
 
 
+def _record_span_error(
+    span: Span,
+    error: BaseException,
+    *,
+    set_task_status: bool = False,
+) -> None:
+    """Record exception details on span unless error is a LangGraph control-flow signal."""
+    if is_langgraph_bubble_up(error):
+        return
+    if set_task_status:
+        span.set_attribute(SpanAttributes.GEN_AI_TASK_STATUS, "failure")
+    span.set_status(Status(StatusCode.ERROR, str(error)))
+    span.record_exception(error)
+
+
 def create_graph_invocation_wrapper(tracer: Tracer, is_async: bool = False):
     """
     Factory to create wrappers for graph invocation methods.
@@ -152,8 +168,7 @@ def create_graph_invocation_wrapper(tracer: Tracer, is_async: bool = False):
             for item in wrapped(*args, **kwargs):
                 yield item
         except BaseException as e:
-            graph_span.set_status(Status(StatusCode.ERROR, str(e)))
-            graph_span.record_exception(e)
+            _record_span_error(graph_span, e)
             raise
         finally:
             graph_span.end()
@@ -194,8 +209,7 @@ def create_graph_invocation_wrapper(tracer: Tracer, is_async: bool = False):
             async for item in wrapped(*args, **kwargs):
                 yield item
         except BaseException as e:
-            graph_span.set_status(Status(StatusCode.ERROR, str(e)))
-            graph_span.record_exception(e)
+            _record_span_error(graph_span, e)
             raise
         finally:
             graph_span.end()
@@ -343,7 +357,12 @@ def create_middleware_hook_wrapper(tracer: Tracer, hook_name: str):
         middleware_name = instance.__class__.__name__
         span_name = f"execute_task {middleware_name}.{hook_name}"
 
-        with tracer.start_as_current_span(span_name, kind=SpanKind.INTERNAL) as span:
+        with tracer.start_as_current_span(
+            span_name,
+            kind=SpanKind.INTERNAL,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
             _set_middleware_span_attributes(span, middleware_name, hook_name)
 
             try:
@@ -351,8 +370,7 @@ def create_middleware_hook_wrapper(tracer: Tracer, hook_name: str):
                 span.set_attribute(SpanAttributes.GEN_AI_TASK_STATUS, "success")
                 return result
             except Exception as e:
-                span.set_attribute(SpanAttributes.GEN_AI_TASK_STATUS, "failure")
-                span.record_exception(e)
+                _record_span_error(span, e, set_task_status=True)
                 raise
 
     return wrapper
@@ -373,7 +391,12 @@ def create_async_middleware_hook_wrapper(tracer: Tracer, hook_name: str):
         middleware_name = instance.__class__.__name__
         span_name = f"execute_task {middleware_name}.{hook_name}"
 
-        with tracer.start_as_current_span(span_name, kind=SpanKind.INTERNAL) as span:
+        with tracer.start_as_current_span(
+            span_name,
+            kind=SpanKind.INTERNAL,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
             _set_middleware_span_attributes(span, middleware_name, hook_name)
 
             try:
@@ -381,8 +404,7 @@ def create_async_middleware_hook_wrapper(tracer: Tracer, hook_name: str):
                 span.set_attribute(SpanAttributes.GEN_AI_TASK_STATUS, "success")
                 return result
             except Exception as e:
-                span.set_attribute(SpanAttributes.GEN_AI_TASK_STATUS, "failure")
-                span.record_exception(e)
+                _record_span_error(span, e, set_task_status=True)
                 raise
 
     return async_wrapper
