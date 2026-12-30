@@ -1600,7 +1600,6 @@ class ResponseStream(ObjectProxy):
                     _record_traced_data(parsed_response.id, self._traced_data, finished)
 
                 set_data_attributes(self._traced_data, self._span)
-                self._span.set_status(StatusCode.OK)
                 self._span.end()
                 self._cleanup_completed = True
 
@@ -1636,7 +1635,6 @@ class ResponseStream(ObjectProxy):
             try:
                 if self._span and self._span.is_recording():
                     set_data_attributes(self._traced_data, self._span)
-                    self._span.set_status(StatusCode.OK)
                     self._span.end()
 
                 self._cleanup_completed = True

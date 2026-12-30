@@ -28,10 +28,11 @@ npx nx run opentelemetry-instrumentation-openai:test
 ```
 
 Or you can run the following to automatically set up all affected packages.
+`sample-app` is excluded from install and test because it downloads several GB of CUDA wheels on Linux.
 ```shell
-npx nx affected -t install
+npx nx affected -t install --exclude='sample-app'
 npx nx affected -t lint
-npx nx affected -t test
+npx nx affected -t test --exclude='sample-app'
 ```
 
 At the package directory, you can run `nx` without specifying the package.

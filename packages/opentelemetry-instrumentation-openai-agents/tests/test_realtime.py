@@ -118,7 +118,7 @@ class TestRealtimeSpeechSpans:
         speech_span = next(s for s in spans if s.name == "openai.realtime.speech")
         assert speech_span.attributes["gen_ai.provider.name"] == "openai"
         assert speech_span.attributes["gen_ai.operation.name"] == "speech"
-        assert speech_span.status.status_code == StatusCode.OK
+        assert speech_span.status.status_code == StatusCode.UNSET
 
     def test_speech_span_captures_model_and_format(self, tracer_provider_and_exporter):
         """Test that speech span captures model and output format."""
@@ -305,7 +305,7 @@ class TestRealtimeSpeechGroupSpans:
         speech_group_span = next(s for s in spans if s.name == "openai.realtime.speech_group")
         assert speech_group_span.attributes["gen_ai.provider.name"] == "openai"
         assert speech_group_span.attributes["gen_ai.operation.name"] == "speech_group"
-        assert speech_group_span.status.status_code == StatusCode.OK
+        assert speech_group_span.status.status_code == StatusCode.UNSET
 
 
 class TestRealtimeErrorHandling:

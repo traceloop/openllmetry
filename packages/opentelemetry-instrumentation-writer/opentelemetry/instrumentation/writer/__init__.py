@@ -176,7 +176,6 @@ def _create_stream_processor(
     accumulated_response = initialize_accumulated_response(response)
     first_token_time = None
     last_token_time = start_time
-    error: Exception | None = None
 
     try:
         for chunk in response:
@@ -188,8 +187,7 @@ def _create_stream_processor(
             yield chunk
 
         last_token_time = time.time()
-    except Exception as ex:
-        error = ex
+    except Exception:
         if span.is_recording():
             span.set_status(Status(StatusCode.ERROR))
         raise
@@ -215,9 +213,6 @@ def _create_stream_processor(
         _handle_response(
             span, accumulated_response, token_histogram, event_logger, method
         )
-
-        if span.is_recording() and error is None:
-            span.set_status(Status(StatusCode.OK))
 
         span.end()
 
@@ -236,7 +231,6 @@ async def _create_async_stream_processor(
     accumulated_response = initialize_accumulated_response(response)
     first_token_time = None
     last_token_time = start_time
-    error: Exception | None = None
 
     try:
         async for chunk in response:
@@ -248,8 +242,7 @@ async def _create_async_stream_processor(
             yield chunk
 
         last_token_time = time.time()
-    except Exception as ex:
-        error = ex
+    except Exception:
         if span.is_recording():
             span.set_status(Status(StatusCode.ERROR))
         raise
@@ -275,9 +268,6 @@ async def _create_async_stream_processor(
         _handle_response(
             span, accumulated_response, token_histogram, event_logger, method
         )
-
-        if span.is_recording() and error is None:
-            span.set_status(Status(StatusCode.OK))
 
         span.end()
 
@@ -426,9 +416,6 @@ def _wrap(
                 str(ex),
             )
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
-
     span.end()
     return response
 
@@ -528,9 +515,6 @@ async def _awrap(
                 "Failed to set response attributes for writer span, error: %s",
                 str(ex),
             )
-
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
 
     span.end()
     return response
