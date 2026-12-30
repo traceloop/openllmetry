@@ -6,11 +6,11 @@ name = "openllmetry-tox"
 version = "0"
 requires-python = ">=3.11,<4"
 dependencies = [
-  "tox==4.69.1",
-  "tox-uv==1.39.3",
+  "tox==4.71.1",
+  "tox-uv==1.40.1",
   # tox-uv allows any uv <1 and runs it for every lane's sync and pip install: pin it.
-  "uv==0.13.16",
-  "virtualenv==21.18.1",
+  "uv==0.14.0",
+  "virtualenv==21.19.0",
 ]
 
 [tool.uv]
