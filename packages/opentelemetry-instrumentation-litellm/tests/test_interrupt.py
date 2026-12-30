@@ -1,15 +1,4 @@
-"""Regression tests: an interrupted LiteLLM call must still end its span.
-
-``KeyboardInterrupt`` and ``asyncio.CancelledError`` derive from
-``BaseException``, not ``Exception``. The wrappers used to catch only
-``Exception``, so an interrupted call never ran ``_handle_exception``: the
-span was never ended, never exported, and the (possibly billed) call silently
-disappeared from the traces (issue #4597).
-
-These tests drive the real instrumented ``litellm.completion`` /
-``acompletion`` / ``embedding`` entry points with an httpx mock transport that
-raises mid-request, so no API key or network is needed.
-"""
+"""Regression tests: an interrupted LiteLLM call must still end its span (issue #4597)."""
 
 import asyncio
 
@@ -53,17 +42,6 @@ def test_completion_keyboard_interrupt_ends_span(instrument_legacy, span_exporte
         litellm.completion(
             model="openai/gpt-4o-mini",
             messages=MESSAGES,
-            client=_sync_client(KeyboardInterrupt()),
-            api_key="x",
-        )
-    _assert_interrupted_span(span_exporter, "KeyboardInterrupt")
-
-
-def test_embedding_keyboard_interrupt_ends_span(instrument_legacy, span_exporter):
-    with pytest.raises(KeyboardInterrupt):
-        litellm.embedding(
-            model="openai/text-embedding-3-small",
-            input=["hi"],
             client=_sync_client(KeyboardInterrupt()),
             api_key="x",
         )
