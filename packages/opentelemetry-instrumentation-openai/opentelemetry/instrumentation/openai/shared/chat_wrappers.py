@@ -1205,8 +1205,12 @@ def _accumulate_stream_items(item, complete_response):
     if is_openai_v1():
         item = model_as_dict(item)
 
-    complete_response["model"] = item.get("model")
-    complete_response["id"] = item.get("id")
+    # Keep the first non-empty model and id: some OpenAI-compatible providers
+    # send them only on the first chunk, or empty on the final usage chunk.
+    if not complete_response.get("model"):
+        complete_response["model"] = item.get("model")
+    if not complete_response.get("id"):
+        complete_response["id"] = item.get("id")
 
     # capture usage information from the last stream chunks
     if item.get("usage"):
