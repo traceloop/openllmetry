@@ -113,7 +113,14 @@ class TestProcessStreamingChunk:
     def test_empty_choices_returns_none_quintuple(self):
         chunk = MagicMock()
         chunk.choices = []
+        chunk.usage = None
         assert _process_streaming_chunk(chunk) == (None, "", [], [], None)
+
+    def test_empty_choices_keeps_usage(self):
+        """With include_usage, the final chunk has usage and no choices."""
+        chunk = MagicMock()
+        chunk.choices = []
+        assert _process_streaming_chunk(chunk) == (None, "", [], [], chunk.usage)
 
     def test_multiple_choices_accumulates_content(self):
         chunk = MagicMock()

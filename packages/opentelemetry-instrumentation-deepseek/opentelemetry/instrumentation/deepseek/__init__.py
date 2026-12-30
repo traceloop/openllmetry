@@ -1,9 +1,11 @@
 """OpenTelemetry DeepSeek instrumentation"""
 
+import asyncio
 import logging
 import os
 import time
 import warnings
+from collections.abc import Iterator
 from typing import Callable, Collection, Optional, Union
 
 from opentelemetry import context as context_api
@@ -15,6 +17,7 @@ from opentelemetry.instrumentation.deepseek.event_emitter import (
     emit_streaming_response_events,
 )
 from opentelemetry.instrumentation.deepseek.span_utils import (
+    _map_deepseek_finish_reason,
     set_input_attributes,
     set_model_input_attributes,
     set_model_response_attributes,
@@ -22,10 +25,20 @@ from opentelemetry.instrumentation.deepseek.span_utils import (
     set_response_attributes,
     set_streaming_response_attributes,
 )
+from opentelemetry.instrumentation.deepseek.streaming import (
+    TracedAsyncStream,
+    TracedRawResponse,
+    TracedStream,
+    end_span,
+    is_streaming_response,
+)
 from opentelemetry.instrumentation.deepseek.utils import (
+    dont_throw,
     error_metrics_attributes,
+    model_as_dict,
     shared_metrics_attributes,
     should_emit_events,
+    streaming_metrics_attributes,
 )
 from opentelemetry.instrumentation.deepseek.version import __version__
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
@@ -37,13 +50,13 @@ from opentelemetry.semconv._incubating.attributes import (
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     Meters,
+    SpanAttributes,
 )
-from opentelemetry.trace import Span, SpanKind, Tracer, get_tracer
+from opentelemetry.trace import Span, SpanKind, Tracer, get_tracer, use_span
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from wrapt import wrap_function_wrapper
 
-from openai._streaming import AsyncStream, Stream
 from openai.types.completion_usage import CompletionUsage
 
 logger = logging.getLogger(__name__)
@@ -67,10 +80,6 @@ WRAPPED_AMETHODS = [
         "method": "create",
     },
 ]
-
-
-def is_streaming_response(response):
-    return isinstance(response, Stream) or isinstance(response, AsyncStream)
 
 
 def _is_deepseek_client(instance) -> bool:
@@ -138,8 +147,12 @@ def _create_metrics(meter: Meter):
 
 def _process_streaming_chunk(chunk):
     """Extract content, reasoning_content, tool_calls_delta, finish_reasons and usage from a streaming chunk."""
+    # DeepSeek may send usage with the last choice, or on a final chunk without choices
+    # when stream_options={"include_usage": True}.
+    usage = getattr(chunk, "usage", None) or None
+
     if not chunk.choices:
-        return None, "", [], [], None
+        return None, "", [], [], usage
 
     content = ""
     reasoning_content = ""
@@ -157,9 +170,6 @@ def _process_streaming_chunk(chunk):
             tool_calls_delta.extend(delta.tool_calls)
         if choice.finish_reason:
             finish_reasons.append(choice.finish_reason)
-
-    # Usage is only present (on the final chunk) when stream_options={"include_usage": True}.
-    usage = chunk.usage if getattr(chunk, "usage", None) else None
 
     return content, reasoning_content, tool_calls_delta, finish_reasons, usage
 
@@ -200,7 +210,8 @@ def _handle_streaming_response(
     finish_reason = finish_reasons[0] if finish_reasons else None
     set_model_streaming_response_attributes(span, usage, finish_reasons)
     if should_emit_events() and event_logger:
-        emit_streaming_response_events(accumulated_content, finish_reason, event_logger, tool_calls=tool_calls)
+        with use_span(span):
+            emit_streaming_response_events(accumulated_content, finish_reason, event_logger, tool_calls=tool_calls)
     else:
         set_streaming_response_attributes(
             span,
@@ -211,13 +222,81 @@ def _handle_streaming_response(
         )
 
 
-def _create_stream_processor(response, span, event_logger):
+@dont_throw
+def _record_error_duration(duration_histogram, start_time, exception) -> None:
+    """Record how long a failed call took. Guarded, as it runs while the caller's error propagates."""
+    if duration_histogram and start_time is not None:
+        duration_histogram.record(time.time() - start_time, attributes=error_metrics_attributes(exception))
+
+
+@dont_throw
+def _record_choices(choice_counter, finish_reasons, metric_attributes) -> None:
+    """Count the returned choices, given the finish reason of each."""
+    for finish_reason in finish_reasons:
+        attributes = dict(metric_attributes)
+        if finish_reason:
+            attributes[SpanAttributes.GEN_AI_RESPONSE_FINISH_REASON] = _map_deepseek_finish_reason(finish_reason)
+        choice_counter.add(1, attributes=attributes)
+
+
+@dont_throw
+def _record_response_choices(choice_counter, response, metric_attributes) -> None:
+    if choice_counter:
+        choices = model_as_dict(response).get("choices") or []
+        _record_choices(choice_counter, [choice.get("finish_reason") for choice in choices], metric_attributes)
+
+
+@dont_throw
+def _record_streaming_metrics(
+    usage,
+    finish_reasons,
+    token_histogram,
+    choice_counter,
+    duration_histogram,
+    start_time,
+    llm_model,
+    response_model,
+) -> None:
+    """Record the metrics of a stream that was read to the end."""
+    metric_attributes = streaming_metrics_attributes(response_model or llm_model)
+
+    if duration_histogram and start_time is not None:
+        duration_histogram.record(time.time() - start_time, attributes=metric_attributes)
+
+    if choice_counter:
+        _record_choices(choice_counter, finish_reasons, metric_attributes)
+
+    if usage and token_histogram:
+        for token_type, count in (("input", usage.prompt_tokens), ("output", usage.completion_tokens)):
+            if count is not None:
+                token_histogram.record(
+                    count,
+                    attributes={
+                        **metric_attributes,
+                        GenAIAttributes.GEN_AI_OPERATION_NAME: _CHAT,
+                        GenAIAttributes.GEN_AI_REQUEST_MODEL: llm_model,
+                        GenAIAttributes.GEN_AI_TOKEN_TYPE: token_type,
+                    },
+                )
+
+
+def _create_stream_processor(
+    response,
+    span,
+    event_logger,
+    token_histogram=None,
+    choice_counter=None,
+    duration_histogram=None,
+    start_time=None,
+    llm_model=None,
+):
     """Create a generator that processes a stream while collecting telemetry."""
     accumulated_content = ""
     accumulated_reasoning = ""
     accumulated_tool_calls: dict = {}
     accumulated_finish_reasons: list = []
     usage = None
+    response_model = None
 
     try:
         for chunk in response:
@@ -233,8 +312,10 @@ def _create_stream_processor(response, span, event_logger):
             accumulated_finish_reasons.extend(chunk_finish_reasons)
             if chunk_usage:
                 usage = chunk_usage
+            response_model = getattr(chunk, "model", None) or response_model
             yield chunk
     except Exception as e:
+        _record_error_duration(duration_histogram, start_time, e)
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)
         span.record_exception(e)
         span.set_status(Status(StatusCode.ERROR, str(e)))
@@ -250,17 +331,37 @@ def _create_stream_processor(response, span, event_logger):
             usage,
             event_logger,
         )
+        _record_streaming_metrics(
+            usage,
+            accumulated_finish_reasons,
+            token_histogram,
+            choice_counter,
+            duration_histogram,
+            start_time,
+            llm_model,
+            response_model,
+        )
     finally:
-        span.end()
+        end_span(span)
 
 
-async def _create_async_stream_processor(response, span, event_logger):
+async def _create_async_stream_processor(
+    response,
+    span,
+    event_logger,
+    token_histogram=None,
+    choice_counter=None,
+    duration_histogram=None,
+    start_time=None,
+    llm_model=None,
+):
     """Create an async generator that processes a stream while collecting telemetry."""
     accumulated_content = ""
     accumulated_reasoning = ""
     accumulated_tool_calls: dict = {}
     accumulated_finish_reasons: list = []
     usage = None
+    response_model = None
 
     try:
         async for chunk in response:
@@ -276,8 +377,10 @@ async def _create_async_stream_processor(response, span, event_logger):
             accumulated_finish_reasons.extend(chunk_finish_reasons)
             if chunk_usage:
                 usage = chunk_usage
+            response_model = getattr(chunk, "model", None) or response_model
             yield chunk
-    except Exception as e:
+    except (Exception, asyncio.CancelledError) as e:
+        _record_error_duration(duration_histogram, start_time, e)
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)
         span.record_exception(e)
         span.set_status(Status(StatusCode.ERROR, str(e)))
@@ -293,14 +396,37 @@ async def _create_async_stream_processor(response, span, event_logger):
             usage,
             event_logger,
         )
+        _record_streaming_metrics(
+            usage,
+            accumulated_finish_reasons,
+            token_histogram,
+            choice_counter,
+            duration_histogram,
+            start_time,
+            llm_model,
+            response_model,
+        )
     finally:
-        span.end()
+        end_span(span)
+
+
+def _materialize_one_shot_iterables(kwargs):
+    """Let telemetry and the SDK both read arguments that can be read only once, such as generators.
+
+    Not guarded: an error raised by the application's own iterator must reach the application.
+    """
+    for key in ("messages", "tools", "functions"):
+        if isinstance(kwargs.get(key), Iterator):
+            # Copied as they are read, as the SDK does, in case the iterator reuses one dict.
+            kwargs[key] = [dict(item) if isinstance(item, dict) else item for item in kwargs[key]]
 
 
 def _handle_input(span, kwargs, event_logger):
     set_model_input_attributes(span, kwargs)
     if should_emit_events() and event_logger:
-        emit_message_events(kwargs, event_logger)
+        # Events take their trace context from the current span.
+        with use_span(span):
+            emit_message_events(kwargs, event_logger)
     else:
         set_input_attributes(span, kwargs)
 
@@ -308,7 +434,8 @@ def _handle_input(span, kwargs, event_logger):
 def _handle_response(span, response, token_histogram, event_logger):
     set_model_response_attributes(span, response, token_histogram)
     if should_emit_events() and event_logger:
-        emit_choice_events(response, event_logger)
+        with use_span(span):
+            emit_choice_events(response, event_logger)
     else:
         set_response_attributes(span, response)
 
@@ -335,6 +462,7 @@ def _wrap(
     if not _is_deepseek_client(instance):
         return wrapped(*args, **kwargs)
 
+    _materialize_one_shot_iterables(kwargs)
     llm_model = kwargs.get("model", "")
     span = tracer.start_span(
         f"{_CHAT} {llm_model}",
@@ -351,25 +479,24 @@ def _wrap(
     start_time = time.time()
     try:
         response = wrapped(*args, **kwargs)
-    except Exception as e:
-        end_time = time.time()
-        attributes = error_metrics_attributes(e)
-
-        if duration_histogram:
-            duration = end_time - start_time
-            duration_histogram.record(duration, attributes=attributes)
-
+    except BaseException as e:
+        # BaseException so the span also ends on KeyboardInterrupt.
+        _record_error_duration(duration_histogram, start_time, e)
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)
         span.record_exception(e)
         span.set_status(Status(StatusCode.ERROR, str(e)))
         span.end()
         raise
 
-    end_time = time.time()
+    def trace_stream(stream):
+        processor = _create_stream_processor(
+            stream, span, event_logger, token_histogram, choice_counter, duration_histogram, start_time, llm_model
+        )
+        return TracedStream(stream, span, processor)
 
     if is_streaming_response(response):
         try:
-            return _create_stream_processor(response, span, event_logger)
+            return trace_stream(response)
         except Exception as ex:
             logger.warning(
                 "Failed to process streaming response for deepseek span, error: %s",
@@ -378,6 +505,8 @@ def _wrap(
             span.set_status(Status(StatusCode.ERROR))
             span.end()
             raise
+    elif kwargs.get("stream") and hasattr(response, "parse"):
+        return TracedRawResponse(response, span, trace_stream)
     elif response:
         try:
             metric_attributes = shared_metrics_attributes(response)
@@ -388,6 +517,7 @@ def _wrap(
                     duration,
                     attributes=metric_attributes,
                 )
+            _record_response_choices(choice_counter, response, metric_attributes)
 
             _handle_response(span, response, token_histogram, event_logger)
 
@@ -423,6 +553,7 @@ async def _awrap(
     if not _is_deepseek_client(instance):
         return await wrapped(*args, **kwargs)
 
+    _materialize_one_shot_iterables(kwargs)
     llm_model = kwargs.get("model", "")
     span = tracer.start_span(
         f"{_CHAT} {llm_model}",
@@ -440,25 +571,24 @@ async def _awrap(
 
     try:
         response = await wrapped(*args, **kwargs)
-    except Exception as e:
-        end_time = time.time()
-        attributes = error_metrics_attributes(e)
-
-        if duration_histogram:
-            duration = end_time - start_time
-            duration_histogram.record(duration, attributes=attributes)
-
+    except BaseException as e:
+        # BaseException so the span also ends on asyncio cancellation.
+        _record_error_duration(duration_histogram, start_time, e)
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)
         span.record_exception(e)
         span.set_status(Status(StatusCode.ERROR, str(e)))
         span.end()
         raise
 
-    end_time = time.time()
+    def trace_stream(stream):
+        processor = _create_async_stream_processor(
+            stream, span, event_logger, token_histogram, choice_counter, duration_histogram, start_time, llm_model
+        )
+        return TracedAsyncStream(stream, span, processor)
 
     if is_streaming_response(response):
         try:
-            return _create_async_stream_processor(response, span, event_logger)
+            return trace_stream(response)
         except Exception as ex:
             logger.warning(
                 "Failed to process streaming response for deepseek span, error: %s",
@@ -467,6 +597,8 @@ async def _awrap(
             span.set_status(Status(StatusCode.ERROR))
             span.end()
             raise
+    elif kwargs.get("stream") and hasattr(response, "parse"):
+        return TracedRawResponse(response, span, trace_stream)
     elif response:
         try:
             metric_attributes = shared_metrics_attributes(response)
@@ -477,6 +609,7 @@ async def _awrap(
                     duration,
                     attributes=metric_attributes,
                 )
+            _record_response_choices(choice_counter, response, metric_attributes)
 
             _handle_response(span, response, token_histogram, event_logger)
 

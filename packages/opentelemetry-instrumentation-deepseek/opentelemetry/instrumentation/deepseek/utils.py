@@ -9,13 +9,16 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 
+from openai._types import NotGiven, Omit
+
 _PYDANTIC_VERSION = version("pydantic")
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
 
 def set_span_attribute(span, name, value):
-    if value is not None and value != "":
+    # The SDK's own helpers pass NotGiven / Omit for the arguments the application left out.
+    if value is not None and value != "" and not isinstance(value, (NotGiven, Omit)):
         span.set_attribute(name, value)
 
 
@@ -60,6 +63,19 @@ def shared_metrics_attributes(response):
         **common_attributes,
         GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAIAttributes.GenAiProviderNameValues.DEEPSEEK.value,
         GenAIAttributes.GEN_AI_RESPONSE_MODEL: response_dict.get("model"),
+    }
+
+
+def streaming_metrics_attributes(response_model):
+    """Metrics attributes for streaming responses, where no full response object exists.
+
+    response_model is the model the server reported on the chunks, falling back to
+    the requested model when the chunks carry none.
+    """
+    return {
+        **Config.get_common_metrics_attributes(),
+        GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAIAttributes.GenAiProviderNameValues.DEEPSEEK.value,
+        GenAIAttributes.GEN_AI_RESPONSE_MODEL: response_model,
     }
 
 
