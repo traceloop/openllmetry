@@ -75,3 +75,26 @@ def test_end_callback_interrupt_ends_span(tracer_provider, span_exporter):
     assert raised.value is error
     original.on_end.assert_called_once_with()
     assert len(span_exporter.get_finished_spans()) == 1
+
+
+class _UnprintableError(RuntimeError):
+    def __str__(self):
+        raise ValueError("cannot be formatted")
+
+
+@pytest.mark.parametrize("through_stream", [False, True])
+def test_end_callback_unprintable_error_is_not_replaced(tracer_provider, span_exporter, through_stream):
+    error = _UnprintableError("end callback failed")
+    original = Mock(spec=AssistantEventHandler)
+    original.on_end.side_effect = error
+    span = tracer_provider.get_tracer(__name__).start_span("openai.assistant.run_stream")
+    handler = EventHandleWrapper(original, span)
+
+    with pytest.raises(RuntimeError) as raised:
+        _finish_handler(handler, through_stream)
+
+    assert raised.value is error
+    original.on_end.assert_called_once_with()
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].attributes[ERROR_TYPE] == "_UnprintableError"
