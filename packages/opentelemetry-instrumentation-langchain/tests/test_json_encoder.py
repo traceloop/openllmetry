@@ -160,3 +160,47 @@ def test_strip_callbacks_preserves_callbacks_in_schema_properties():
     assert "callbacks" in parsed["parameters"]["properties"]
 
 
+def test_strip_callbacks_handles_shared_dictionary_across_contexts():
+    shared = {"callbacks": {"type": "string"}, "description": "a field"}
+    # default first, properties second
+    data1 = {"default": shared, "properties": shared}
+    parsed1 = json.loads(json.dumps(data1, cls=CallbackFilteredJSONEncoder))
+    assert parsed1["default"] == {"description": "a field"}
+    assert parsed1["properties"] == {
+        "callbacks": {"type": "string"},
+        "description": "a field",
+    }
+
+    # properties first, default second
+    data2 = {"properties": shared, "default": shared}
+    parsed2 = json.loads(json.dumps(data2, cls=CallbackFilteredJSONEncoder))
+    assert parsed2["default"] == {"description": "a field"}
+    assert parsed2["properties"] == {
+        "callbacks": {"type": "string"},
+        "description": "a field",
+    }
+
+
+def test_strip_callbacks_preserves_callbacks_in_defs():
+    data = {
+        "parameters": {
+            "$defs": {
+                "callbacks": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                }
+            },
+            "definitions": {
+                "callbacks": {
+                    "type": "string",
+                }
+            },
+        },
+        "callbacks": ["strip_me"],
+    }
+    parsed = json.loads(json.dumps(data, cls=CallbackFilteredJSONEncoder))
+    assert "callbacks" not in parsed
+    assert "callbacks" in parsed["parameters"]["$defs"]
+    assert "callbacks" in parsed["parameters"]["definitions"]
+
+

@@ -28,6 +28,7 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
         memo = {}
         keepalive = []
         in_progress_tuples = set()
+        active_dicts = {}
         root_holder = [None]
 
         def assign_root(val):
@@ -38,6 +39,11 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
         while stack:
             frame = stack.pop()
             kind = frame[0]
+
+            if kind == "finalize_dict":
+                _, obj_id = frame
+                active_dicts.pop(obj_id, None)
+                continue
 
             if kind == "finalize_tuple":
                 _, orig_id, buf, setter = frame
@@ -53,16 +59,22 @@ class CallbackFilteredJSONEncoder(json.JSONEncoder):
                 continue
 
             obj_id = id(obj)
-            if obj_id in memo:
-                setter(memo[obj_id])
-                continue
-            keepalive.append(obj)
 
             if isinstance(obj, dict):
+                if obj_id in active_dicts:
+                    setter(active_dicts[obj_id])
+                    continue
+                is_schema_properties = parent_key in ("properties", "$defs", "definitions")
+                memo_key = (obj_id, is_schema_properties)
+                if memo_key in memo:
+                    setter(memo[memo_key])
+                    continue
+                keepalive.append(obj)
                 copy = {}
-                memo[obj_id] = copy
+                memo[memo_key] = copy
+                active_dicts[obj_id] = copy
                 setter(copy)
-                is_schema_properties = parent_key == "properties"
+                stack.append(("finalize_dict", obj_id))
                 items = [(k, v) for k, v in obj.items() if is_schema_properties or k != "callbacks"]
                 for k, v in reversed(items):
                     stack.append(
