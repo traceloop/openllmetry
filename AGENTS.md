@@ -48,7 +48,7 @@ Inside a package directory, run tools through uv: `uv run pytest tests/test_x.py
 A package with a `tox.ini` runs its `test` target once per supported SDK version, through tox. Read `tools/tox/AGENTS.md` before you run a single lane, record cassettes or change SDK pins in such a package, or add tox to another one.
 
 ## Testing and VCR cassettes
-
+-These Test are more useful 
 Tests use pytest with `pytest-recording` (vcrpy). Tests that hit a provider API are marked `@pytest.mark.vcr` and replay recorded HTTP from cassettes.
 
 - **Location:** `pytest-recording` stores cassettes next to the test module, at `<test dir>/cassettes/<test_module>/<test_name>.yaml`. Most packages use `tests/cassettes/...`; some nest further, e.g. `packages/opentelemetry-instrumentation-openai/tests/traces/cassettes/test_chat/`.
