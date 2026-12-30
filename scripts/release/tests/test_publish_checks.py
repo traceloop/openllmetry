@@ -14,6 +14,7 @@ from publish_checks import CheckError
 
 V = "0.65.0"
 COMMIT = "a" * 40
+LAST_ROUND = 30  # kept free for one more round after the last sleep
 GROUPS = {SEMCONV: "semconv", OPENAI: "instrumentation", ANTHROPIC: "instrumentation", SDK: "sdk"}
 RERUN = (
     f"publishing already started for {OPENAI} {V}; "
@@ -73,12 +74,31 @@ class FakeFetch:
         self.responses = {key: list(value) for key, value in responses.items()}
         self.calls = []
 
-    def __call__(self, requested):
+    def __call__(self, requested, timeout):
+        assert 0 < timeout <= 30
         self.calls.append(requested)
         queue = self.responses[requested]
         response = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(response, Exception):
             raise response
+        return response
+
+
+class SlowFetch(FakeFetch):
+    """A FakeFetch whose requests each take `seconds`, unless their timeout is shorter."""
+
+    def __init__(self, responses, clock, seconds):
+        super().__init__(responses)
+        self.clock = clock
+        self.seconds = seconds
+        self.started = []
+
+    def __call__(self, requested, timeout):
+        self.started.append(self.clock.now)
+        self.clock.now += min(self.seconds, timeout)
+        response = super().__call__(requested, timeout)
+        if self.seconds > timeout:
+            raise TimeoutError("timed out")
         return response
 
 
@@ -107,7 +127,7 @@ def never_published(manifest, response, match, timeout=60.0):
     fetch, clock = FakeFetch({url(SEMCONV): [response]}), FakeClock()
     with pytest.raises(CheckError, match=match):
         publish_checks.check_published(manifest, "semconv", fetch, clock.sleep, clock, timeout)
-    assert sum(clock.sleeps) == timeout
+    assert sum(clock.sleeps) == timeout - LAST_ROUND
     assert len(fetch.calls) == len(clock.sleeps) + 1, "there must be a final check after the last sleep"
     return fetch
 
@@ -291,8 +311,8 @@ def test_404_then_200_passes(manifest):
     assert len(fetch.calls) == 2
 
 
-def test_passes_on_the_final_check_at_the_deadline(manifest):
-    _, clock = published(manifest, {url(SEMCONV): [(404, b""), (404, b""), release(manifest, SEMCONV)]}, timeout=8.0)
+def test_passes_on_the_final_check_before_the_deadline(manifest):
+    _, clock = published(manifest, {url(SEMCONV): [(404, b""), (404, b""), release(manifest, SEMCONV)]}, timeout=38.0)
     assert clock.sleeps == [5, 3]
 
 
@@ -360,7 +380,7 @@ def test_timeout_applies_to_the_whole_group(manifest):
     fetch, clock = FakeFetch(responses), FakeClock()
     with pytest.raises(CheckError) as error:
         publish_checks.check_published(manifest, "instrumentation", fetch, clock.sleep, clock, 100.0)
-    assert sum(clock.sleeps) == 100
+    assert sum(clock.sleeps) == 100 - LAST_ROUND
     for entry in manifest["distributions"]:
         assert (entry["filename"] in str(error.value)) == (entry["group"] == "instrumentation")
 
@@ -374,8 +394,48 @@ def test_empty_group_does_not_pass(manifest):
 def test_backoff_capped_at_60s(manifest):
     fetch, clock = FakeFetch({url(SEMCONV): [(404, b"")]}), FakeClock()
     with pytest.raises(CheckError):
-        publish_checks.check_published(manifest, "semconv", fetch, clock.sleep, clock, 300.0)
+        publish_checks.check_published(manifest, "semconv", fetch, clock.sleep, clock, 330.0)
     assert clock.sleeps == [5, 10, 20, 40, 60, 60, 60, 45]
+
+
+def many_projects(manifest, count=34):
+    """The manifest with `count` instrumentations, one file each."""
+    entry = entries_of(manifest, OPENAI)[0]
+    distributions = [{**entry, "project": f"p{n}", "filename": f"p{n}.whl"} for n in range(count)]
+    return {**manifest, "distributions": distributions}
+
+
+@pytest.mark.parametrize("seconds", [1, 7, 29, 30, 100])
+@pytest.mark.parametrize("command, timeout", [("published", 900.0), ("unpublished", 300.0)])
+def test_slow_requests_stay_within_the_deadline(manifest, command, timeout, seconds):
+    manifest, clock = many_projects(manifest), FakeClock()
+    start = clock.now
+    fetch = SlowFetch({url(f"p{n}"): [(503, b"")] for n in range(34)}, clock, seconds)
+    with pytest.raises(CheckError, match=f"gave up after {timeout:g}s") as error:
+        if command == "published":
+            publish_checks.check_published(manifest, "instrumentation", fetch, clock.sleep, clock)
+        else:
+            publish_checks.check_unpublished(manifest, fetch, clock.sleep, clock)
+    assert clock.now - start <= timeout
+    assert max(fetch.started) < start + timeout
+    for n in range(34):
+        assert f"p{n}: " in str(error.value)
+    assert "None" not in str(error.value)
+
+
+def test_projects_never_reached_are_reported_as_such(manifest):
+    clock = FakeClock()
+    fetch = SlowFetch({url(f"p{n}"): [(503, b"")] for n in range(3)}, clock, 29)
+    with pytest.raises(CheckError, match="p2: not checked"):
+        publish_checks.check_unpublished(many_projects(manifest, 3), fetch, clock.sleep, clock, 40.0)
+    assert len(fetch.calls) == 2
+
+
+def test_slow_requests_can_still_pass(manifest):
+    clock = FakeClock()
+    fetch = SlowFetch({url(f"p{n}"): [(404, b"")] for n in range(10)}, clock, 29)
+    publish_checks.check_unpublished(many_projects(manifest, 10), fetch, clock.sleep, clock)
+    assert len(fetch.calls) == 10
 
 
 # check_unpublished
@@ -413,7 +473,7 @@ def test_server_errors_never_pass(manifest, response):
     fetch, clock = FakeFetch(responses), FakeClock()
     with pytest.raises(CheckError, match=SDK):
         publish_checks.check_unpublished(manifest, fetch, clock.sleep, clock)
-    assert sum(clock.sleeps) == 300
+    assert sum(clock.sleeps) == 300 - LAST_ROUND
     assert fetch.calls.count(url(SDK)) == len(clock.sleeps) + 1
 
 
@@ -432,8 +492,8 @@ def test_urllib_fetch_sends_headers_and_timeout(monkeypatch):
         return Response(b"body")
 
     monkeypatch.setattr(publish_checks.urllib.request, "urlopen", urlopen)
-    assert publish_checks.urllib_fetch(url(SDK)) == (200, b"body")
-    assert seen == {"headers": {"Accept": "application/json", "Cache-control": "no-cache"}, "timeout": 30}
+    assert publish_checks.urllib_fetch(url(SDK), 12.5) == (200, b"body")
+    assert seen == {"headers": {"Accept": "application/json", "Cache-control": "no-cache"}, "timeout": 12.5}
 
 
 def test_urllib_fetch_returns_http_error_status(monkeypatch):
@@ -441,7 +501,7 @@ def test_urllib_fetch_returns_http_error_status(monkeypatch):
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b"missing"))
 
     monkeypatch.setattr(publish_checks.urllib.request, "urlopen", urlopen)
-    assert publish_checks.urllib_fetch(url(SDK)) == (404, b"missing")
+    assert publish_checks.urllib_fetch(url(SDK), 30) == (404, b"missing")
 
 
 @pytest.mark.parametrize("error", [urllib.error.URLError("dns"), http.client.IncompleteRead(b""), TimeoutError()])
@@ -451,7 +511,7 @@ def test_urllib_fetch_raises_oserror_on_network_failure(monkeypatch, error):
 
     monkeypatch.setattr(publish_checks.urllib.request, "urlopen", urlopen)
     with pytest.raises(OSError):
-        publish_checks.urllib_fetch(url(SDK))
+        publish_checks.urllib_fetch(url(SDK), 30)
 
 
 # check_unreleased
@@ -550,7 +610,7 @@ def test_cli_check_published(manifest, manifest_file, monkeypatch, capsys):
 
 
 def test_cli_check_unpublished(manifest_file, monkeypatch, capsys):
-    monkeypatch.setattr(publish_checks, "urllib_fetch", lambda requested: (200, b"{}"))
+    monkeypatch.setattr(publish_checks, "urllib_fetch", lambda requested, timeout: (200, b"{}"))
     assert publish_checks.main(["check-unpublished", "--manifest", str(manifest_file)]) == 1
     assert "publishing already started" in capsys.readouterr().out
 

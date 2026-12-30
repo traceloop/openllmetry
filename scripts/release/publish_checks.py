@@ -28,19 +28,23 @@ ENTRY_PATTERNS = {
     "sha256": r"[0-9a-f]{64}",
 }
 
-Fetch = Callable[[str], tuple[int, bytes]]
+REQUEST_TIMEOUT = 30.0
+# Kept free at the end of a wait, for one more round after the last sleep.
+LAST_ROUND = 30.0
+
+Fetch = Callable[[str, float], tuple[int, bytes]]
 
 
 class CheckError(Exception):
     """Publishing must not start or continue."""
 
 
-def urllib_fetch(url: str) -> tuple[int, bytes]:
+def urllib_fetch(url: str, timeout: float) -> tuple[int, bytes]:
     """GET `url`. HTTP error statuses are returned; network failures raise OSError."""
     request = urllib.request.Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
     try:
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
             with error:
@@ -131,30 +135,37 @@ def _version_url(project: str, version: str) -> str:
 
 def _poll(
     pending: dict,
-    check: Callable[[str], str | None],
+    check: Callable[[str, float], str | None],
     sleep: Callable[[float], None],
     clock: Callable[[], float],
     timeout: float,
 ) -> None:
     """Call `check` on each pending key until it returns None for all of them.
 
-    Otherwise it returns why the key is not done yet. The deadline covers all keys, and there is
-    always one more round after the last sleep.
+    Otherwise it returns why the key is not done yet. Its second argument is the time it may take.
+    The deadline covers all keys: no check starts after it.
     """
     deadline = clock() + timeout
+
+    def give_up():
+        reasons = "\n".join(f"{key}: {reason or 'not checked'}" for key, reason in pending.items())
+        raise CheckError(f"gave up after {timeout:g}s:\n{reasons}")
+
     delay = 5.0
     while True:
         for key in list(pending):
-            pending[key] = check(key)
+            remaining = deadline - clock()
+            if remaining <= 0:
+                give_up()
+            pending[key] = check(key, min(REQUEST_TIMEOUT, remaining))
             if pending[key] is None:
                 del pending[key]
         if not pending:
             return
-        remaining = deadline - clock()
-        if remaining <= 0:
-            reasons = "\n".join(f"{key}: {reason}" for key, reason in pending.items())
-            raise CheckError(f"gave up after {timeout:g}s:\n{reasons}")
-        sleep(min(delay, remaining))
+        spare = deadline - clock() - LAST_ROUND
+        if spare <= 0:
+            give_up()
+        sleep(min(delay, spare))
         delay = min(delay * 2, 60.0)
 
 
@@ -196,11 +207,11 @@ def check_published(
     for entry in _distributions(manifest, group):
         projects.setdefault(entry["project"], {})[entry["filename"]] = entry["sha256"]
 
-    def check(project: str) -> str | None:
+    def check(project: str, timeout: float) -> str | None:
         expected = projects[project]
         waiting = f"waiting for {', '.join(expected)}"
         try:
-            status, body = fetch(_version_url(project, manifest["version"]))
+            status, body = fetch(_version_url(project, manifest["version"]), timeout)
         except OSError as error:
             return f"{waiting} (network error: {error})"
         if status != 200:
@@ -226,9 +237,9 @@ def check_unpublished(
     projects = dict.fromkeys(entry["project"] for entry in _distributions(manifest))
     version = manifest["version"]
 
-    def check(project: str) -> str | None:
+    def check(project: str, timeout: float) -> str | None:
         try:
-            status, _ = fetch(_version_url(project, version))
+            status, _ = fetch(_version_url(project, version), timeout)
         except OSError as error:
             return f"network error: {error}"
         if status == 200:
