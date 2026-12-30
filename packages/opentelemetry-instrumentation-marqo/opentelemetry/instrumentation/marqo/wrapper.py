@@ -1,4 +1,8 @@
-from opentelemetry.instrumentation.marqo.utils import dont_throw, get_call_arguments
+from opentelemetry.instrumentation.marqo.utils import (
+    dont_throw,
+    get_call_arguments,
+    should_send_prompts,
+)
 from opentelemetry.semconv.trace import SpanAttributes
 
 from opentelemetry import context as context_api
@@ -83,7 +87,8 @@ def _set_add_documents_attributes(span, kwargs):
 
 @dont_throw
 def _set_search_attributes(span, kwargs):
-    _set_span_attribute(span, "db.marqo.search.query", kwargs.get("q"))
+    if should_send_prompts():
+        _set_span_attribute(span, "db.marqo.search.query", kwargs.get("q"))
 
 
 @dont_throw
