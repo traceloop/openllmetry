@@ -1224,7 +1224,7 @@ def init_pydantic_ai_instrumentor():
             instrumentor = PydanticAIInstrumentor()
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
-            return True
+            return instrumentor.is_instrumented_by_opentelemetry
     except Exception as e:
         logging.error(f"Error initializing Pydantic AI instrumentor: {e}")
     return False

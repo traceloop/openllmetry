@@ -44,9 +44,10 @@ class PydanticAIInstrumentor(BaseInstrumentor):
 
     def __init__(self) -> None:
         super().__init__()
-        self._processor: Optional[PydanticAISpanProcessor] = None
-        self._tracer_provider: Optional[object] = None
-        self._previous_instrument_default: Optional[object] = None
+        if not hasattr(self, "_processor"):
+            self._processor: Optional[PydanticAISpanProcessor] = None
+            self._tracer_provider: Optional[object] = None
+            self._previous_instrument_default: Optional[object] = None
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments

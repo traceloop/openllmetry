@@ -35,10 +35,10 @@ Traceloop.init(instruments={Instruments.PYDANTIC_AI})
 
 **By default, this instrumentation logs prompts, completions, and tool call arguments/results to span attributes.**
 
-To disable content logging, set the `TRACELOOP_TRACE_CONTENT` environment variable to `false`:
+To disable content logging, export the `TRACELOOP_TRACE_CONTENT` environment variable before starting Python:
 
 ```bash
-TRACELOOP_TRACE_CONTENT=false
+export TRACELOOP_TRACE_CONTENT=false
 ```
 
 ## Uninstrumentation

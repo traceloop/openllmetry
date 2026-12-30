@@ -298,6 +298,30 @@ def test_idempotent_instrument(tracer_provider, span_exporter):
         inst.uninstrument()
 
 
+def test_fresh_constructors_preserve_instrumentation_state(tracer_provider):
+    previous_setting = Agent._instrument_default
+    Agent.instrument_all(True)
+    try:
+        PydanticAIInstrumentor().instrument(tracer_provider=tracer_provider)
+        first_processor = PydanticAIInstrumentor()._processor
+        assert first_processor is not None
+        PydanticAIInstrumentor().uninstrument()
+
+        assert Agent._instrument_default is True
+        assert first_processor not in tracer_provider._active_span_processor._span_processors
+
+        PydanticAIInstrumentor().instrument(tracer_provider=tracer_provider)
+        pydantic_processors = [
+            processor
+            for processor in tracer_provider._active_span_processor._span_processors
+            if isinstance(processor, PydanticAISpanProcessor)
+        ]
+        assert len(pydantic_processors) == 1
+    finally:
+        PydanticAIInstrumentor().uninstrument()
+        Agent.instrument_all(previous_setting)
+
+
 def test_uninstrument_removes_processor_and_disables_spans(tracer_provider, span_exporter):
     inst = PydanticAIInstrumentor()
     inst.instrument(tracer_provider=tracer_provider)
