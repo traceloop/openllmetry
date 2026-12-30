@@ -1,7 +1,25 @@
 #!/bin/bash
 set -euo pipefail
 
-# Remove [tool.uv.sources] section for release builds
+# The backup is outside the package, so that it can't end up in the sdist.
+BACKUP="$(mktemp)"
+restore() {
+    local status=$?
+    trap - EXIT
+    if ! cp -p "$BACKUP" pyproject.toml; then
+        echo "Error: could not restore $PWD/pyproject.toml, the original is in $BACKUP" >&2
+        exit 1
+    fi
+    rm -f "$BACKUP"
+    exit "$status"
+}
+cp -p pyproject.toml "$BACKUP"
+trap restore EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Remove [tool.uv.sources] section for release builds, and put it back afterwards
 # This ensures packages are fetched from PyPI instead of local paths
 # Use Python to safely remove the TOML section
 python3 << 'EOF'

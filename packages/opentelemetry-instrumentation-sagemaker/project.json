@@ -2,6 +2,9 @@
   "name": "opentelemetry-instrumentation-sagemaker",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "projectType": "library",
+  "implicitDependencies": [
+    "opentelemetry-semantic-conventions-ai"
+  ],
   "sourceRoot": "packages/opentelemetry-instrumentation-sagemaker/opentelemetry_instrumentation_sagemaker",
   "targets": {
     "lock": {

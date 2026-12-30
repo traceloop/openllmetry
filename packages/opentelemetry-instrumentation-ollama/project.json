@@ -2,6 +2,9 @@
   "name": "opentelemetry-instrumentation-ollama",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "projectType": "library",
+  "implicitDependencies": [
+    "opentelemetry-semantic-conventions-ai"
+  ],
   "sourceRoot": "packages/opentelemetry-instrumentation-ollama/opentelemetry/instrumentation/ollama",
   "targets": {
     "lock": {

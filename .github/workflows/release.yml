@@ -1,17 +1,97 @@
+# If a release fails (files on PyPI can never be replaced):
+# - Partly published: fix the cause, then "Re-run failed jobs" on the same run, within 14 days.
+# - Never "Re-run all jobs", and never re-run verify-release after any upload. If someone did, that run can't be
+#   finished any more: release a new version.
+# - bump-version failed: check whether the new v* tag is on GitHub. The commit and tag land together or not at
+#   all. No tag: nothing happened, so dispatch a new release.
+# - Tag present after a failed bump-version, or verify-release says the tag isn't on main: don't re-run, and never
+#   move the tag. Nothing is on PyPI. If the tag is on main, release a new version. If not, main still has the old
+#   version, and a release that computes the tag's version again fails. First set main to the tag's version by hand,
+#   in every file that commitizen updates, so that the next release moves past it.
+# - create-github-release failed: re-run it. Publishing doesn't wait for it. If it fails with a 403, main has moved
+#   on and re-running won't help: publish the draft it may have left, or create the release by hand on the commit
+#   of the v* tag.
+# - verify-release failed otherwise: the tag and GitHub release exist without packages. Re-run it if the cause was
+#   temporary. If the code needs a fix, merge it, release a new version, and delete or edit that GitHub release.
+# - To release a new version when the failed bump commit is on main, merge a new commit, then dispatch with MINOR:
+#   auto finds nothing to bump if only `ci:` or `chore:` commits were merged since.
 name: Release - Traceloop SDK & Standalone Instrumentations
 
 on:
   workflow_dispatch:
+    inputs:
+      increment:
+        description: "auto: from commit history. MINOR: force a minor release."
+        type: choice
+        options: [auto, MINOR]
+        default: auto
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
+  rehearse-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Needs the tags: without them commitizen silently bumps from the whole history.
+          fetch-depth: 0
+
+      # Temporary: delete this step once 0.65.0 is released. Packages from that release on can't be installed
+      # alongside earlier ones, and the commit history alone would only give a patch version.
+      - name: First lockstep release must be a minor
+        env:
+          INCREMENT: ${{ inputs.increment }}
+        run: |
+          if grep -qE '^version = "0\.64\.' .cz.toml && [ "$INCREMENT" != MINOR ]; then
+            echo "::error::the first lockstep release must be a minor; dispatch again with increment = MINOR"
+            exit 1
+          fi
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.11
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Rehearse the release
+        env:
+          INCREMENT: ${{ inputs.increment }}
+        run: |
+          if [ "$INCREMENT" = MINOR ]; then
+            scripts/rehearse-release.sh --increment MINOR
+          else
+            scripts/rehearse-release.sh
+          fi
+
   bump-version:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    needs:
+      - rehearse-release
     permissions:
       contents: write
 
     outputs:
       new_version: ${{ steps.cz.outputs.version }}
+      tag: v${{ steps.cz.outputs.version }}
+      notes: ${{ steps.notes.outputs.notes }}
 
     steps:
       - name: Generate GitHub App Token
@@ -26,6 +106,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The next step and commitizen need the history and the tags.
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
@@ -33,6 +114,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.11
+
+      # Stops "Re-run all jobs", and a second dispatch on a commit that is already released.
+      - name: Check that this commit isn't released yet
+        run: python3 scripts/release/publish_checks.py check-unreleased --sha "$GITHUB_SHA"
 
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -44,110 +129,336 @@ jobs:
         name: Bump Version, Create Tag and Changelog
         uses: commitizen-tools/commitizen-action@338bbd841b75aaee6bf5340e1fa12f6ab58ff9ff # master@2026-02-17
         with:
-          github_token: ${{ steps.app-token.outputs.token }}
+          # The last step pushes. The action would rebase the bump commit onto a moved main and leave the tag behind.
+          push: false
+          increment: ${{ inputs.increment == 'MINOR' && 'MINOR' || '' }}
           changelog_increment_filename: body.md
+          commitizen_version: 4.20.6
+
+      # With nothing to bump, the action succeeds and returns the old version.
+      - name: Check that the version was bumped
+        env:
+          PREVIOUS_VERSION: ${{ steps.cz.outputs.previous_version }}
+          VERSION: ${{ steps.cz.outputs.version }}
+        run: |
+          if [ "$PREVIOUS_VERSION" = "$VERSION" ]; then
+            echo "::error::commitizen found nothing to bump (still $VERSION); nothing was tagged or pushed"
+            exit 1
+          fi
+          echo "Bumped $PREVIOUS_VERSION to $VERSION"
+
+      - name: Pass on the release notes
+        id: notes
+        run: |
+          # Commit messages end up in the notes, so they must not be able to guess the delimiter.
+          delimiter="notes-$(openssl rand -hex 16)"
+          {
+            echo "notes<<$delimiter"
+            cat body.md
+            # The delimiter needs its own line, even if body.md doesn't end with a newline.
+            echo
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+      # Keep this the last step: once the tag is on GitHub, this job can't be re-run.
+      # If main moved, fail. Don't merge, rebase, force or retry, which could release a commit that wasn't
+      # rehearsed or leave the tag off main.
+      - name: Push the bump commit and tag together
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: v${{ steps.cz.outputs.version }}
+        run: |
+          if ! git push --atomic "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+              "HEAD:refs/heads/main" "refs/tags/${TAG}"; then
+            echo "::error::push failed; if main moved, dispatch a new release (see the header of release.yml)"
+            exit 1
+          fi
+
+  # Its own job, so that it can be re-run without bump-version. Nothing depends on it.
+  create-github-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs:
+      - bump-version
+    permissions:
+      contents: write
+    steps:
+      - name: Find the release commit
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.bump-version.outputs.tag }}
+        run: |
+          # Assigned on its own line so that a failing gh api fails the step.
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Create Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
-          body_path: "body.md"
-          tag_name: ${{ env.REVISION }}
+          body: ${{ needs.bump-version.outputs.notes }}
+          # The release has its own tag, without the "v". GitHub would create it at the head of main,
+          # which may have moved on by the time this job runs.
+          tag_name: ${{ needs.bump-version.outputs.new_version }}
+          target_commitish: ${{ steps.commit.outputs.sha }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Print Version
-        run: echo "Bumped to version ${{ steps.cz.outputs.version }}"
+  # The only job that builds what is published. The publish jobs upload its artifact.
+  verify-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs:
+      - bump-version
+    permissions:
+      contents: read
+
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-name: release-dist-${{ github.run_attempt }}
+
+    env:
+      NEW: ${{ needs.bump-version.outputs.new_version }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ needs.bump-version.outputs.tag }}
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.11
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      # Not in bump-version, so that a failing API call can be retried.
+      - name: Check that the tag is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.bump-version.outputs.tag }}
+        run: |
+          # The checked-out commit, not the tag name, which GitHub could resolve to a branch.
+          sha="$(git rev-parse HEAD)"
+          # Assigned on its own line so that a failing gh api fails the step.
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status)"
+          case "$status" in
+            ahead | identical) ;;
+            *)
+              echo "::error::$TAG is not on main; nothing was published, see the header of release.yml"
+              exit 1
+              ;;
+          esac
+
+      - name: Build and check the distributions
+        run: scripts/rehearse-release.sh --no-bump --output-dir "$RUNNER_TEMP/release-dist"
+
+      - name: Check that the manifest matches the tag
+        run: |
+          jq -e --arg v "$NEW" --arg c "$(git rev-parse HEAD)" '.version == $v and .source_commit == $c' \
+            "$RUNNER_TEMP/release-dist/release-manifest.json"
+
+      # Rebuilt files differ from the uploaded ones, and PyPI would refuse them.
+      - name: Check that nothing is published yet
+        run: |
+          python3 scripts/release/publish_checks.py check-unpublished \
+            --manifest "$RUNNER_TEMP/release-dist/release-manifest.json"
+
+      - name: Upload the verified distributions
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # One name per attempt: download-artifact may not find an ID if two artifacts share a name.
+          name: release-dist-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-dist/
+          if-no-files-found: error
+          # GitHub allows re-runs for 30 days.
+          retention-days: 30
+
+  # The publish jobs upload every file of their group each time, also on a re-run: PyPI accepts an identical
+  # file again and refuses a different one. Don't set the action's option to skip files that exist: it would
+  # hide the difference.
+  release-semconv:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs:
+      - bump-version
+      - verify-release
+    permissions:
+      id-token: write
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ needs.bump-version.outputs.tag }}
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.11
+
+      - name: Print the artifact name
+        env:
+          ARTIFACT_NAME: ${{ needs.verify-release.outputs.artifact-name }}
+        run: echo "Publishing from $ARTIFACT_NAME"
+
+      - name: Download the verified distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify-release.outputs.artifact-id }}
+          github-token: ${{ github.token }}
+          # Puts the files directly in path.
+          merge-multiple: true
+          path: ${{ runner.temp }}/dist
+
+      - name: Verify the distributions
+        env:
+          VERSION: ${{ needs.bump-version.outputs.new_version }}
+        run: |
+          python3 scripts/release/publish_checks.py verify-artifact \
+            --manifest "$RUNNER_TEMP/dist/release-manifest.json" --dist-dir "$RUNNER_TEMP/dist" \
+            --version "$VERSION" --commit "$(git rev-parse HEAD)" \
+            --group semconv --upload-dir release-upload
+
+      - name: Publish release distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release-upload/
+
+      - name: Wait until PyPI serves the same files
+        run: |
+          python3 scripts/release/publish_checks.py check-published \
+            --manifest "$RUNNER_TEMP/dist/release-manifest.json" --group semconv
 
   release-instrumentations:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     needs:
       - bump-version
+      - verify-release
+      - release-semconv
     permissions:
       id-token: write
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-          ref: ${{ github.ref }}
+          ref: refs/tags/${{ needs.bump-version.outputs.tag }}
 
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.11
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Print the artifact name
+        env:
+          ARTIFACT_NAME: ${{ needs.verify-release.outputs.artifact-name }}
+        run: echo "Publishing from $ARTIFACT_NAME"
+
+      - name: Download the verified distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          version: "latest"
-          enable-cache: false
+          artifact-ids: ${{ needs.verify-release.outputs.artifact-id }}
+          github-token: ${{ github.token }}
+          # Puts the files directly in path.
+          merge-multiple: true
+          path: ${{ runner.temp }}/dist
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          package-manager-cache: false
-
-      - run: npm ci
-
-      - name: Build Instrumentations
-        run: npx nx run-many -t build-release --projects=tag:instrumentation
-
-      - run: mkdir instrumentations-dist
-      - run: cp packages/opentelemetry-instrumentation-*/dist/* instrumentations-dist
+      - name: Verify the distributions
+        env:
+          VERSION: ${{ needs.bump-version.outputs.new_version }}
+        run: |
+          python3 scripts/release/publish_checks.py verify-artifact \
+            --manifest "$RUNNER_TEMP/dist/release-manifest.json" --dist-dir "$RUNNER_TEMP/dist" \
+            --version "$VERSION" --commit "$(git rev-parse HEAD)" \
+            --group instrumentation --upload-dir release-upload
 
       - name: Publish release distributions to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: instrumentations-dist/
+          packages-dir: release-upload/
+
+      - name: Wait until PyPI serves the same files
+        run: |
+          python3 scripts/release/publish_checks.py check-published \
+            --manifest "$RUNNER_TEMP/dist/release-manifest.json" --group instrumentation
 
   release-sdk:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     needs:
+      - bump-version
+      - verify-release
       - release-instrumentations
     permissions:
       id-token: write
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-          ref: ${{ github.ref }}
+          ref: refs/tags/${{ needs.bump-version.outputs.tag }}
 
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.11
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Print the artifact name
+        env:
+          ARTIFACT_NAME: ${{ needs.verify-release.outputs.artifact-name }}
+        run: echo "Publishing from $ARTIFACT_NAME"
+
+      - name: Download the verified distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          version: "latest"
-          enable-cache: false
+          artifact-ids: ${{ needs.verify-release.outputs.artifact-id }}
+          github-token: ${{ github.token }}
+          # Puts the files directly in path.
+          merge-multiple: true
+          path: ${{ runner.temp }}/dist
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          package-manager-cache: false
-
-      - run: npm ci
-
-      - name: Build Traceloop SDK
-        run: npx nx run traceloop-sdk:build-release
+      - name: Verify the distributions
+        env:
+          VERSION: ${{ needs.bump-version.outputs.new_version }}
+        run: |
+          python3 scripts/release/publish_checks.py verify-artifact \
+            --manifest "$RUNNER_TEMP/dist/release-manifest.json" --dist-dir "$RUNNER_TEMP/dist" \
+            --version "$VERSION" --commit "$(git rev-parse HEAD)" \
+            --group sdk --upload-dir release-upload
 
       - name: Publish release distributions to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: packages/traceloop-sdk/dist/
+          packages-dir: release-upload/
+
+      - name: Wait until PyPI serves the same files
+        run: |
+          python3 scripts/release/publish_checks.py check-published \
+            --manifest "$RUNNER_TEMP/dist/release-manifest.json" --group sdk
 
   test-sdk-installation:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     needs:
       - bump-version
       - release-sdk
-    permissions:
-      id-token: write
+    permissions: {}
     steps:
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -155,4 +466,6 @@ jobs:
           python-version: 3.11
 
       - name: Install Traceloop SDK
-        run: pip install traceloop-sdk==${{ needs.bump-version.outputs.new_version }}
+        env:
+          VERSION: ${{ needs.bump-version.outputs.new_version }}
+        run: pip install "traceloop-sdk==$VERSION"

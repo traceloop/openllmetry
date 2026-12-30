@@ -4,7 +4,7 @@ Guidance for coding agents and humans working in the OpenLLMetry repo. Read it b
 
 ## Repo map
 
-A monorepo of independently published PyPI packages, orchestrated by Nx (`nx.json`, `@nxlv/python` plugin) and managed per package with uv. Every package lives in `packages/<name>/` with its own `pyproject.toml`, `uv.lock`, `project.json`, and `tests/`. The Nx project name equals the directory name.
+A monorepo of PyPI packages, orchestrated by Nx (`nx.json`, `@nxlv/python` plugin) and managed per package with uv. Every package lives in `packages/<name>/` with its own `pyproject.toml`, `uv.lock`, `project.json`, and `tests/`. The Nx project name equals the directory name.
 
 | Package(s) | Purpose | Source path |
 |---|---|---|
@@ -13,7 +13,13 @@ A monorepo of independently published PyPI packages, orchestrated by Nx (`nx.jso
 | `traceloop-sdk` | `Traceloop.init()`, decorators, exporters | `traceloop/sdk/` |
 | `sample-app` | Example apps; linted in CI, but excluded from CI install and tests | `sample_app/` |
 
-Versions are bumped repo-wide by commitizen (`.cz.toml`) in the release workflow. Do not edit `version` fields or `version.py` files by hand.
+**Releasing:**
+
+- commitizen (`.cz.toml`, run by the release workflow) bumps every released package, semconv included, and rewrites each dependent's `opentelemetry-semantic-conventions-ai>=<version>,<1`. Leave `version` fields, `version.py` files and that minimum to it, except in a new package.
+- Dependents use the local semconv (`[tool.uv.sources]`), so one PR can add an attribute and use it.
+- A new package needs that semconv requirement, the uv source, `opentelemetry-semantic-conventions-ai` in `implicitDependencies`, a `build-release` target and its `.cz.toml` `version_files` entries (`^version`, `version.py`, the semconv minimum). Write its version, `version.py` and semconv minimum by hand once, at the current repo version. `scripts/rehearse-release.sh` checks all of this. If the package doesn't use semconv, add its name to `NO_SEMCONV` in `scripts/release/rehearsal_checks.py` and leave out the semconv parts.
+- A new package also needs a PyPI trusted publisher for `release.yml`, which the rehearsal can't check. Set it up before the package's first release.
+- Resume a failed release only with "Re-run failed jobs", after reading the header of `.github/workflows/release.yml`.
 
 ## Commands
 
@@ -37,6 +43,7 @@ npx nx affected -t lint      # CI runs affected install, lint, type-check, build
 npx nx affected -t install --exclude='sample-app'  # as in CI: sample-app pulls several GB on Linux; same for test
 npx nx run-many -t test      # all packages
 npx nx graph
+scripts/rehearse-release.sh  # dry-run the release of HEAD (commit first); never publishes
 ```
 
 Inside a package directory, run tools through uv: `uv run pytest tests/test_x.py -k name`, `uv run ruff check .`.

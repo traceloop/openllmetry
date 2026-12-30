@@ -2,6 +2,9 @@
   "name": "opentelemetry-instrumentation-replicate",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "projectType": "application",
+  "implicitDependencies": [
+    "opentelemetry-semantic-conventions-ai"
+  ],
   "sourceRoot": "packages/opentelemetry-instrumentation-replicate/opentelemetry/instrumentation/replicate",
   "targets": {
     "lock": {

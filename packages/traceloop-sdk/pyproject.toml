@@ -21,7 +21,7 @@ dependencies = [
   "opentelemetry-instrumentation-urllib3>=0.59b0",
   "opentelemetry-instrumentation-threading>=0.59b0",
   "opentelemetry-instrumentation-redis>=0.59b0",
-  "opentelemetry-semantic-conventions-ai>=0.5.1,<0.6.0",
+  "opentelemetry-semantic-conventions-ai>=0.64.2,<1",
   "opentelemetry-instrumentation-agno",
   "opentelemetry-instrumentation-mistralai",
   "opentelemetry-instrumentation-openai",
@@ -190,3 +190,4 @@ opentelemetry-instrumentation-voyageai = { path = "../opentelemetry-instrumentat
 opentelemetry-instrumentation-watsonx = { path = "../opentelemetry-instrumentation-watsonx", editable = true }
 opentelemetry-instrumentation-weaviate = { path = "../opentelemetry-instrumentation-weaviate", editable = true }
 opentelemetry-instrumentation-writer = { path = "../opentelemetry-instrumentation-writer", editable = true }
+opentelemetry-semantic-conventions-ai = { path = "../opentelemetry-semantic-conventions-ai", editable = true }

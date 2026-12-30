@@ -2,6 +2,9 @@
   "name": "opentelemetry-instrumentation-openai-agents",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "projectType": "library",
+  "implicitDependencies": [
+    "opentelemetry-semantic-conventions-ai"
+  ],
   "sourceRoot": "packages/opentelemetry-instrumentation-openai-agents/opentelemetry/instrumentation/openai_agents",
   "targets": {
     "lock": {

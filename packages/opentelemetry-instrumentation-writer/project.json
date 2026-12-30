@@ -2,6 +2,9 @@
   "name": "opentelemetry-instrumentation-writer",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "projectType": "library",
+  "implicitDependencies": [
+    "opentelemetry-semantic-conventions-ai"
+  ],
   "sourceRoot": "packages/opentelemetry-instrumentation-writer/opentelemetry/instrumentation/writer",
   "targets": {
     "lock": {

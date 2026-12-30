@@ -2,6 +2,9 @@
   "name": "opentelemetry-instrumentation-google-generativeai",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "projectType": "library",
+  "implicitDependencies": [
+    "opentelemetry-semantic-conventions-ai"
+  ],
   "sourceRoot": "packages/opentelemetry-instrumentation-google-generativeai/opentelemetry/instrumentation/google_generativeai",
   "targets": {
     "lock": {
