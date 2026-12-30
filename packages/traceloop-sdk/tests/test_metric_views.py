@@ -1,5 +1,7 @@
 """Tests for the histogram views returned by ``metric_views()``."""
 
+import pytest
+
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.semconv_ai import Meters
@@ -72,3 +74,32 @@ def test_operation_duration_uses_semconv_second_buckets():
 def test_token_usage_uses_semconv_token_buckets():
     bounds = _collect_bounds(Meters.LLM_TOKEN_USAGE, "{token}", 100)
     assert bounds == TOKEN_USAGE_BOUNDARIES
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://collector:4318",
+        "http://collector:4318/",
+        "http://collector:4318/v1/metrics",
+        "http://collector:4318/v1/metrics/",
+    ],
+)
+def test_init_metrics_exporter_normalizes_http_path(endpoint):
+    from traceloop.sdk.metrics.metrics import init_metrics_exporter
+
+    exporter = init_metrics_exporter(endpoint, {})
+    assert exporter._endpoint == "http://collector:4318/v1/metrics"
+
+
+def test_init_metrics_exporter_routes_https_prefixed_host_to_grpc():
+    from unittest.mock import patch
+
+    from traceloop.sdk.metrics import metrics
+
+    endpoint = "https-metrics.internal:4317"
+    with patch.object(metrics, "GRPCExporter") as grpc_exporter:
+        exporter = metrics.init_metrics_exporter(endpoint, {})
+
+    grpc_exporter.assert_called_once_with(endpoint=endpoint, headers={})
+    assert exporter is grpc_exporter.return_value
