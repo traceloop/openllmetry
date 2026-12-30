@@ -1,13 +1,11 @@
-import os
 import random
 
 import pymilvus
 import pytest
 from opentelemetry.semconv_ai import Events, SpanAttributes, Meters
-from .utils import find_metrics_by_name
+from .utils import MILVUS_DB, find_metrics_by_name
 
-path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "milvus.db")
-milvus = pymilvus.MilvusClient(uri=path)
+milvus = pymilvus.MilvusClient(uri=MILVUS_DB)
 
 
 @pytest.fixture
@@ -62,7 +60,7 @@ def insert_data(collection):
     ]
     for i in data:
         i["color_tag"] = "{}_{}".format(i["color"], i["tag"])
-    milvus.insert(collection_name=collection, data=data)
+    milvus.insert(collection, data)
 
 
 def test_milvus_insert(exporter, collection, reader):
@@ -253,9 +251,7 @@ def test_milvus_get_collection(exporter, collection):
 
 def test_milvus_delete_collection(exporter, collection, reader):
     insert_data(collection)
-    milvus.delete(
-        collection_name=collection, ids=[1000, 1001, 1002], timeout=10
-    )
+    milvus.delete(collection, [1000, 1001, 1002], timeout=10)
     spans = exporter.get_finished_spans()
     span = next(span for span in spans if span.name == "milvus.delete")
 

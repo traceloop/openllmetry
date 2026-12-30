@@ -1,0 +1,152 @@
+interactions:
+- request:
+    body: "{\"input\":[{\"role\":\"user\",\"content\":\"\u0423 \u041C\u0430\u0448\u0438
+      \u0431\u044B\u043B\u043E 7 \u044F\u0431\u043B\u043E\u043A, \u043E\u043D\u0430
+      \u043E\u0442\u0434\u0430\u043B\u0430 \u041F\u0435\u0442\u0435 \u043F\u043E\u043B\u043E\u0432\u0438\u043D\u0443
+      \u0438 \u0435\u0449\u0451 \u043F\u043E\u043B-\u044F\u0431\u043B\u043E\u043A\u0430.
+      \u0421\u043A\u043E\u043B\u044C\u043A\u043E \u044F\u0431\u043B\u043E\u043A \u0443
+      \u043D\u0435\u0451 \u043E\u0441\u0442\u0430\u043B\u043E\u0441\u044C? \u0420\u0435\u0448\u0438
+      \u043B\u043E\u0433\u0438\u0447\u0435\u0441\u043A\u0443\u044E \u0437\u0430\u0434\u0430\u0447\u0443
+      \u043F\u043E \u0448\u0430\u0433\u0430\u043C.\"}],\"model\":\"gpt-5.4-mini\",\"reasoning\":{\"effort\":\"high\",\"summary\":\"detailed\"},\"tool_choice\":\"none\",\"tools\":[{\"type\":\"function\",\"name\":\"get_current_weather\",\"description\":\"\u0423\u0437\u043D\u0430\u0442\u044C
+      \u043F\u043E\u0433\u043E\u0434\u0443\",\"parameters\":{\"type\":\"object\",\"required\":[\"location\"],\"properties\":{\"location\":{\"type\":\"string\",\"description\":\"\u0413\u043E\u0440\u043E\u0434\"}}}}]}"
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '587'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      user-agent:
+      - OpenAI/Python 1.99.7
+      x-stainless-arch:
+      - arm64
+      x-stainless-async:
+      - 'false'
+      x-stainless-lang:
+      - python
+      x-stainless-os:
+      - MacOS
+      x-stainless-package-version:
+      - 1.99.7
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '0'
+      x-stainless-runtime:
+      - CPython
+      x-stainless-runtime-version:
+      - 3.11.15
+    method: POST
+    uri: https://api.openai.com/v1/responses
+  response:
+    body:
+      string: "{\n  \"access_programs\": null,\n  \"background\": false,\n  \"billing\":
+        {\n    \"payer\": \"developer\"\n  },\n  \"completed_at\": 1797153005,\n  \"created_at\":
+        1797153002,\n  \"error\": null,\n  \"frequency_penalty\": 0.0,\n  \"id\":
+        \"resp_07284455c9d98672006b1e60ea98c487d2a6ce074d20442bde\",\n  \"image\":
+        {\n    \"context_compression\": \"disabled\"\n  },\n  \"incomplete_details\":
+        null,\n  \"input_transformations\": [],\n  \"instructions\": null,\n  \"max_output_tokens\":
+        null,\n  \"max_tool_calls\": null,\n  \"model\": \"gpt-5.4-mini-2026-03-17\",\n
+        \ \"moderation\": null,\n  \"object\": \"response\",\n  \"output\": [\n    {\n
+        \     \"content\": [],\n      \"encrypted_content\": \"gAAAAABrHmDs4XZ08-VGc4oxBQsQrsgUJGi2qL1Seziph68gMLLYMYuKrP2MTyUtbIKRrkigMn8kzL2804I1e8rTiUPNpDB7asEBZkmJCTBtXAN3wzQ5bKEUzEBahG8iyZPavz8ThGaIYd-hofWXPgik2nvQ9F3_KVht6jtatq409sLO57jo4eAeNveSszB507xpJGTapt_nUWpy5iNTvO2acRf0POoAq5v0B__FA6DW4TieG_FSHHVLMPAuJgxPRKQ2O3LbpV8fudTATxn53sRkVCKCqhaB1brtesXcqOic9G-Qf_CPSltp0HFDQ4gj07AFNQr--P612dS4bsWMN1mZDNPLQumDGTeO58FPD_oZMWloPFJuxk_G8uC1Dx98EHngOs2BTOLATdY9KVpNo7g7CswQ7Blt18__AwLnrMV0SbJmIR_-T0klcvHRuIHPmg68Ukf6V6LytJCJKFS1wJa_nzWgPxS4qu1NUjpjvkE6DqFPgFqF72lgqon84pHGTkk38LpTSJSZhdZEp_r-an785c0A_Q4eYLFCp_9kcMvVn83FuKq5Xn5QQS_ZrixyjghDMvXwlVj5T9TCXRefUhNWcIEge7dAzs92z75rnLmVxbQlVt0CxKTHMTHHZcEZqr6iCkoWE80MvKyTOlKTKZLh6wtkBlCxSDmlYMRcKwBisGJjgAkpEZm_sbSn4yIDUn6iyNLTPx1dhQs9ZFb6cWH1UlsHwa4gqeZxg5nqfVcleA9LS9LRRy-ZkoHvB2iQYR7_r4tDmysi86qll0enoPSb4MX89jUdLgMWFtWhOjpfvecpP6kTJYFp9i1G9krNumOnkkBVdARICjyeUP6gFUPl6LmvdMwyINdMWqVkOLeE18WI8QVWe2ZTkFEDqp6qo-BUqTqcqXq_y1ZQrNKe__CbpIkurhwoGthilupJ7UuWodtukSjOS-X9S-ewfx3cBoQiQM02KKpjOu6aTEGYf_3zk3W9pOxeCiM0V0UMBxqRhKwaHuL8Wo_Ot67FHyIkp5xtwUkeNqUx1-MK-h5Gs-ylMB3BizIFRj2Ea0FmOHfmsbAP8xc1Apq4Av7oge62bgl46WCq3mjJjcg2B3-zu4jllPIDBni6BOshmF7DgwieMEhRTuwIZMUFqJ5BvHRmN-0m-ZuYI0XzVemwqQwkr0ZByUV8_4C7iV2DrP7Qi1_14ZwXPHnC9kBNL2y1L3eDhxgJVnoet0FKaZny5f-D3UNSKgmgk8x_G_Q1HOSSIpPkwV_Qy455YMYkggkWGI9yRLekQi5NSXlG9OWMgaGl5xvSSqe3lmh8VuU9ThRHJPvab8LLpWx7_jX2vfQL5cL9e8em03lv31-THaxQ3sG0Wwco9t0x1FKnm6lcW9OWuBR_whj2Ku6yIGGjSOsLx80MZhQHfM54-LpHH4Gf-GOH-4C1WwEdSOuPlEbY57CSDM9Xpi0w9V8o6WhqDaI3rC-ryBBzLaJSN0w2YCincMh2nImUWpOBEZPRM9Mgrzyi3J5R3xMvEtglIH18sPvPgcc4Xj-SFSoRIjOlLFSCe0K0gCcE6OUMUcY8AMbG01nwGMsSztduUFAicibPqFXRIVgYm43C_e31lkCfmhuv02lMlh4-zwsWbw_1tOT9E9mfUJk3Qcj0DsLXoajorBCznQBKAQBzzJNFSft2fDldxOhmH9BIhjeNtp0AP6oOr8KqwqdrI7EPbN00YLKrvyNt86sdo0Em53KEuZIfPeSMg4xKNRazHHOQVta3UIQKyr4DuHT9OKNuMI35nbpySMPEuzxmpCj6n_w_daUz-TfKJgMNOGEcSCQWcr6AI2dVfG4724yYKEMnRuraIGaOWK1Vg1EQ8obVU2zOhNB-O0lOVXEraQMlbP5Xgnx3QTz4uusxo2qnCfaeeCnvRGz6n_Bf-b3fl3REMIn0eMxmdSWloGEf-Hts1AGVWK5jqnW3bS__dbxMj2t5x5KGZQMEp5lIaXMdVCksyAqPWsaEpI37RktfnipHmGXrWFhhQat1gVPLzPUHaqnB8hOFh-4_D9JscwbBIqfS_CyFxf7H5sG7q19hcY5z61OEy5LFiC2oULNinH254oZTEGmUhY4eflfvl2Uav-VO9hhuVBUh4ZazBQo63jfgzCuXJNEMdeiZjolGQlYtbNhkg_rNeb9WvXBSu68MuYCJ9d4SZzCsrxdVz3ZHFeqR5KArxusvbSbECmkATXsv3i3w71bCjVssFM_MBeukPxpWsJU3q9YENVGElpk_-VZjRyMqAUlqXsdsqYvZpg2l7jNqVVcRvBVeY_OH5Gbkl8bD4rFws4x_awDLW_toBvgA0Moq1DA3CJYFa-7sjqRWnuzXe9dt6amRG1L75hS6h2tzmdf3Z4eOtSCTJeefxxnYm7azXJNKhrAcWXE26rWSPNOVhT86KxCIJTel6YkIubx1DeQk8sn1WhQ1dw2GsbgaqnGGOdc-ZGpP0-ebEU9Pe1m1jPcVw-6DIEaztTz9W9qL58X7ZmMWMBa5Q4I2espuhCcIyjAL60Bi1UQFK2cUX8rfPNRF5qA0uHaJwKgyfFKm4QZhnuuj-z6g-ZXbx_6gk9s-JB0CUb77HVjy-XEpg_0Qhx_EVcY7MP9rnq_LAxEDvhsLhSxokZfSR9j_Xu7Ip1UJaYMGjWSjbZEfsOCc5oxjIhy4Yoi-kMjXtqgWYlVDii8rhShccObPC10nUpyrO29KQkMwvkc7RmU3UGP5PvLJ7o_3WuJydfX6E1vOYEG7rWMOw3V8Ekkxdc3tZL0Bpws8jWka5vw3utxmxbtlM-OhrdyAbEDvr4G0HxmWjqAzZTqkDRraaD-5LAHCyuuqygtqlab_J5wTyvR-m_ZTUmsGGAq-f-NajFa0eJdhtGEHGfNezq2t4ltcYbymsnWx4XU8aJM_8w5ArdrNllzNZMYkEGlGD5L-uSia9izDsjq-0XWMrBrdynIeAag_PCT1wuMjets8u30oQ5xVTGZmKD4WhHuRtTDRWbqrJMmRmpW_Z9-0yboX73a1CgkW7dP2DHK6s9kvNmm3W0GYGTLNj03jFfV-59-xW8w8ob0lEUOGIVK7vCPOHXIooQx_W00QZ1hr8S2t_s6fCzmgrpzKVxn8cXuB4BIcd2YppVj5WJk2S1TwmWIL5clocYmWo6uVhpT-bWYIg3vPJ2ZObxLovjUZqZkEQ6GF6gmEPzs-vlWC6zwCPZG5GTX4lCely-_hBz5oRjLGMn79aIGc3AWI8aRxJjR_IFKh7r_DVPAjiMlkuaZWFGgzsWVU5FS0lqy7aVIEnIPt87PbxNO8WWtvuOPXFReo6YNt9JYkafb2RlSi01TslOKRlGwHYpJYoEaMLiz6ii7WZ0dtlYEkK9NHQjKgnBQdwv3ZuR1NlnPau1sMobh1e3zyXvx6gLgN2eSXg3QI01eXP6qo-v1OtRw07_R3zWoAjmd28uVHAKFQx4Wrqt4_qkSaYqjwb_4MbfbPdwAPLmKdZeUx0Fc6Hkw2enHpnLvUJmzEFDhbVNSWzqhUopfyNhxgB_yoavaqhF96fwSxiPssrQ==\",\n
+        \     \"id\": \"rs_07284455c9d98672006b1e60ead9f087d290cebed44e99e324\",\n
+        \     \"summary\": [\n        {\n          \"text\": \"**Crafting a Russian
+        math solution**\\n\\nIt seems I need to provide an answer in Russian centered
+        on simple arithmetic. The phrase \\\"\u041E\u043D\u0430 \u043E\u0442\u0434\u0430\u043B\u0430
+        \u041F\u0435\u0442\u0435 \u043F\u043E\u043B\u043E\u0432\u0438\u043D\u0443
+        \u0438 \u0435\u0449\u0451 \u043F\u043E\u043B-\u044F\u0431\u043B\u043E\u043A\u0430\\\"
+        suggests a scenario where half of 7 apples is 3.5 plus half an apple, totaling
+        4 apples given to Peter. This leaves 3 apples. Hmm, I should double-check
+        if splitting half an apple is logical, but it seems fine for the puzzle. I\u2019ll
+        explain the steps clearly and concisely.\",\n          \"type\": \"summary_text\"\n
+        \       }\n      ],\n      \"type\": \"reasoning\"\n    },\n    {\n      \"content\":
+        [\n        {\n          \"annotations\": [],\n          \"logprobs\": [],\n
+        \         \"text\": \"\u0420\u0435\u0448\u0438\u043C \u043F\u043E \u0448\u0430\u0433\u0430\u043C:\\n\\n1.
+        \u0423 \u041C\u0430\u0448\u0438 \u0431\u044B\u043B\u043E **7 \u044F\u0431\u043B\u043E\u043A**.\\n2.
+        \u041E\u043D\u0430 \u043E\u0442\u0434\u0430\u043B\u0430 **\u043F\u043E\u043B\u043E\u0432\u0438\u043D\u0443**
+        \u0441\u0432\u043E\u0438\u0445 \u044F\u0431\u043B\u043E\u043A:  \\n   \\\\(
+        7 \\\\div 2 = 3{,}5 \\\\) \u044F\u0431\u043B\u043E\u043A\u0430.\\n3. \u0418
+        \u0435\u0449\u0451 **\u043F\u043E\u043B-\u044F\u0431\u043B\u043E\u043A\u0430**:
+        \ \\n   \\\\( 3{,}5 + 0{,}5 = 4 \\\\) \u044F\u0431\u043B\u043E\u043A\u0430.\\n4.
+        \u0417\u043D\u0430\u0447\u0438\u0442, \u043E\u0441\u0442\u0430\u043B\u043E\u0441\u044C:
+        \ \\n   \\\\( 7 - 4 = 3 \\\\) \u044F\u0431\u043B\u043E\u043A\u0430.\\n\\n**\u041E\u0442\u0432\u0435\u0442:
+        3 \u044F\u0431\u043B\u043E\u043A\u0430.**\",\n          \"type\": \"output_text\"\n
+        \       }\n      ],\n      \"id\": \"msg_07284455c9d98672006b1e60ecc6f887d2b688bee540a3e721\",\n
+        \     \"phase\": \"final_answer\",\n      \"role\": \"assistant\",\n      \"status\":
+        \"completed\",\n      \"type\": \"message\"\n    }\n  ],\n  \"parallel_tool_calls\":
+        true,\n  \"presence_penalty\": 0.0,\n  \"previous_response_id\": null,\n  \"prompt_cache_key\":
+        null,\n  \"prompt_cache_retention\": \"24h\",\n  \"reasoning\": {\n    \"context\":
+        \"current_turn\",\n    \"effort\": \"high\",\n    \"mode\": \"standard\",\n
+        \   \"summary\": \"detailed\"\n  },\n  \"safety_identifier\": null,\n  \"service_tier\":
+        \"default\",\n  \"status\": \"completed\",\n  \"store\": true,\n  \"temperature\":
+        1.0,\n  \"text\": {\n    \"format\": {\n      \"type\": \"text\"\n    },\n
+        \   \"verbosity\": \"medium\"\n  },\n  \"tool_choice\": \"none\",\n  \"tool_usage\":
+        {\n    \"image_gen\": {\n      \"input_tokens\": 0,\n      \"input_tokens_details\":
+        {\n        \"image_tokens\": 0,\n        \"text_tokens\": 0\n      },\n      \"output_tokens\":
+        0,\n      \"output_tokens_details\": {\n        \"image_tokens\": 0,\n        \"text_tokens\":
+        0\n      },\n      \"total_tokens\": 0\n    },\n    \"web_search\": {\n      \"num_requests\":
+        0\n    }\n  },\n  \"tools\": [\n    {\n      \"description\": \"\u0423\u0437\u043D\u0430\u0442\u044C
+        \u043F\u043E\u0433\u043E\u0434\u0443\",\n      \"name\": \"get_current_weather\",\n
+        \     \"output_schema\": null,\n      \"parameters\": {\n        \"additionalProperties\":
+        false,\n        \"properties\": {\n          \"location\": {\n            \"description\":
+        \"\u0413\u043E\u0440\u043E\u0434\",\n            \"type\": \"string\"\n          }\n
+        \       },\n        \"required\": [\n          \"location\"\n        ],\n
+        \       \"type\": \"object\"\n      },\n      \"strict\": true,\n      \"type\":
+        \"function\"\n    }\n  ],\n  \"top_logprobs\": 0,\n  \"top_p\": 0.98,\n  \"truncation\":
+        \"disabled\",\n  \"usage\": {\n    \"input_tokens\": 88,\n    \"input_tokens_details\":
+        {\n      \"cache_write_tokens\": 0,\n      \"cache_write_tokens_details\":
+        {\n        \"ttl_12h_tokens\": 0,\n        \"ttl_30m_tokens\": 0\n      },\n
+        \     \"cached_tokens\": 0\n    },\n    \"output_tokens\": 225,\n    \"output_tokens_details\":
+        {\n      \"reasoning_tokens\": 93\n    },\n    \"total_tokens\": 313\n  },\n
+        \ \"user\": null,\n  \"metadata\": {}\n}"
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason
+      - CF-Ray
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      content-length:
+      - '7410'
+      content-type:
+      - application/json
+      date:
+      - Sun, 13 Dec 2026 09:10:05 GMT
+      openai-processing-ms:
+      - '2924'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      transfer-encoding:
+      - chunked
+      x-content-type-options:
+      - nosniff
+      x-ratelimit-limit-requests:
+      - '30000'
+      x-ratelimit-limit-tokens:
+      - '180000000'
+      x-ratelimit-remaining-requests:
+      - '29999'
+      x-ratelimit-remaining-tokens:
+      - '180000000'
+      x-ratelimit-reset-requests:
+      - 2ms
+      x-ratelimit-reset-tokens:
+      - 0s
+    status:
+      code: 200
+      message: OK
+version: 1
