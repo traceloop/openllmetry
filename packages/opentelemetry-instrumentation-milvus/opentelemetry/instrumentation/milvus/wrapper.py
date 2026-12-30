@@ -169,6 +169,14 @@ def count_or_none(obj):
     return None
 
 
+def _row_count(data):
+    # insert/upsert take one row as a dict or several rows as a list of dicts
+    if isinstance(data, dict):
+        return 1
+
+    return count_or_none(data)
+
+
 @dont_throw
 def _set_response_attributes(
     insert_units_metric,
@@ -242,7 +250,7 @@ def _set_insert_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.MILVUS_INSERT_DATA_COUNT,
-        count_or_none(kwargs.get("data")),
+        _row_count(kwargs.get("data")),
     )
     _set_span_attribute(
         span, AISpanAttributes.MILVUS_INSERT_TIMEOUT, kwargs.get("timeout")
@@ -499,7 +507,7 @@ def _set_upsert_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.MILVUS_UPSERT_DATA_COUNT,
-        count_or_none(kwargs.get("data")),
+        _row_count(kwargs.get("data")),
     )
     _set_span_attribute(
         span,
