@@ -1,4 +1,4 @@
-from opentelemetry.instrumentation.chromadb.utils import dont_throw
+from opentelemetry.instrumentation.chromadb.utils import dont_throw, should_send_prompts
 from opentelemetry.semconv.trace import SpanAttributes
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace.status import Status, StatusCode
@@ -9,8 +9,10 @@ from opentelemetry.instrumentation.utils import (
 )
 from opentelemetry.semconv_ai import EventAttributes, Events
 from opentelemetry.semconv_ai import SpanAttributes as AISpanAttributes
+import inspect
 import itertools
 import json
+from collections.abc import Mapping
 
 
 def _with_tracer_wrapper(func):
@@ -32,6 +34,25 @@ def _set_span_attribute(span, name, value):
     return
 
 
+def _get_call_arguments(wrapped, instance, args, kwargs):
+    """Name explicit positional arguments for tracing without changing the SDK call."""
+    try:
+        signature = inspect.signature(wrapped)
+        # On class-qualified calls wrapt removes the receiver from args but not the signature.
+        if instance is not None and next(iter(signature.parameters), None) == "self":
+            args = (instance, *args)
+        positional = signature.bind_partial(*args).arguments
+    except Exception:
+        return kwargs
+
+    # Check actual scalar types before Chroma validates the call. A filter can be misplaced here.
+    for key, expected in (("limit", int), ("offset", int), ("n_results", int), ("name", str)):
+        actual = type(positional.get(key))
+        if actual is bool or not issubclass(actual, expected):
+            positional.pop(key, None)
+    return {**positional, **kwargs}
+
+
 @_with_tracer_wrapper
 def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
     """Instruments and calls every function defined in TO_WRAP."""
@@ -45,25 +66,29 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
         span.set_attribute(SpanAttributes.DB_SYSTEM, "chroma")
         span.set_attribute(SpanAttributes.DB_OPERATION, to_wrap.get("method"))
 
+        call_args = kwargs
+        if args and to_wrap.get("method") != "_query":
+            call_args = _get_call_arguments(wrapped, instance, args, kwargs)
+
         if to_wrap.get("method") == "add":
-            _set_add_attributes(span, kwargs)
+            _set_add_attributes(span, call_args)
         elif to_wrap.get("method") == "get":
-            _set_get_attributes(span, kwargs)
+            _set_get_attributes(span, call_args)
         elif to_wrap.get("method") == "peek":
-            _set_peek_attributes(span, kwargs)
+            _set_peek_attributes(span, call_args)
         elif to_wrap.get("method") == "query":
-            _set_query_attributes(span, kwargs)
+            _set_query_attributes(span, call_args)
         elif to_wrap.get("method") == "_query":
             _set_segment_query_attributes(span, kwargs, args)
             _add_segment_query_embeddings_events(span, kwargs, args)
         elif to_wrap.get("method") == "modify":
-            _set_modify_attributes(span, kwargs)
+            _set_modify_attributes(span, call_args)
         elif to_wrap.get("method") == "update":
-            _set_update_attributes(span, kwargs)
+            _set_update_attributes(span, call_args)
         elif to_wrap.get("method") == "upsert":
-            _set_upsert_attributes(span, kwargs)
+            _set_upsert_attributes(span, call_args)
         elif to_wrap.get("method") == "delete":
-            _set_delete_attributes(span, kwargs)
+            _set_delete_attributes(span, call_args)
 
         try:
             return_value = wrapped(*args, **kwargs)
@@ -78,66 +103,87 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
     return return_value
 
 
-def _encode_where(where):
-    where_str = None
-    if where:
-        where_str = str(where)
-
-    return where_str
-
-
-def _encode_where_document(where_document):
-    where_document_str = None
-    if where_document:
-        where_document_str = str(where_document)
-
-    return where_document_str
+def _encode_filter(value):
+    try:
+        if should_send_prompts() and isinstance(value, dict) and value:
+            return str(value)
+    except Exception:
+        # Leave the original filter to Chroma and keep the other attributes.
+        return None
+    return None
 
 
 def _encode_include(include):
-    include_str = None
-    if include:
-        include_str = str(include)
-
-    return include_str
+    # Only record selector names, even if a caller misplaced a filter.
+    if not isinstance(include, list) or not include or not all(isinstance(field, str) for field in include):
+        return None
+    allowed = ("documents", "metadatas", "embeddings", "distances", "uris", "data")
+    fields = [name for field in include for name in allowed if field == name]
+    return str(fields) if len(fields) == len(include) else None
 
 
 def count_or_none(obj):
-    if obj:
-        return len(obj)
+    if obj is None:
+        return None
+    try:
+        return len(obj) or None
+    except Exception:
+        # An uncountable value must not hide later attributes.
+        return None
 
-    return None
+
+def _record_count(value):
+    # Chroma accepts a single ID, text, document or metadata mapping.
+    if isinstance(value, (str, Mapping)):
+        return 1
+    return count_or_none(value)
+
+
+def _embedding_count(value):
+    size = count_or_none(value)
+    if size is None:
+        return None
+    try:
+        # A flat vector is one embedding. Batches count by their outer dimension.
+        if isinstance(value, list):
+            return 1 if isinstance(value[0], (int, float)) else size
+        ndim = getattr(value, "ndim", None)
+        if ndim == 1:
+            return 1
+        return size if ndim == 2 else None
+    except Exception:
+        return None
 
 
 @dont_throw
 def _set_add_attributes(span, kwargs):
     _set_span_attribute(
-        span, AISpanAttributes.CHROMADB_ADD_IDS_COUNT, count_or_none(kwargs.get("ids"))
+        span, AISpanAttributes.CHROMADB_ADD_IDS_COUNT, _record_count(kwargs.get("ids"))
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_ADD_EMBEDDINGS_COUNT,
-        count_or_none(kwargs.get("embeddings")),
+        _embedding_count(kwargs.get("embeddings")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_ADD_METADATAS_COUNT,
-        count_or_none(kwargs.get("metadatas")),
+        _record_count(kwargs.get("metadatas")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_ADD_DOCUMENTS_COUNT,
-        count_or_none(kwargs.get("documents")),
+        _record_count(kwargs.get("documents")),
     )
 
 
 @dont_throw
 def _set_get_attributes(span, kwargs):
     _set_span_attribute(
-        span, AISpanAttributes.CHROMADB_GET_IDS_COUNT, count_or_none(kwargs.get("ids"))
+        span, AISpanAttributes.CHROMADB_GET_IDS_COUNT, _record_count(kwargs.get("ids"))
     )
     _set_span_attribute(
-        span, AISpanAttributes.CHROMADB_GET_WHERE, _encode_where(kwargs.get("where"))
+        span, AISpanAttributes.CHROMADB_GET_WHERE, _encode_filter(kwargs.get("where"))
     )
     _set_span_attribute(span, AISpanAttributes.CHROMADB_GET_LIMIT, kwargs.get("limit"))
     _set_span_attribute(
@@ -146,7 +192,7 @@ def _set_get_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_GET_WHERE_DOCUMENT,
-        _encode_where_document(kwargs.get("where_document")),
+        _encode_filter(kwargs.get("where_document")),
     )
     _set_span_attribute(
         span,
@@ -165,23 +211,23 @@ def _set_query_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_QUERY_EMBEDDINGS_COUNT,
-        count_or_none(kwargs.get("query_embeddings")),
+        _embedding_count(kwargs.get("query_embeddings")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_QUERY_TEXTS_COUNT,
-        count_or_none(kwargs.get("query_texts")),
+        _record_count(kwargs.get("query_texts")),
     )
     _set_span_attribute(
         span, AISpanAttributes.CHROMADB_QUERY_N_RESULTS, kwargs.get("n_results")
     )
     _set_span_attribute(
-        span, AISpanAttributes.CHROMADB_QUERY_WHERE, _encode_where(kwargs.get("where"))
+        span, AISpanAttributes.CHROMADB_QUERY_WHERE, _encode_filter(kwargs.get("where"))
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_QUERY_WHERE_DOCUMENT,
-        _encode_where_document(kwargs.get("where_document")),
+        _encode_filter(kwargs.get("where_document")),
     )
     _set_span_attribute(
         span,
@@ -280,22 +326,22 @@ def _set_update_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPDATE_IDS_COUNT,
-        count_or_none(kwargs.get("ids")),
+        _record_count(kwargs.get("ids")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPDATE_EMBEDDINGS_COUNT,
-        count_or_none(kwargs.get("embeddings")),
+        _embedding_count(kwargs.get("embeddings")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPDATE_METADATAS_COUNT,
-        count_or_none(kwargs.get("metadatas")),
+        _record_count(kwargs.get("metadatas")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPDATE_DOCUMENTS_COUNT,
-        count_or_none(kwargs.get("documents")),
+        _record_count(kwargs.get("documents")),
     )
 
 
@@ -304,17 +350,17 @@ def _set_upsert_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPSERT_EMBEDDINGS_COUNT,
-        count_or_none(kwargs.get("embeddings")),
+        _embedding_count(kwargs.get("embeddings")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPSERT_METADATAS_COUNT,
-        count_or_none(kwargs.get("metadatas")),
+        _record_count(kwargs.get("metadatas")),
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_UPSERT_DOCUMENTS_COUNT,
-        count_or_none(kwargs.get("documents")),
+        _record_count(kwargs.get("documents")),
     )
 
 
@@ -323,13 +369,13 @@ def _set_delete_attributes(span, kwargs):
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_DELETE_IDS_COUNT,
-        count_or_none(kwargs.get("ids")),
+        _record_count(kwargs.get("ids")),
     )
     _set_span_attribute(
-        span, AISpanAttributes.CHROMADB_DELETE_WHERE, _encode_where(kwargs.get("where"))
+        span, AISpanAttributes.CHROMADB_DELETE_WHERE, _encode_filter(kwargs.get("where"))
     )
     _set_span_attribute(
         span,
         AISpanAttributes.CHROMADB_DELETE_WHERE_DOCUMENT,
-        _encode_where_document(kwargs.get("where_document")),
+        _encode_filter(kwargs.get("where_document")),
     )

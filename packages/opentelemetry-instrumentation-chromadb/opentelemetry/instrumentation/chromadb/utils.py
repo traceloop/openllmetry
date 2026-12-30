@@ -1,6 +1,15 @@
 import logging
+import os
 import traceback
+from opentelemetry import context as context_api
 from opentelemetry.instrumentation.chromadb.config import Config
+
+
+def should_send_prompts():
+    return (
+        (os.getenv("TRACELOOP_TRACE_CONTENT") or "true").lower() == "true"
+        or context_api.get_value("override_enable_content_tracing") is True
+    )
 
 
 def dont_throw(func):
