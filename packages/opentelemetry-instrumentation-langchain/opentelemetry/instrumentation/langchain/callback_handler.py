@@ -2,6 +2,7 @@ import contextvars
 import datetime
 import json
 import time
+import weakref
 from decimal import Decimal
 from enum import Enum
 from pathlib import PurePath
@@ -32,6 +33,7 @@ from langchain_core.outputs import (
     LLMResult,
 )
 from opentelemetry import context as context_api
+from opentelemetry.context.context import Context
 from opentelemetry.instrumentation.langchain.config import Config
 from opentelemetry.instrumentation.langchain.event_emitter import emit_event
 from opentelemetry.instrumentation.langchain.event_models import (
@@ -73,7 +75,13 @@ from opentelemetry.semconv_ai import (
     SpanAttributes,
     TraceloopSpanKindValues,
 )
-from opentelemetry.trace import SpanKind, Tracer, set_span_in_context
+from opentelemetry.trace import (
+    INVALID_SPAN,
+    SpanKind,
+    Tracer,
+    get_current_span,
+    set_span_in_context,
+)
 from opentelemetry.instrumentation.langchain.patch import (
     LANGGRAPH_FLOW_KEY,
     LANGGRAPH_GRAPH_SPAN_KEY,
@@ -220,6 +228,10 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         self.duration_histogram = duration_histogram
         self.token_histogram = token_histogram
         self.spans: dict[UUID, SpanHolder] = {}
+        # Ended span -> the context that was current before its run started.
+        self._ended_span_contexts: weakref.WeakKeyDictionary[Span, Context] = (
+            weakref.WeakKeyDictionary()
+        )
         self.run_inline = True
         self._callback_manager: CallbackManager | AsyncCallbackManager = None
 
@@ -251,11 +263,19 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         if span_holder is None:
             return
 
+        first_token = span_holder.association_properties_token or span_holder.token
+        if first_token:
+            context = self._context_before(first_token)
+            # A no-op tracer hands back a shared span: INVALID_SPAN or the span that
+            # was already current.
+            if span_holder.span not in (INVALID_SPAN, get_current_span(context)):
+                self._ended_span_contexts[span_holder.span] = context
+
         if span_holder.token:
-            self._safe_detach_context(span_holder.token)
+            self._restore_context(span_holder.token)
             span_holder.token = None
         if span_holder.association_properties_token:
-            self._safe_detach_context(span_holder.association_properties_token)
+            self._restore_context(span_holder.association_properties_token)
             span_holder.association_properties_token = None
 
     def _end_span(self, span: Span, run_id: UUID) -> None:
@@ -287,6 +307,30 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
             # complex async scenarios or when context is corrupted.
             # Return None to indicate no token needs to be detached later.
             return None
+
+    @staticmethod
+    def _context_before(token) -> Context:
+        """Return the context that was current when the token was created."""
+        old_value = getattr(token, "old_value", None)
+        return old_value if isinstance(old_value, dict) else Context()
+
+    def _restore_context(self, token) -> None:
+        """
+        Detach the token of an ended run without bringing back an ended span.
+
+        Runs do not always end in reverse start order: RunnableSequence.batch() ends
+        them in start order, so the context a token resets to can hold a span that
+        has ended since. In that case restore the context from before that span.
+        """
+        context = self._context_before(token)
+        if get_current_span(context) not in self._ended_span_contexts:
+            self._safe_detach_context(token)
+            return
+
+        if get_current_span() in self._ended_span_contexts:
+            while (ended := get_current_span(context)) in self._ended_span_contexts:
+                context = self._ended_span_contexts[ended]
+            context_api.attach(context)
 
     def _safe_detach_context(self, token):
         """

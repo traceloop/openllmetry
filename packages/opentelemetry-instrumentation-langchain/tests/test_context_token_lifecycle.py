@@ -6,11 +6,14 @@ logic in isolation by calling internal methods directly.
 
 No real HTTP is performed — the Tracer is backed by an InMemorySpanExporter.
 """
+import contextvars
+import itertools
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from opentelemetry import context as context_api
+from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -377,3 +380,124 @@ def test_duplicate_llm_run_id_replaces_association_properties(handler):
         "Suppression must be cleared after ending the replacement LLM span, matching "
         "the behavior verified in test_duplicate_run_id_leaks_suppression_token."
     )
+
+
+def _current_span():
+    return trace.get_current_span()
+
+
+def _start_root(handler, run_id, metadata=None):
+    handler.on_chain_start(
+        serialized={"name": "TestChain"},
+        inputs={"input": "x"},
+        run_id=run_id,
+        parent_run_id=None,
+        metadata=metadata,
+    )
+
+
+def _end_root(handler, run_id):
+    handler.on_chain_end(outputs={"output": "y"}, run_id=run_id, parent_run_id=None)
+
+
+@pytest.mark.parametrize("metadata", [None, {"user_id": "12345"}])
+@pytest.mark.parametrize("end_order", list(itertools.permutations(range(3))))
+def test_overlapping_root_chains_do_not_leak_context(handler, end_order, metadata):
+    """
+    RunnableSequence.batch() starts every root run first and ends them in the same
+    order. No end order may leave a finished span as the current span.
+    """
+    run_ids = [uuid4() for _ in end_order]
+    for run_id in run_ids:
+        _start_root(handler, run_id, metadata)
+    for index in end_order:
+        _end_root(handler, run_ids[index])
+
+    assert not _current_span().get_span_context().is_valid, (
+        "a finished root span is still the current span"
+    )
+    assert _association_properties() == {}
+
+
+def test_run_ended_in_another_context_does_not_poison_later_runs(handler):
+    first, second, llm = uuid4(), uuid4(), uuid4()
+    _start_root(handler, first, {"user_id": "a"})
+    contextvars.copy_context().run(_end_root, handler, first)
+
+    _start_root(handler, second, {"user_id": "b"})
+    _end_root(handler, second)
+
+    assert not _current_span().get_span_context().is_valid
+    assert _association_properties() == {}
+
+    third = uuid4()
+    _start_root(handler, third, {"user_id": "c"})
+    contextvars.copy_context().run(_end_root, handler, third)
+    handler._create_llm_span(llm, None, "gpt-4", LLMRequestTypeValues.CHAT)
+    handler._end_span(handler.spans[llm].span, llm)
+
+    assert not _suppression_active()
+    assert _association_properties() == {}
+
+
+def test_late_root_end_keeps_newer_open_root_current(handler):
+    first, second, third = uuid4(), uuid4(), uuid4()
+    _start_root(handler, first)
+    _start_root(handler, second)
+    _end_root(handler, first)
+    _start_root(handler, third)
+    third_span = handler.spans[third].span
+
+    _end_root(handler, second)
+
+    assert _current_span() is third_span, (
+        "ending an older root must not replace the span of a root that is still open"
+    )
+
+    _end_root(handler, third)
+
+    assert not _current_span().get_span_context().is_valid
+
+
+@pytest.mark.parametrize(
+    "ambient_span",
+    [
+        trace.INVALID_SPAN,
+        trace.NonRecordingSpan(
+            trace.SpanContext(trace_id=1, span_id=1, is_remote=True)
+        ),
+    ],
+    ids=["no-parent", "remote-parent"],
+)
+def test_noop_tracer_spans_do_not_block_context_cleanup(ambient_span):
+    handler = TraceloopCallbackHandler(
+        trace.NoOpTracerProvider().get_tracer("test"), None, None
+    )
+    context_api.attach(trace.set_span_in_context(ambient_span))
+
+    for user_id in ("a", "b"):
+        run_id = uuid4()
+        _start_root(handler, run_id, {"user_id": user_id})
+        assert _association_properties() == {"user_id": user_id}
+        _end_root(handler, run_id)
+        assert _association_properties() == {}
+
+
+def test_shared_invalid_span_does_not_restore_an_older_context():
+    tracer = MagicMock()
+    tracer.start_span.return_value = trace.INVALID_SPAN
+    handler = TraceloopCallbackHandler(tracer, None, None)
+    remote_span = trace.NonRecordingSpan(
+        trace.SpanContext(trace_id=1, span_id=1, is_remote=True)
+    )
+
+    token = context_api.attach(trace.set_span_in_context(remote_span))
+    first, second = uuid4(), uuid4()
+    _start_root(handler, first)
+    _end_root(handler, first)
+    assert _current_span() is remote_span
+    context_api.detach(token)
+
+    _start_root(handler, second)
+    _end_root(handler, second)
+    assert not _current_span().get_span_context().is_valid
