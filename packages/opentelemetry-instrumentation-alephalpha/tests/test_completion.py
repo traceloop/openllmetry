@@ -1,9 +1,43 @@
+from unittest.mock import Mock
+
 import pytest
 from aleph_alpha_client import CompletionRequest, Prompt
+from opentelemetry.instrumentation.alephalpha import TRACELOOP_TRACE_CONTENT
 from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+
+
+@pytest.mark.parametrize("argument_style", ["positional", "mixed", "keyword"])
+def test_alephalpha_completion_request_model(
+    argument_style, span_exporter, aleph_alpha_client, instrument_legacy, monkeypatch
+):
+    monkeypatch.setenv(TRACELOOP_TRACE_CONTENT, "true")
+    request = CompletionRequest(prompt=Prompt.from_text("Hello"), maximum_tokens=20)
+    model = "luminous-base"
+    post_request = Mock(
+        return_value={
+            "model_version": "luminous-base-test-version",
+            "completions": [{"completion": "Hi", "finish_reason": "stop"}],
+            "num_tokens_prompt_total": 1,
+            "num_tokens_generated": 1,
+        }
+    )
+    monkeypatch.setattr(aleph_alpha_client, "_post_request", post_request)
+
+    if argument_style == "positional":
+        aleph_alpha_client.complete(request, model)
+    elif argument_style == "mixed":
+        aleph_alpha_client.complete(request, model=model)
+    else:
+        aleph_alpha_client.complete(request=request, model=model)
+
+    post_request.assert_called_once_with("complete", request, model)
+    (span,) = span_exporter.get_finished_spans()
+    assert span.name == "alephalpha.completion"
+    assert span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL) == model
+    assert span.attributes.get(f"{GenAIAttributes.GEN_AI_PROMPT}.0.content") == "Hello"
 
 
 @pytest.mark.vcr

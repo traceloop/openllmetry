@@ -69,10 +69,10 @@ def _set_span_attribute(span, name, value):
 
 @dont_throw
 def _handle_message_event(
-    event: PromptEvent, span: Span, event_logger: Optional[Logger], kwargs
+    event: PromptEvent, span: Span, event_logger: Optional[Logger], model: Optional[str]
 ):
     if span.is_recording():
-        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("model"))
+        _set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, model)
 
     if should_emit_events():
         return emit_event(event, event_logger)
@@ -165,7 +165,8 @@ def _wrap(
         },
     )
     input_event = _parse_prompt_event(args, kwargs)
-    _handle_message_event(input_event, span, event_logger, kwargs)
+    model = kwargs.get("model", args[1] if len(args) > 1 else None)
+    _handle_message_event(input_event, span, event_logger, model)
 
     response = wrapped(*args, **kwargs)
 
