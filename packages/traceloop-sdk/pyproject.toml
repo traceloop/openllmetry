@@ -32,6 +32,7 @@ dependencies = [
   "opentelemetry-instrumentation-crewai",
   "opentelemetry-instrumentation-google-generativeai",
   "opentelemetry-instrumentation-pinecone",
+  "opentelemetry-instrumentation-pydantic-ai",
   "opentelemetry-instrumentation-qdrant",
   "opentelemetry-instrumentation-langchain",
   "opentelemetry-instrumentation-litellm",
@@ -180,6 +181,7 @@ opentelemetry-instrumentation-ollama = { path = "../opentelemetry-instrumentatio
 opentelemetry-instrumentation-openai = { path = "../opentelemetry-instrumentation-openai", editable = true }
 opentelemetry-instrumentation-openai-agents = { path = "../opentelemetry-instrumentation-openai-agents", editable = true }
 opentelemetry-instrumentation-pinecone = { path = "../opentelemetry-instrumentation-pinecone", editable = true }
+opentelemetry-instrumentation-pydantic-ai = { path = "../opentelemetry-instrumentation-pydantic-ai", editable = true }
 opentelemetry-instrumentation-qdrant = { path = "../opentelemetry-instrumentation-qdrant", editable = true }
 opentelemetry-instrumentation-replicate = { path = "../opentelemetry-instrumentation-replicate", editable = true }
 opentelemetry-instrumentation-sagemaker = { path = "../opentelemetry-instrumentation-sagemaker", editable = true }

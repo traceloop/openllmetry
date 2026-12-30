@@ -1,0 +1,237 @@
+import builtins
+import json
+
+import pytest
+from pydantic import BaseModel
+from pydantic_ai import Agent
+from pydantic_ai.models.test import TestModel
+
+from opentelemetry.instrumentation.pydantic_ai import PydanticAIInstrumentor
+from opentelemetry.instrumentation.pydantic_ai.span_processor import (
+    PYDANTIC_AI_SCOPE_NAME,
+    PydanticAISpanProcessor,
+)
+from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
+from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
+
+
+def _spans_by_op(spans, op_name):
+    return [s for s in spans if s.attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == op_name]
+
+
+@pytest.fixture
+def instrumentor(tracer_provider):
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=tracer_provider)
+    yield inst
+    inst.uninstrument()
+
+
+def test_basic_run_sync(instrumentor, span_exporter):
+    agent = Agent(
+        TestModel(custom_output_text="Hello sync!"),
+        name="sync_agent",
+        instructions="Be helpful.",
+    )
+    result = agent.run_sync("Hi!")
+    assert result.output == "Hello sync!"
+
+    spans = span_exporter.get_finished_spans()
+    agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
+    chat_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.CHAT.value)
+
+    assert len(agent_spans) == 1
+    assert len(chat_spans) == 1
+
+    agent_span = agent_spans[0]
+    assert agent_span.instrumentation_scope.name == PYDANTIC_AI_SCOPE_NAME
+    assert agent_span.attributes[SpanAttributes.TRACELOOP_SPAN_KIND] == TraceloopSpanKindValues.AGENT.value
+    assert agent_span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "test"
+    assert agent_span.attributes[GenAIAttributes.GEN_AI_AGENT_NAME] == "sync_agent"
+    assert agent_span.attributes[SpanAttributes.TRACELOOP_ENTITY_NAME] == "sync_agent"
+    assert agent_span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == "Hello sync!"
+
+    in_tok = agent_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS]
+    out_tok = agent_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
+    assert agent_span.attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == in_tok + out_tok
+
+    chat_span = chat_spans[0]
+    assert chat_span.parent.span_id == agent_span.context.span_id
+    c_in = chat_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS]
+    c_out = chat_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
+    assert chat_span.attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == c_in + c_out
+
+
+@pytest.mark.asyncio
+async def test_basic_run_async(instrumentor, span_exporter):
+    agent = Agent(
+        TestModel(custom_output_text="Hello async!"),
+        name="async_agent",
+    )
+    result = await agent.run("Hello?")
+    assert result.output == "Hello async!"
+
+    spans = span_exporter.get_finished_spans()
+    agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
+    assert len(agent_spans) == 1
+    assert agent_spans[0].attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == "Hello async!"
+
+
+@pytest.mark.asyncio
+async def test_tools_run(instrumentor, span_exporter):
+    agent = Agent(TestModel(), name="tool_agent", instructions="Use tools.")
+
+    @agent.tool_plain
+    def get_weather(city: str) -> str:
+        """Get weather for a city."""
+        return f"Sunny in {city}"
+
+    await agent.run("Weather in Paris?")
+
+    spans = span_exporter.get_finished_spans()
+    agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
+    tool_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.EXECUTE_TOOL.value)
+    chat_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.CHAT.value)
+
+    assert len(agent_spans) == 1
+    assert len(tool_spans) == 1
+    assert len(chat_spans) == 2
+
+    tool_span = tool_spans[0]
+    assert tool_span.parent.span_id == agent_spans[0].context.span_id
+    assert tool_span.attributes[SpanAttributes.TRACELOOP_SPAN_KIND] == TraceloopSpanKindValues.TOOL.value
+    assert tool_span.attributes[SpanAttributes.TRACELOOP_ENTITY_NAME] == "get_weather"
+    assert SpanAttributes.TRACELOOP_ENTITY_INPUT in tool_span.attributes
+    assert tool_span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == "Sunny in a"
+
+    agent_span = agent_spans[0]
+    assert agent_span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == sum(
+        s.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] for s in chat_spans
+    )
+    assert agent_span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == sum(
+        s.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] for s in chat_spans
+    )
+
+
+@pytest.mark.asyncio
+async def test_structured_output(instrumentor, span_exporter):
+    class Answer(BaseModel):
+        value: int
+        explanation: str
+
+    agent = Agent(TestModel(), name="struct_agent", output_type=Answer)
+    result = await agent.run("Give me an answer.")
+    assert isinstance(result.output, Answer)
+
+    spans = span_exporter.get_finished_spans()
+    agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
+    assert len(agent_spans) == 1
+
+    output_attr = agent_spans[0].attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT]
+    parsed = json.loads(output_attr)
+    assert "value" in parsed and "explanation" in parsed
+
+
+@pytest.mark.asyncio
+async def test_streaming_run(instrumentor, span_exporter):
+    agent = Agent(TestModel(custom_output_text="Streaming output!"), name="stream_agent")
+    async with agent.run_stream("Stream something") as response:
+        text = await response.get_output()
+    assert text == "Streaming output!"
+
+    spans = span_exporter.get_finished_spans()
+    agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
+    chat_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.CHAT.value)
+
+    assert len(agent_spans) == 1
+    assert len(chat_spans) == 1
+    assert agent_spans[0].attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == "Streaming output!"
+    assert SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS in chat_spans[0].attributes
+
+
+def test_no_content_capture(monkeypatch, tracer_provider, span_exporter):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=tracer_provider)
+    try:
+        agent = Agent(TestModel(custom_output_text="secret answer"), name="private_agent")
+        agent.run_sync("secret prompt")
+    finally:
+        inst.uninstrument()
+
+    spans = span_exporter.get_finished_spans()
+    agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
+    chat_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.CHAT.value)
+
+    assert len(agent_spans) == 1
+    assert SpanAttributes.TRACELOOP_ENTITY_OUTPUT not in agent_spans[0].attributes
+    # pydantic-ai with include_content=False keeps structural message skeletons without content values.
+    assert "secret prompt" not in str(chat_spans[0].attributes.get(GenAIAttributes.GEN_AI_INPUT_MESSAGES, ""))
+    assert "secret answer" not in str(chat_spans[0].attributes.get(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, ""))
+    assert "secret answer" not in str(dict(agent_spans[0].attributes))
+
+
+def test_idempotent_instrument(tracer_provider, span_exporter):
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=tracer_provider)
+    inst.instrument(tracer_provider=tracer_provider)
+    try:
+        processors = tracer_provider._active_span_processor._span_processors
+        pydantic_processors = [p for p in processors if isinstance(p, PydanticAISpanProcessor)]
+        assert len(pydantic_processors) == 1
+
+        agent = Agent(TestModel(custom_output_text="once"), name="idem_agent")
+        agent.run_sync("go")
+
+        spans = span_exporter.get_finished_spans()
+        agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
+        assert len(agent_spans) == 1
+    finally:
+        inst.uninstrument()
+
+
+def test_uninstrument_removes_processor_and_disables_spans(tracer_provider, span_exporter):
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=tracer_provider)
+
+    agent = Agent(TestModel(custom_output_text="before"), name="uninst_agent")
+    agent.run_sync("first")
+    assert len(span_exporter.get_finished_spans()) == 2
+
+    span_exporter.clear()
+    inst.uninstrument()
+
+    processors = tracer_provider._active_span_processor._span_processors
+    assert not any(isinstance(p, PydanticAISpanProcessor) for p in processors)
+
+    agent.run_sync("second")
+    assert len(span_exporter.get_finished_spans()) == 0
+
+
+def test_does_not_wrap_agent_entry_points(tracer_provider):
+    before = {name: getattr(Agent, name) for name in ("run", "run_sync", "run_stream", "iter")}
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=tracer_provider)
+    try:
+        for method_name, original in before.items():
+            assert getattr(Agent, method_name) is original, f"Agent.{method_name} must not be wrapped"
+    finally:
+        inst.uninstrument()
+
+
+def test_graceful_skip_when_pydantic_ai_instrumented_missing(monkeypatch, tracer_provider):
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "pydantic_ai.models.instrumented":
+            raise ImportError("simulated old pydantic-ai")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=tracer_provider)
+    try:
+        assert inst._processor is None
+    finally:
+        inst.uninstrument()

@@ -46,6 +46,8 @@ version_files = [
     "packages/opentelemetry-instrumentation-openai-agents/opentelemetry/instrumentation/openai_agents/version.py",
     "packages/opentelemetry-instrumentation-pinecone/pyproject.toml:^version",
     "packages/opentelemetry-instrumentation-pinecone/opentelemetry/instrumentation/pinecone/version.py",
+    "packages/opentelemetry-instrumentation-pydantic-ai/pyproject.toml:^version",
+    "packages/opentelemetry-instrumentation-pydantic-ai/opentelemetry/instrumentation/pydantic_ai/version.py",
     "packages/opentelemetry-instrumentation-marqo/pyproject.toml:^version",
     "packages/opentelemetry-instrumentation-marqo/opentelemetry/instrumentation/marqo/version.py",
     "packages/opentelemetry-instrumentation-qdrant/pyproject.toml:^version",

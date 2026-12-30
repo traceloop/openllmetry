@@ -1,0 +1,137 @@
+"""OpenTelemetry Pydantic AI instrumentation."""
+
+import inspect
+import logging
+from typing import Collection, Optional
+
+from opentelemetry import trace
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
+from opentelemetry.instrumentation.pydantic_ai.span_processor import PydanticAISpanProcessor
+from opentelemetry.instrumentation.pydantic_ai.utils import should_send_prompts
+
+logger = logging.getLogger(__name__)
+
+_instruments = ("pydantic-ai-slim >= 2.85.0",)
+
+
+def _remove_span_processor(tracer_provider: object, processor: PydanticAISpanProcessor) -> None:
+    """Best-effort removal of a registered SpanProcessor from an OTel SDK TracerProvider."""
+    active_processor = getattr(tracer_provider, "_active_span_processor", None)
+    if active_processor is None:
+        return
+    processors = getattr(active_processor, "_span_processors", None)
+    if processors is None:
+        return
+    lock = getattr(active_processor, "_lock", None)
+    if lock is not None:
+        with lock:
+            active_processor._span_processors = tuple(
+                p for p in active_processor._span_processors if p is not processor
+            )
+    else:
+        active_processor._span_processors = tuple(p for p in processors if p is not processor)
+
+
+class PydanticAIInstrumentor(BaseInstrumentor):
+    """Instrumentor for Pydantic AI that delegates to its native OpenTelemetry instrumentation.
+
+    Rather than wrapping ``Agent.run`` / ``run_sync`` / ``run_stream`` / ``iter`` (which
+    would create duplicate lifecycle spans), this instrumentor configures Pydantic AI's
+    built-in ``Agent.instrument_all()`` with the user's configured ``TracerProvider`` and
+    registers a lightweight ``PydanticAISpanProcessor`` to align emitted spans with
+    OpenLLMetry semantic conventions.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._processor: Optional[PydanticAISpanProcessor] = None
+        self._tracer_provider: Optional[object] = None
+        self._previous_instrument_default: Optional[object] = None
+
+    def instrumentation_dependencies(self) -> Collection[str]:
+        return _instruments
+
+    def _instrument(self, **kwargs) -> None:
+        try:
+            from pydantic_ai import Agent
+            from pydantic_ai.models.instrumented import InstrumentationSettings
+        except ImportError:
+            logger.debug(
+                "pydantic-ai with native instrumentation (pydantic_ai.models.instrumented) is not installed; "
+                "skipping Pydantic AI instrumentation."
+            )
+            return
+
+        if not hasattr(Agent, "instrument_all"):
+            logger.debug(
+                "Installed pydantic-ai version does not expose Agent.instrument_all(); "
+                "skipping Pydantic AI instrumentation."
+            )
+            return
+
+        tracer_provider = kwargs.get("tracer_provider") or trace.get_tracer_provider()
+        meter_provider = kwargs.get("meter_provider")
+
+        settings_kwargs: dict = {
+            "tracer_provider": tracer_provider,
+            "include_content": should_send_prompts(),
+        }
+        sig = inspect.signature(InstrumentationSettings.__init__)
+        if meter_provider is not None and "meter_provider" in sig.parameters:
+            settings_kwargs["meter_provider"] = meter_provider
+        if "event_mode" in sig.parameters:
+            settings_kwargs["event_mode"] = "attributes"
+
+        settings = InstrumentationSettings(**settings_kwargs)
+
+        if self._previous_instrument_default is None:
+            self._previous_instrument_default = getattr(Agent, "_instrument_default", False)
+
+        Agent.instrument_all(settings)
+
+        if hasattr(tracer_provider, "add_span_processor"):
+            if self._processor is None:
+                self._processor = PydanticAISpanProcessor()
+                self._tracer_provider = tracer_provider
+                # Insert before exporting processors so enrichment runs before export.
+                _prepend_span_processor(tracer_provider, self._processor)
+            else:
+                self._processor.activate()
+
+    def _uninstrument(self, **kwargs) -> None:
+        if self._processor is not None:
+            self._processor.deactivate()
+            if self._tracer_provider is not None:
+                try:
+                    _remove_span_processor(self._tracer_provider, self._processor)
+                except Exception as e:
+                    logger.debug("Could not remove PydanticAISpanProcessor: %s", e)
+            self._processor = None
+            self._tracer_provider = None
+
+        try:
+            from pydantic_ai import Agent
+
+            if hasattr(Agent, "instrument_all"):
+                previous = self._previous_instrument_default if self._previous_instrument_default is not None else False
+                Agent.instrument_all(previous)
+        except Exception as e:
+            logger.debug("Could not disable Agent.instrument_all(): %s", e)
+        finally:
+            self._previous_instrument_default = None
+
+
+def _prepend_span_processor(tracer_provider: object, processor: PydanticAISpanProcessor) -> None:
+    """Register ``processor`` ahead of existing processors so exporters see enriched attributes."""
+    active_processor = getattr(tracer_provider, "_active_span_processor", None)
+    processors = getattr(active_processor, "_span_processors", None) if active_processor is not None else None
+    if processors is not None:
+        lock = getattr(active_processor, "_lock", None)
+        if lock is not None:
+            with lock:
+                if processor not in active_processor._span_processors:
+                    active_processor._span_processors = (processor,) + active_processor._span_processors
+        elif processor not in processors:
+            active_processor._span_processors = (processor,) + tuple(processors)
+        return
+    tracer_provider.add_span_processor(processor)
