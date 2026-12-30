@@ -136,7 +136,7 @@ def test_sync_stream_ends_span_on_early_exit(exporter):
         next(iter(stream))
         assert not served.responses[0].is_closed, "leaving the block is what closes it"
 
-    assert only_span(exporter).status.status_code is StatusCode.OK
+    assert only_span(exporter).status.status_code is StatusCode.UNSET
     assert served.responses[0].is_closed, "the SDK must still close the response"
 
 
@@ -159,7 +159,7 @@ def test_sync_stream_ends_span_on_completion(exporter):
             pass
 
     span = only_span(exporter)
-    assert span.status.status_code is StatusCode.OK
+    assert span.status.status_code is StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 1000
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 200
 
@@ -170,7 +170,7 @@ def test_sync_stream_ends_span_on_close(exporter):
     next(iter(stream))
     stream.close()
 
-    assert only_span(exporter).status.status_code is StatusCode.OK
+    assert only_span(exporter).status.status_code is StatusCode.UNSET
 
 
 def test_sync_stream_ends_span_when_dropped(exporter):
@@ -180,7 +180,7 @@ def test_sync_stream_ends_span_when_dropped(exporter):
     del stream
     gc.collect()
 
-    assert only_span(exporter).status.status_code is StatusCode.OK
+    assert only_span(exporter).status.status_code is StatusCode.UNSET
 
 
 @pytest.mark.asyncio
@@ -190,7 +190,7 @@ async def test_async_stream_ends_span_on_early_exit(exporter):
         await stream.__anext__()
         assert not served.responses[0].is_closed, "leaving the block is what closes it"
 
-    assert only_span(exporter).status.status_code is StatusCode.OK
+    assert only_span(exporter).status.status_code is StatusCode.UNSET
     assert served.responses[0].is_closed, "the SDK must still close the response"
 
 
@@ -215,7 +215,7 @@ async def test_async_stream_ends_span_on_completion(exporter):
             pass
 
     span = only_span(exporter)
-    assert span.status.status_code is StatusCode.OK
+    assert span.status.status_code is StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 1000
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 200
 
@@ -227,7 +227,7 @@ def test_sync_stream_get_final_text_records_the_response(exporter):
         assert stream.get_final_text() == "hi"
 
     span = only_span(exporter)
-    assert span.status.status_code is StatusCode.OK
+    assert span.status.status_code is StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 1000
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 200
 
@@ -250,7 +250,7 @@ async def test_async_stream_get_final_text_records_the_response(exporter):
         assert await stream.get_final_text() == "hi"
 
     span = only_span(exporter)
-    assert span.status.status_code is StatusCode.OK
+    assert span.status.status_code is StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 1000
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 200
 
@@ -275,7 +275,7 @@ def test_sync_stream_closed_mid_tool_use_ends_span(exporter):
         for _ in itertools.islice(stream, 4):
             pass
 
-    assert only_span(exporter).status.status_code is StatusCode.OK
+    assert only_span(exporter).status.status_code is StatusCode.UNSET
 
 
 @pytest.mark.asyncio
@@ -288,7 +288,7 @@ async def test_async_stream_closed_mid_tool_use_ends_span(exporter):
             if consumed == 4:
                 break
 
-    assert only_span(exporter).status.status_code is StatusCode.OK
+    assert only_span(exporter).status.status_code is StatusCode.UNSET
 
 
 def test_emit_streaming_response_events_tolerates_partial_tool_input():
@@ -302,4 +302,4 @@ def test_direct_stream_context_manager_keeps_the_proxy(exporter):
         for _ in stream:
             pass
 
-    assert only_span(exporter).status.status_code is StatusCode.OK
+    assert only_span(exporter).status.status_code is StatusCode.UNSET
