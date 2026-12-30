@@ -12,9 +12,12 @@ import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from groq import AsyncStream, Stream
+from groq.types.chat import ChatCompletion
 
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
+from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
 from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
 
 from opentelemetry.instrumentation.groq import (
@@ -220,6 +223,37 @@ class TestCreateAsyncStreamProcessor:
 # ---------------------------------------------------------------------------
 # _wrap (sync)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "limits, expected",
+    [
+        ({"max_completion_tokens": 128}, 128),
+        ({"max_tokens": 64}, 64),
+        ({"max_completion_tokens": None, "max_tokens": 64}, 64),
+        ({"max_completion_tokens": 128, "max_tokens": 64}, 128),
+        ({"max_completion_tokens": 0}, 0),
+        ({}, None),
+    ],
+)
+async def test_chat_request_max_tokens(tracer_provider, span_exporter, stream, limits, expected):
+    tracer = tracer_provider.get_tracer(__name__)
+    kwargs = {"model": "llama3-8b-8192", "stream": stream, **limits}
+    completion = ChatCompletion(id="chat-1", choices=[], created=1, model=kwargs["model"], object="chat.completion")
+    sync_call = MagicMock(return_value=MagicMock(spec=Stream) if stream else completion)
+    async_call = AsyncMock(return_value=MagicMock(spec=AsyncStream) if stream else completion)
+
+    result = _wrap(tracer, None, None, None, None, {})(sync_call, None, [], kwargs)
+    async_result = await _awrap(tracer, None, None, None, None, {})(async_call, None, [], kwargs)
+    if stream:
+        list(result)
+        async for _ in async_result:
+            pass
+
+    spans = span_exporter.get_finished_spans()
+    assert [span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS) for span in spans] == [expected, expected]
 
 
 class TestWrap:
