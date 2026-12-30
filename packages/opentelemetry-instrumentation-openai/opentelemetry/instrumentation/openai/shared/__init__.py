@@ -518,12 +518,12 @@ def metric_shared_attributes(
 
 def propagate_trace_context(span, kwargs):
     if is_openai_v1():
-        extra_headers = kwargs.get("extra_headers", {})
+        extra_headers = dict(kwargs.get("extra_headers") or {})
         ctx = set_span_in_context(span)
         TraceContextTextMapPropagator().inject(extra_headers, context=ctx)
         kwargs["extra_headers"] = extra_headers
     else:
-        headers = kwargs.get("headers", {})
+        headers = dict(kwargs.get("headers") or {})
         ctx = set_span_in_context(span)
         TraceContextTextMapPropagator().inject(headers, context=ctx)
         kwargs["headers"] = headers
