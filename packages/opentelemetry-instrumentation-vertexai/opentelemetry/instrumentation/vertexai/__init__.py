@@ -4,6 +4,7 @@ import asyncio
 import logging
 import traceback
 import types
+from contextlib import AbstractContextManager
 from typing import Collection
 
 from opentelemetry import context as context_api
@@ -37,7 +38,7 @@ from opentelemetry.semconv_ai import (
     SpanAttributes,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.trace import SpanKind, get_tracer
+from opentelemetry.trace import Span, SpanKind, get_tracer, use_span
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
 
@@ -141,11 +142,20 @@ def is_async_streaming_response(response):
     return isinstance(response, types.AsyncGeneratorType)
 
 
+def _use_span(span: Span) -> AbstractContextManager[Span]:
+    """Make `span` current while its events are emitted, so they carry its trace context.
+
+    An error while emitting leaves the span status alone: only a failed call sets ERROR.
+    """
+    return use_span(span, end_on_exit=False, record_exception=False, set_status_on_exception=False)
+
+
 @dont_throw
 def handle_streaming_response(span, event_logger, llm_model, response, token_usage):
     set_model_response_attributes(span, llm_model, token_usage)
     if should_emit_events():
-        emit_response_events(response, event_logger)
+        with _use_span(span):
+            emit_response_events(response, event_logger)
     else:
         set_response_attributes(span, llm_model, response)
 
@@ -190,7 +200,8 @@ async def _abuild_from_streaming_response(span, event_logger, response, llm_mode
 async def _handle_request(span, event_logger, args, kwargs, llm_model):
     set_model_input_attributes(span, kwargs, llm_model)
     if should_emit_events():
-        emit_prompt_events(args, event_logger)
+        with _use_span(span):
+            emit_prompt_events(args, event_logger)
     else:
         await set_input_attributes(span, args)
 
@@ -199,7 +210,8 @@ async def _handle_request(span, event_logger, args, kwargs, llm_model):
 def _handle_response(span, event_logger, response, llm_model):
     set_model_response_attributes(span, llm_model, response.usage_metadata)
     if should_emit_events():
-        emit_response_events(response, event_logger)
+        with _use_span(span):
+            emit_response_events(response, event_logger)
     else:
         set_response_attributes(
             span, llm_model, response.candidates[0].text if response.candidates else ""
@@ -331,7 +343,8 @@ def _wrap(tracer, event_logger, to_wrap, wrapped, instance, args, kwargs):
         # Use sync version for non-async wrapper to avoid image processing for now
         set_model_input_attributes(span, kwargs, llm_model)
         if should_emit_events():
-            emit_prompt_events(args, event_logger)
+            with _use_span(span):
+                emit_prompt_events(args, event_logger)
         else:
             set_input_attributes_sync(span, args)
 
