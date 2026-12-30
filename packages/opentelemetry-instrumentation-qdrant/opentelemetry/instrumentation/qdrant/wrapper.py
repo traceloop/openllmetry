@@ -103,8 +103,6 @@ async def _awrap(tracer, to_wrap, wrapped, instance, args, kwargs):
         except BaseException as error:
             _record_error_type(span, error)
             raise
-        if response:
-            span.set_status(Status(StatusCode.OK))
     return response
 
 
