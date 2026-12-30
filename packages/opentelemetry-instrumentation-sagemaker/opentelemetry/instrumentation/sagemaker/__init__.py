@@ -76,9 +76,6 @@ def _wrap(
     kwargs,
 ):
     """Instruments and calls every function defined in TO_WRAP."""
-    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
-        return wrapped(*args, **kwargs)
-
     if kwargs.get("service_name") == "sagemaker-runtime":
         client = wrapped(*args, **kwargs)
         client.invoke_endpoint = _instrumented_endpoint_invoke(
@@ -95,10 +92,19 @@ def _wrap(
     return wrapped(*args, **kwargs)
 
 
+def _is_suppressed():
+    # Checked per call, not when the client is created: a client built under
+    # suppression must still be traced later, and a call made under suppression
+    # must not be.
+    return context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context_api.get_value(
+        SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+    )
+
+
 def _instrumented_endpoint_invoke(fn, tracer, event_logger):
     @wraps(fn)
     def with_instrumentation(*args, **kwargs):
-        if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        if _is_suppressed():
             return fn(*args, **kwargs)
 
         with tracer.start_as_current_span(
@@ -122,7 +128,7 @@ def _instrumented_endpoint_invoke(fn, tracer, event_logger):
 def _instrumented_endpoint_invoke_with_response_stream(fn, tracer, event_logger):
     @wraps(fn)
     def with_instrumentation(*args, **kwargs):
-        if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
+        if _is_suppressed():
             return fn(*args, **kwargs)
 
         span = tracer.start_span(
