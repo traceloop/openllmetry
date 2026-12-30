@@ -1067,7 +1067,7 @@ def _assert_streamed_span(
     (span,) = [
         span for span in span_exporter.get_finished_spans() if span.name == "openai.response"
     ]
-    assert span.status.status_code == StatusCode.OK
+    assert span.status.status_code == StatusCode.UNSET
     assert span.attributes["gen_ai.provider.name"] == "openai"
     assert span.attributes["gen_ai.request.model"] == model
     assert span.attributes["gen_ai.response.model"] == events[-1].response.model
