@@ -290,7 +290,6 @@ async def _awrap(
                 span.set_attribute(ERROR_TYPE, type(e).__name__)
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
-                span.end()
             raise
 
         set_span_response_attributes(span, response)
