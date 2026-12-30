@@ -3,7 +3,7 @@ from enum import Enum
 from typing import Union
 
 from google.genai.types import GenerateContentResponse
-from opentelemetry._logs import Logger, LogRecord
+from opentelemetry.instrumentation.google_generativeai._logs_compat import Logger, LogRecord
 from opentelemetry.instrumentation.google_generativeai.event_models import (
     ChoiceEvent,
     MessageEvent,

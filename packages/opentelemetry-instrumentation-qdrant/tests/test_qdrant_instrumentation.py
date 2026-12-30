@@ -1,6 +1,7 @@
 import pytest
 from qdrant_client import QdrantClient, models
 from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.trace.status import StatusCode
 
 
 # This fixture returns an empty in-memroy QdrantClient instance for each test
@@ -39,6 +40,7 @@ def test_qdrant_upsert(exporter, qdrant):
 
     spans = exporter.get_finished_spans()
     span = next(span for span in spans if span.name == "qdrant.upsert")
+    assert span.status.status_code == StatusCode.UNSET
 
     assert (
         span.attributes.get(SpanAttributes.QDRANT_UPSERT_COLLECTION_NAME)

@@ -5,6 +5,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.trace.status import StatusCode
 
 
 TOOLS = [
@@ -53,6 +54,7 @@ def test_cohere_chat_legacy(
 
     spans = span_exporter.get_finished_spans()
     cohere_span = spans[0]
+    assert cohere_span.status.status_code == StatusCode.UNSET
     assert cohere_span.name == "cohere.chat"
     assert cohere_span.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == "Cohere"
     assert cohere_span.attributes.get(SpanAttributes.LLM_REQUEST_TYPE) == "chat"
@@ -183,6 +185,7 @@ def test_cohere_v2_chat_legacy_with_streaming(
 
     spans = span_exporter.get_finished_spans()
     cohere_span = spans[0]
+    assert cohere_span.status.status_code == StatusCode.UNSET
     assert cohere_span.name == "cohere.chat"
     assert cohere_span.attributes.get(SpanAttributes.LLM_SYSTEM) == "Cohere"
     assert cohere_span.attributes.get(SpanAttributes.LLM_REQUEST_TYPE) == "chat"

@@ -2,7 +2,7 @@ import logging
 import time
 from typing import Optional
 
-from opentelemetry._logs import Logger
+from opentelemetry.instrumentation.anthropic._logs_compat import Logger
 from opentelemetry.instrumentation.anthropic.config import Config
 from opentelemetry.instrumentation.anthropic.event_emitter import (
     emit_streaming_response_events,
@@ -314,7 +314,6 @@ class AnthropicStream(ObjectProxy):
         _handle_streaming_response(self._span, self._event_logger, self._complete_response)
 
         if self._span.is_recording():
-            self._span.set_status(Status(StatusCode.OK))
             self._span.end()
 
         self._instrumentation_completed = True
@@ -450,7 +449,6 @@ class AnthropicAsyncStream(ObjectProxy):
         _handle_streaming_response(self._span, self._event_logger, self._complete_response)
 
         if self._span.is_recording():
-            self._span.set_status(Status(StatusCode.OK))
             self._span.end()
 
         self._instrumentation_completed = True

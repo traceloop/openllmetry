@@ -15,6 +15,7 @@ from opentelemetry.instrumentation.mistralai import (
     _set_model_response_attributes,
 )
 from opentelemetry.semconv_ai import LLMRequestTypeValues, SpanAttributes
+from opentelemetry.trace.status import StatusCode
 
 
 @pytest.mark.vcr
@@ -30,6 +31,7 @@ def test_mistralai_chat_legacy(
 
     spans = span_exporter.get_finished_spans()
     mistral_span = spans[0]
+    assert mistral_span.status.status_code == StatusCode.UNSET
     assert mistral_span.name == "mistralai.chat"
     assert mistral_span.attributes.get(f"{GenAIAttributes.GEN_AI_SYSTEM}") == "MistralAI"
     assert mistral_span.attributes.get(f"{SpanAttributes.LLM_REQUEST_TYPE}") == "chat"

@@ -7,7 +7,7 @@ import warnings
 from typing import Callable, Collection, Optional
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.anthropic._logs_compat import Logger, get_logger
 from opentelemetry.instrumentation.anthropic.config import Config
 from opentelemetry.instrumentation.anthropic.event_emitter import (
     emit_input_events,
@@ -678,8 +678,6 @@ def _wrap(
                 str(ex),
             )
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     span.end()
     return response
 
@@ -806,7 +804,6 @@ async def _awrap(
                 token_histogram,
                 choice_counter,
             )
-            span.set_status(Status(StatusCode.OK))
     span.end()
     return response
 

@@ -2,7 +2,7 @@ from dataclasses import asdict
 from enum import Enum
 from typing import Union
 
-from opentelemetry._logs import Logger, LogRecord
+from opentelemetry.instrumentation.together._logs_compat import Logger, LogRecord
 from opentelemetry.instrumentation.together.event_models import (
     CompletionEvent,
     PromptEvent,

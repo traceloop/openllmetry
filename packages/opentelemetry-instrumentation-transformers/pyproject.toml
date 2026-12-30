@@ -1,6 +1,6 @@
 [project]
 name = "opentelemetry-instrumentation-transformers"
-version = "0.64.1"
+version = "0.64.2"
 description = "OpenTelemetry transformers instrumentation"
 authors = [
   { name = "Gal Kleinman", email = "gal@traceloop.com" },
@@ -30,7 +30,7 @@ transformers = "opentelemetry.instrumentation.transformers:TransformersInstrumen
 dev = [
   "autopep8>=2.2.0,<3",
   "opentelemetry-sdk>=1.46.0,<2",
-  "pytest-sugar==1.0.0",
+  "pytest-sugar==1.1.1",
   "pytest>=9.0.3,<10",
   "ruff>=0.4.0",
   "transformers>=5.10.0,<6",

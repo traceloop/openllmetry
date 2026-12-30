@@ -4,7 +4,7 @@ import logging
 from typing import Collection, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.cohere._logs_compat import Logger, get_logger
 from opentelemetry.instrumentation.cohere.config import Config
 from opentelemetry.instrumentation.cohere.event_emitter import (
     emit_input_event,

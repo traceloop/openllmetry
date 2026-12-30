@@ -5,7 +5,7 @@ import logging
 from typing import Collection, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.mistralai._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.mistralai.config import Config
 from opentelemetry.instrumentation.mistralai.event_emitter import emit_event
@@ -609,9 +609,6 @@ def _wrap(
 
         _handle_response(span, event_logger, llm_request_type, response)
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
-
     span.end()
     return response
 
@@ -665,9 +662,6 @@ async def _awrap(
             )
 
         _handle_response(span, event_logger, llm_request_type, response)
-
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
 
     span.end()
     return response
