@@ -152,14 +152,28 @@ def handle_streaming_response(span, event_logger, llm_model, response, token_usa
         span.set_status(Status(StatusCode.OK))
 
 
+@dont_throw
+def _get_chunk_text(chunk):
+    """Text of a streamed chunk, or "" if it has none.
+
+    `chunk.text` raises unless the chunk is a single text part, so it fails for
+    function calls and for responses blocked by the safety filters.
+    """
+    try:
+        return str(chunk.text)
+    except (AttributeError, ValueError):
+        candidates = getattr(chunk, "candidates", None)
+        parts = candidates[0].content.parts if candidates else []
+        return "".join(getattr(part, "text", "") for part in parts)
+
+
 def _build_from_streaming_response(span, event_logger, response, llm_model):
     complete_response = ""
     token_usage = None
     for item in response:
         item_to_yield = item
-        complete_response += str(item.text)
-        if item.usage_metadata:
-            token_usage = item.usage_metadata
+        complete_response += _get_chunk_text(item) or ""
+        token_usage = getattr(item, "usage_metadata", None) or token_usage
 
         yield item_to_yield
 
@@ -176,9 +190,8 @@ async def _abuild_from_streaming_response(span, event_logger, response, llm_mode
     token_usage = None
     async for item in response:
         item_to_yield = item
-        complete_response += str(item.text)
-        if item.usage_metadata:
-            token_usage = item.usage_metadata
+        complete_response += _get_chunk_text(item) or ""
+        token_usage = getattr(item, "usage_metadata", None) or token_usage
 
         yield item_to_yield
 
