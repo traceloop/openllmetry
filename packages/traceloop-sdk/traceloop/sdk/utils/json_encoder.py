@@ -12,36 +12,21 @@ class JSONEncoder(json.JSONEncoder):
         if dataclasses.is_dataclass(o):
             return dataclasses.asdict(o)
 
-        for name in ("to_json", "model_dump"):
+        for name in ("to_json", "model_dump", "dict", "json"):
             method = getattr(o, name, None)
-            if callable(method) and not inspect.iscoroutinefunction(method):
-                result = method()
+            if not callable(method) or inspect.iscoroutinefunction(method):
+                continue
+            result = method()
+            if inspect.iscoroutine(result):
                 # A synchronous wrapper can return a coroutine owned by the caller.
-                if not inspect.iscoroutine(result):
+                continue
+            if name == "json" and isinstance(result, str):
+                # .json() returns a JSON string; parse to avoid double-encoding.
+                try:
+                    return json.loads(result)
+                except (ValueError, TypeError):
                     return result
-
-        if hasattr(o, "dict"):
-            dict_method = o.dict
-            if callable(dict_method) and not inspect.iscoroutinefunction(dict_method):
-                result = dict_method()
-                if not inspect.iscoroutine(result):
-                    return result
-                result.close()
-
-        if hasattr(o, "json"):
-            json_method = o.json
-            if callable(json_method) and not inspect.iscoroutinefunction(json_method):
-                result = json_method()
-                if inspect.iscoroutine(result):
-                    result.close()
-                elif isinstance(result, str):
-                    # .json() returns a JSON string; parse to avoid double-encoding.
-                    try:
-                        return json.loads(result)
-                    except (ValueError, TypeError):
-                        return result
-                else:
-                    return result
+            return result
 
         if hasattr(o, "__class__"):
             return o.__class__.__name__

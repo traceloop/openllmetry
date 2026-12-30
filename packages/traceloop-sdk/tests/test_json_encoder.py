@@ -108,9 +108,10 @@ def test_async_serializer_falls_back_to_sync_method(method_name):
 
 
 @pytest.mark.parametrize("method_name", ["to_json", "model_dump"])
+@pytest.mark.parametrize("fallback", [None, "dict", "json"])
 @pytest.mark.parametrize("started", [False, True])
 @pytest.mark.asyncio
-async def test_serializer_does_not_close_application_coroutine(method_name, started):
+async def test_serializer_does_not_close_application_coroutine(method_name, fallback, started):
     class Model:
         pass
 
@@ -124,6 +125,8 @@ async def test_serializer_does_not_close_application_coroutine(method_name, star
     if started:
         await asyncio.sleep(0)
     setattr(value, method_name, lambda: pending)
+    if fallback:
+        setattr(value, fallback, lambda: pending)
     encoded = json.dumps(value, cls=JSONEncoder)
     assert await task == 42
     assert encoded == '"Model"'
