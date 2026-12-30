@@ -19,53 +19,82 @@ DEFAULT_MESSAGE = {
 
 
 @dont_throw
+def _record_chunk_event(span):
+    span.add_event(name=f"{SpanAttributes.LLM_CONTENT_COMPLETION_CHUNK}")
+
+
+@dont_throw
+def _extract_v1_stream_end_response(item):
+    if getattr(item, "event_type", None) == "stream-end" and hasattr(item, "response"):
+        return item.response
+    return None
+
+
+@dont_throw
+def _record_v2_stream_item(item, current_content_item, current_tool_call_item, final_response):
+    _accumulate_stream_item(item, current_content_item, current_tool_call_item, final_response)
+
+
+@dont_throw
+def _finalize_v1_stream(span, event_logger, llm_request_type, final_response):
+    set_span_response_attributes(span, final_response)
+    if should_emit_events():
+        emit_response_events(event_logger, llm_request_type, final_response)
+    elif should_send_prompts():
+        _set_span_chat_response(span, final_response)
+
+
+@dont_throw
+def _finalize_v2_stream(span, event_logger, llm_request_type, final_response):
+    set_span_response_attributes(span, final_response)
+    if should_emit_events():
+        emit_response_events(event_logger, llm_request_type, final_response)
+    elif should_send_prompts():
+        _set_span_chat_response(span, final_response)
+
+    if final_response.get("error"):
+        span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
+        span.record_exception(final_response.get("error"))
+
+
 def process_chat_v1_streaming_response(span, event_logger, llm_request_type, response):
     # This naive version assumes we've always successfully streamed till the end
     # and have received a StreamEndChatResponse, which includes the full response
     final_response = None
     try:
         for item in response:
-            span.add_event(name=f"{SpanAttributes.LLM_CONTENT_COMPLETION_CHUNK}")
+            _record_chunk_event(span)
 
-            item_to_yield = item
-            if getattr(item, "event_type", None) == "stream-end" and hasattr(item, "response"):
-                final_response = item.response
+            stream_end_response = _extract_v1_stream_end_response(item)
+            if stream_end_response is not None:
+                final_response = stream_end_response
 
-            yield item_to_yield
+            yield item
 
-        set_span_response_attributes(span, final_response)
-        if should_emit_events():
-            emit_response_events(event_logger, llm_request_type, final_response)
-        elif should_send_prompts():
-            _set_span_chat_response(span, final_response)
+        _finalize_v1_stream(span, event_logger, llm_request_type, final_response)
     finally:
         span.end()
 
 
-@dont_throw
 async def aprocess_chat_v1_streaming_response(span, event_logger, llm_request_type, response):
     # This naive version assumes we've always successfully streamed till the end
     # and have received a StreamEndChatResponse, which includes the full response
     final_response = None
     try:
         async for item in response:
-            span.add_event(name=f"{SpanAttributes.LLM_CONTENT_COMPLETION_CHUNK}")
+            _record_chunk_event(span)
 
-            item_to_yield = item
-            if getattr(item, "event_type", None) == "stream-end" and hasattr(item, "response"):
-                final_response = item.response
+            stream_end_response = _extract_v1_stream_end_response(item)
+            if stream_end_response is not None:
+                final_response = stream_end_response
 
-            yield item_to_yield
-        set_span_response_attributes(span, final_response)
-        if should_emit_events():
-            emit_response_events(event_logger, llm_request_type, final_response)
-        elif should_send_prompts():
-            _set_span_chat_response(span, final_response)
+            yield item
+
+        _finalize_v1_stream(span, event_logger, llm_request_type, final_response)
     finally:
         span.end()
 
 
-@dont_throw
 def process_chat_v2_streaming_response(span, event_logger, llm_request_type, response):
     final_response = {
         "finish_reason": None,
@@ -82,28 +111,15 @@ def process_chat_v2_streaming_response(span, event_logger, llm_request_type, res
     }
     try:
         for item in response:
-            span.add_event(name=f"{SpanAttributes.LLM_CONTENT_COMPLETION_CHUNK}")
-            item_to_yield = item
-            try:
-                _accumulate_stream_item(item, current_content_item, current_tool_call_item, final_response)
-            except Exception:
-                pass
-            yield item_to_yield
+            _record_chunk_event(span)
+            _record_v2_stream_item(item, current_content_item, current_tool_call_item, final_response)
+            yield item
 
-        set_span_response_attributes(span, final_response)
-        if should_emit_events():
-            emit_response_events(event_logger, llm_request_type, final_response)
-        elif should_send_prompts():
-            _set_span_chat_response(span, final_response)
-
-        if final_response.get("error"):
-            span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
-            span.record_exception(final_response.get("error"))
+        _finalize_v2_stream(span, event_logger, llm_request_type, final_response)
     finally:
         span.end()
 
 
-@dont_throw
 async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_type, response):
     final_response = {
         "finish_reason": None,
@@ -118,24 +134,14 @@ async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_ty
         "type": "function",
         "function": {"name": "", "arguments": "", "description": ""},
     }
-    async for item in response:
-        span.add_event(name=f"{SpanAttributes.LLM_CONTENT_COMPLETION_CHUNK}")
-        item_to_yield = item
-        try:
-            _accumulate_stream_item(item, current_content_item, current_tool_call_item, final_response)
-        except Exception:
-            pass
-        yield item_to_yield
+    try:
+        async for item in response:
+            _record_chunk_event(span)
+            _record_v2_stream_item(item, current_content_item, current_tool_call_item, final_response)
+            yield item
 
-    set_span_response_attributes(span, final_response)
-    if should_emit_events():
-        emit_response_events(event_logger, llm_request_type, final_response)
-    elif should_send_prompts():
-        _set_span_chat_response(span, final_response)
-    if final_response.get("error"):
-        span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
-        span.record_exception(final_response.get("error"))
-    else:
+        _finalize_v2_stream(span, event_logger, llm_request_type, final_response)
+    finally:
         span.end()
 
 
