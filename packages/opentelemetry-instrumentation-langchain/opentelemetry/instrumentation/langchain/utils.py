@@ -12,6 +12,11 @@ from opentelemetry.instrumentation.langchain.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.exception_attributes import (
+    EXCEPTION_MESSAGE,
+    EXCEPTION_STACKTRACE,
+)
+from opentelemetry.trace import Span, Status, StatusCode
 from pydantic import BaseModel
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
@@ -50,6 +55,29 @@ def should_send_prompts():
     return (
         os.getenv(TRACELOOP_TRACE_CONTENT) or "true"
     ).lower() == "true" or context_api.get_value("override_enable_content_tracing")
+
+
+def record_error(span: Span, error: BaseException) -> None:
+    """
+    Mark a span as failed, leaving out the error's text when content tracing is off.
+
+    An error message often repeats the input it failed on. It also shows up in the
+    stack trace: in the last line, and in the source line of the raise statement. So
+    when content is off, only the file, line and function of each frame are recorded.
+    """
+    if should_send_prompts():
+        span.set_status(Status(StatusCode.ERROR, str(error)))
+        span.record_exception(error)
+        return
+
+    frames = "\n".join(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(error.__traceback__)
+    )
+    span.set_status(Status(StatusCode.ERROR))
+    span.record_exception(
+        error, attributes={EXCEPTION_MESSAGE: "", EXCEPTION_STACKTRACE: frames}
+    )
 
 
 def dont_throw(func):
