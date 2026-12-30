@@ -351,7 +351,13 @@ def entity_method(
     name: Optional[str] = None,
     version: Optional[int] = None,
     tlp_span_kind: Optional[TraceloopSpanKindValues] = TraceloopSpanKindValues.TASK,
+    *,
+    _is_classmethod: bool = False,
 ) -> Callable[[F], F]:
+    def record_input(span, args, kwargs):
+        # The implicit class was never part of a bound class method's trace input.
+        _handle_span_input(span, args[1:] if _is_classmethod else args, kwargs, cls=JSONEncoder)
+
     def decorate(fn: F) -> F:
         is_async = _is_async_method(fn)
         entity_name = name or fn.__qualname__
@@ -368,7 +374,7 @@ def entity_method(
                     span, ctx, ctx_tokens = _setup_span(
                         entity_name, tlp_span_kind, version
                     )
-                    _handle_span_input(span, args, kwargs, cls=JSONEncoder)
+                    record_input(span, args, kwargs)
                     # Restore the caller's context now; _ahandle_generator attaches
                     # the entity context only while each step runs.
                     gen_ctx = context_api.get_current()
@@ -402,7 +408,7 @@ def entity_method(
                     span, ctx, ctx_tokens = _setup_span(
                         entity_name, tlp_span_kind, version
                     )
-                    _handle_span_input(span, args, kwargs, cls=JSONEncoder)
+                    record_input(span, args, kwargs)
                     try:
                         res = await fn(*args, **kwargs)
                         _handle_span_output(span, res, cls=JSONEncoder)
@@ -423,7 +429,7 @@ def entity_method(
                     return fn(*args, **kwargs)
 
                 span, ctx, ctx_tokens = _setup_span(entity_name, tlp_span_kind, version)
-                _handle_span_input(span, args, kwargs, cls=JSONEncoder)
+                record_input(span, args, kwargs)
                 try:
                     res = fn(*args, **kwargs)
                 except Exception as e:
@@ -458,14 +464,32 @@ def entity_class(
 ):
     def decorator(cls):
         task_name = name if name else camel_to_snake(cls.__qualname__)
-        method = getattr(cls, method_name)
-        setattr(
-            cls,
-            method_name,
-            entity_method(name=task_name, version=version, tlp_span_kind=tlp_span_kind)(
-                method
-            ),
+        # Only rebuild built-in descriptors from the class hierarchy. Metaclass
+        # methods and custom descriptors need their own binding behavior.
+        descriptor = next(
+            (vars(base)[method_name] for base in cls.__mro__ if method_name in vars(base)),
+            None,
         )
+        descriptor_type = type(descriptor)
+        resolved = getattr(cls, method_name)
+        # A nested descriptor can supply its own binding instead of a bound method.
+        is_classmethod = (
+            descriptor_type is classmethod
+            and inspect.ismethod(resolved)
+            and resolved.__self__ is cls
+            and resolved.__func__ is descriptor.__func__
+        )
+        wrap = entity_method(
+            name=task_name,
+            version=version,
+            tlp_span_kind=tlp_span_kind,
+            _is_classmethod=is_classmethod,
+        )
+        if descriptor_type is staticmethod or is_classmethod:
+            method = descriptor_type(wrap(descriptor.__func__))
+        else:
+            method = wrap(resolved)
+        setattr(cls, method_name, method)
         return cls
 
     return decorator
