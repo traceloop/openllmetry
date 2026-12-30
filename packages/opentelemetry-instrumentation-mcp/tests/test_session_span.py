@@ -9,9 +9,11 @@ import contextlib
 import logging
 
 import pytest
-from opentelemetry import trace
+from opentelemetry import context, trace
 from opentelemetry.instrumentation.mcp import McpInstrumentor
 from opentelemetry.instrumentation.mcp.utils import Config
+from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
+from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
 from opentelemetry.trace import StatusCode
 
 # Cancellation is not an error (open-telemetry/opentelemetry-python#4484), but
@@ -477,3 +479,29 @@ async def test_real_fastmcp_concurrent_tasks_share_one_client(span_exporter, cap
     )
     assert leaked == [False, False]
     assert not trace.get_current_span().is_recording()
+
+
+@pytest.mark.parametrize("key", [_SUPPRESS_INSTRUMENTATION_KEY, SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY])
+@pytest.mark.parametrize("separate_tasks", [False, True])
+async def test_suppressed_entry_preserves_finished_tasks_span(span_exporter, tracer_provider, key, separate_tasks):
+    instrumentor = McpInstrumentor()
+    tracer = tracer_provider.get_tracer(__name__)
+    client = _Client()
+    await asyncio.create_task(_enter(instrumentor, tracer, client))
+    try:
+        token = context.attach(context.set_value(key, True))
+        try:
+            if separate_tasks:
+                await asyncio.create_task(_enter(instrumentor, tracer, client))
+            else:
+                await _enter(instrumentor, tracer, client)
+        finally:
+            context.detach(token)
+        if separate_tasks:
+            await asyncio.create_task(_exit(instrumentor, tracer, client))
+        else:
+            await _exit(instrumentor, tracer, client)
+        assert not _session_spans(span_exporter)
+    finally:
+        await _exit(instrumentor, tracer, client)
+    assert len(_session_spans(span_exporter)) == 1

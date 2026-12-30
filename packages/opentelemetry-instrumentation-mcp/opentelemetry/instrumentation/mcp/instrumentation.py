@@ -8,11 +8,15 @@ import weakref
 
 from opentelemetry import context, propagate
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
-from opentelemetry.instrumentation.utils import unwrap
+from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY, unwrap
 from opentelemetry.trace import get_tracer, Tracer
 from wrapt import ObjectProxy, register_post_import_hook, wrap_function_wrapper
 from opentelemetry.trace.status import Status, StatusCode
-from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
+from opentelemetry.semconv_ai import (
+    SpanAttributes,
+    SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
+    TraceloopSpanKindValues,
+)
 
 from opentelemetry.instrumentation.mcp.version import __version__
 from opentelemetry.instrumentation.mcp.utils import (
@@ -36,9 +40,16 @@ _instruments = ("mcp >= 1.6.0",)
 logger = logging.getLogger(__name__)
 
 
+def _is_suppressed() -> bool:
+    return bool(
+        context.get_value(_SUPPRESS_INSTRUMENTATION_KEY)
+        or context.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY)
+    )
+
+
 @dataclass
 class _SessionEntry:
-    """One task's open `mcp.client.session` span on a FastMCP client.
+    """One task's FastMCP session, with no span for suppressed entries.
 
     FastMCP's Client is reentrant: nested `async with client` reuses one
     session, so only the outermost entry owns the span and `depth` counts
@@ -70,7 +81,9 @@ def _finished_task_entry(sessions):
     __aexit__ need not: pytest-asyncio runs a fixture's setup and teardown in
     separate tasks. The enter's task is then done by the time of the exit.
     """
-    for key, entry in sessions.items():
+    # A separate teardown task may have to unwind several completed
+    # setup tasks. Match the most recent entry first, like nested exits.
+    for key, entry in reversed(sessions.items()):
         if key is not None and key.done():
             return key, entry
     return None, None
@@ -241,6 +254,11 @@ class McpInstrumentor(BaseInstrumentor):
         # would hand the MCP SDK a None in place of its CallToolResult and break
         # the traced call. Only the instrumentation's own work is guarded.
         async def traced_method(wrapped, instance, args, kwargs):
+            # Other instrumentations return to the wrapped call when either
+            # suppression key is set; do the same so no span is opened and no
+            # trace context is injected into the outgoing request.
+            if _is_suppressed():
+                return await wrapped(*args, **kwargs)
             method = None
             params = None
             # The MCP SDK passes a ClientRequest positionally; fastmcp 3 passes
@@ -282,6 +300,15 @@ class McpInstrumentor(BaseInstrumentor):
                     # so it must not count as an open entry.
                     entry.depth -= 1
                     raise
+
+            # Keep nested enters balanced above so their exit cannot end an
+            # existing outer span. Suppression prevents starting a new one.
+            if _is_suppressed():
+                result = await wrapped(*args, **kwargs)
+                # Record successful entry even without a span. Otherwise its
+                # exit could claim a finished task's still-open session.
+                _client_sessions.setdefault(instance, {})[key] = _SessionEntry(None, None)
+                return result
 
             # Open a root span for the MCP client session and make it current.
             # Guarded, because all of it is this instrumentation's own work: if
@@ -347,6 +374,11 @@ class McpInstrumentor(BaseInstrumentor):
                 # Entered in a task that has since finished, or not at all (the
                 # span failed to open): then there is no span of ours to end.
                 key, entry = _finished_task_entry(sessions)
+            if entry is not None and entry.span is None:
+                entry.depth -= 1
+                if entry.depth == 0:
+                    sessions.pop(key, None)
+                return await wrapped(*args, **kwargs)
             try:
                 # Call the original method first. Its failure reaches the caller:
                 # swallowing it would report a clean teardown for a dead transport.
@@ -762,6 +794,9 @@ class InstrumentedStreamWriter(ObjectProxy):  # type: ignore
         return await self.__wrapped__.__aexit__(exc_type, exc_value, traceback)
 
     async def send(self, item: Any) -> Any:
+        if _is_suppressed():
+            return await self.__wrapped__.send(item)
+
         from mcp.types import JSONRPCMessage, JSONRPCRequest
 
         # All span work happens up front, inside the guard: a failure costs the
