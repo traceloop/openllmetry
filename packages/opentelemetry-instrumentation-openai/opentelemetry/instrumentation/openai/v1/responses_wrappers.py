@@ -738,17 +738,22 @@ def responses_get_or_create_wrapper(
                 parsed_response_output_text = parsed_response.output[0].content[0].text
             except Exception:
                 pass
+        # A response has all of its output so far, so it replaces what an earlier poll stored.
+        # One without output (queued, failed) keeps it.
+        output_blocks = {block.id: block for block in parsed_response.output}
+        if not output_blocks:
+            output_blocks = existing_data.get("output_blocks", {})
+            parsed_response_output_text = existing_data.get("output_text", parsed_response_output_text)
         traced_data = TracedData(
             start_time=existing_data.get("start_time", start_time),
             response_id=parsed_response.id,
             input=process_input(existing_data.get("input", non_sentinel_kwargs.get("input"))),
             instructions=existing_data.get("instructions", non_sentinel_kwargs.get("instructions")),
             tools=merged_tools,
-            output_blocks={block.id: block for block in parsed_response.output}
-            | existing_data.get("output_blocks", {}),
+            output_blocks=output_blocks,
             # A queued background create stores usage=None, so take the polled usage then.
             usage=existing_data.get("usage") or parsed_response.usage,
-            output_text=existing_data.get("output_text", parsed_response_output_text),
+            output_text=parsed_response_output_text,
             request_model=existing_data.get("request_model", non_sentinel_kwargs.get("model")),
             response_model=existing_data.get("response_model", parsed_response.model),
             # Reasoning attributes
@@ -764,7 +769,8 @@ def responses_get_or_create_wrapper(
             ),
             response_reasoning_effort=non_sentinel_kwargs.get("reasoning", {}).get("effort"),
             request_service_tier=existing_data.get("request_service_tier", non_sentinel_kwargs.get("service_tier")),
-            response_service_tier=existing_data.get("response_service_tier", parsed_response.service_tier),
+            # A queued background create stores the requested tier ("auto"), so prefer the polled one.
+            response_service_tier=parsed_response.service_tier or existing_data.get("response_service_tier"),
             response_status=parsed_response.status,
             incomplete_reason=(
                 getattr(parsed_response.incomplete_details, "reason", None)
@@ -948,6 +954,12 @@ async def async_responses_get_or_create_wrapper(
                 parsed_response_output_text = parsed_response.output[0].content[0].text
             except Exception:
                 pass
+        # A response has all of its output so far, so it replaces what an earlier poll stored.
+        # One without output (queued, failed) keeps it.
+        output_blocks = {block.id: block for block in parsed_response.output}
+        if not output_blocks:
+            output_blocks = existing_data.get("output_blocks", {})
+            parsed_response_output_text = existing_data.get("output_text", parsed_response_output_text)
 
         traced_data = TracedData(
             start_time=existing_data.get("start_time", start_time),
@@ -955,11 +967,10 @@ async def async_responses_get_or_create_wrapper(
             input=process_input(existing_data.get("input", non_sentinel_kwargs.get("input"))),
             instructions=existing_data.get("instructions", non_sentinel_kwargs.get("instructions")),
             tools=merged_tools,
-            output_blocks={block.id: block for block in parsed_response.output}
-            | existing_data.get("output_blocks", {}),
+            output_blocks=output_blocks,
             # A queued background create stores usage=None, so take the polled usage then.
             usage=existing_data.get("usage") or parsed_response.usage,
-            output_text=existing_data.get("output_text", parsed_response_output_text),
+            output_text=parsed_response_output_text,
             request_model=existing_data.get("request_model", non_sentinel_kwargs.get("model")),
             response_model=existing_data.get("response_model", parsed_response.model),
             # Reasoning attributes
@@ -975,7 +986,8 @@ async def async_responses_get_or_create_wrapper(
             ),
             response_reasoning_effort=non_sentinel_kwargs.get("reasoning", {}).get("effort"),
             request_service_tier=existing_data.get("request_service_tier", non_sentinel_kwargs.get("service_tier")),
-            response_service_tier=existing_data.get("response_service_tier", parsed_response.service_tier),
+            # A queued background create stores the requested tier ("auto"), so prefer the polled one.
+            response_service_tier=parsed_response.service_tier or existing_data.get("response_service_tier"),
             response_status=parsed_response.status,
             incomplete_reason=(
                 getattr(parsed_response.incomplete_details, "reason", None)
