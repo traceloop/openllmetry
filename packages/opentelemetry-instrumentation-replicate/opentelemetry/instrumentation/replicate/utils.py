@@ -46,3 +46,18 @@ def should_emit_events() -> bool:
     """
 
     return not Config.use_legacy_attributes
+
+
+def output_content(value):
+    """Return a model output in a form spans and events can hold.
+
+    replicate>=1.0 returns file outputs as ``FileOutput`` objects, whose string form is the file URL.
+    Lists and dicts keep their shape.
+    """
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        return {key: output_content(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [output_content(item) for item in value]
+    return str(value)

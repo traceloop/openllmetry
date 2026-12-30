@@ -9,6 +9,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import LLMRequestTypeValues, SpanAttributes
+from opentelemetry.trace.status import StatusCode
 
 
 @pytest.mark.vcr
@@ -27,6 +28,7 @@ def test_ollama_chat_legacy(
 
     spans = span_exporter.get_finished_spans()
     ollama_span = spans[0]
+    assert ollama_span.status.status_code == StatusCode.UNSET
     assert ollama_span.name == "ollama.chat"
     assert ollama_span.attributes.get(f"{GenAIAttributes.GEN_AI_SYSTEM}") == "Ollama"
     assert ollama_span.attributes.get(f"{SpanAttributes.LLM_REQUEST_TYPE}") == "chat"

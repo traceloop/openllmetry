@@ -38,7 +38,6 @@ def process_chat_v1_streaming_response(span, event_logger, llm_request_type, res
             emit_response_events(event_logger, llm_request_type, final_response)
         elif should_send_prompts():
             _set_span_chat_response(span, final_response)
-        span.set_status(Status(StatusCode.OK))
     finally:
         span.end()
 
@@ -62,7 +61,6 @@ async def aprocess_chat_v1_streaming_response(span, event_logger, llm_request_ty
             emit_response_events(event_logger, llm_request_type, final_response)
         elif should_send_prompts():
             _set_span_chat_response(span, final_response)
-        span.set_status(Status(StatusCode.OK))
     finally:
         span.end()
 
@@ -101,8 +99,6 @@ def process_chat_v2_streaming_response(span, event_logger, llm_request_type, res
         if final_response.get("error"):
             span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
             span.record_exception(final_response.get("error"))
-        else:
-            span.set_status(Status(StatusCode.OK))
     finally:
         span.end()
 
@@ -140,7 +136,6 @@ async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_ty
         span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
         span.record_exception(final_response.get("error"))
     else:
-        span.set_status(Status(StatusCode.OK))
         span.end()
 
 

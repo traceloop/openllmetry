@@ -4,6 +4,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.trace.status import StatusCode
 
 # Skip the whole module if torch (or any other heavy backend) is absent.
 pytestmark = pytest.mark.skipif(
@@ -20,6 +21,7 @@ def test_tranformers_pipeline(
 
     spans = span_exporter.get_finished_spans()
     transformers_span = spans[0]
+    assert transformers_span.status.status_code == StatusCode.UNSET
     assert transformers_span.name == "transformers_text_generation_pipeline.call"
     assert transformers_span.attributes.get("gen_ai.system") == "gpt2"
     assert transformers_span.attributes.get("llm.request.type") == "completion"
