@@ -103,8 +103,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
             if self._processor is None:
                 self._processor = PydanticAISpanProcessor()
                 self._tracer_provider = tracer_provider
-                # Insert before exporting processors so enrichment runs before export.
-                _prepend_span_processor(tracer_provider, self._processor)
+                tracer_provider.add_span_processor(self._processor)
             else:
                 self._processor.activate()
 
@@ -129,19 +128,3 @@ class PydanticAIInstrumentor(BaseInstrumentor):
             logger.debug("Could not disable Agent.instrument_all(): %s", e)
         finally:
             self._previous_instrument_default = None
-
-
-def _prepend_span_processor(tracer_provider: object, processor: PydanticAISpanProcessor) -> None:
-    """Register ``processor`` ahead of existing processors so exporters see enriched attributes."""
-    active_processor = getattr(tracer_provider, "_active_span_processor", None)
-    processors = getattr(active_processor, "_span_processors", None) if active_processor is not None else None
-    if processors is not None:
-        lock = getattr(active_processor, "_lock", None)
-        if lock is not None:
-            with lock:
-                if processor not in active_processor._span_processors:
-                    active_processor._span_processors = (processor,) + active_processor._span_processors
-        elif processor not in processors:
-            active_processor._span_processors = (processor,) + tuple(processors)
-        return
-    tracer_provider.add_span_processor(processor)

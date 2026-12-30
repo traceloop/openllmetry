@@ -1,8 +1,12 @@
 import builtins
 import json
+from threading import Event
 
 import pytest
 from opentelemetry import context as context_api
+from opentelemetry.sdk.trace import ConcurrentMultiSpanProcessor, TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models.test import TestModel
@@ -91,6 +95,55 @@ async def test_basic_run_async(instrumentor, span_exporter):
     agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
     assert len(agent_spans) == 1
     assert agent_spans[0].attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == "Hello async!"
+
+
+def test_enrichment_precedes_concurrent_export():
+    export_finished = Event()
+
+    class SnapshottingExporter(InMemorySpanExporter):
+        def __init__(self):
+            super().__init__()
+            self.exported_attributes = []
+
+        def export(self, spans):
+            self.exported_attributes.extend(dict(span.attributes) for span in spans)
+            export_finished.set()
+            return super().export(spans)
+
+    exporter = SnapshottingExporter()
+    provider = TracerProvider(
+        active_span_processor=ConcurrentMultiSpanProcessor(num_threads=2),
+        shutdown_on_exit=False,
+    )
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=provider)
+
+    original_on_end = inst._processor.on_end
+
+    def wait_for_export(span):
+        export_finished.wait(timeout=2)
+        original_on_end(span)
+
+    inst._processor.on_end = wait_for_export
+    try:
+        Agent(TestModel(custom_output_text="Concurrent export"), name="concurrent_agent").run_sync("Hi")
+    finally:
+        inst.uninstrument()
+        provider.shutdown()
+
+    chat_exports = [
+        attributes
+        for attributes in exporter.exported_attributes
+        if attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME)
+        == GenAIAttributes.GenAiOperationNameValues.CHAT.value
+    ]
+    assert len(chat_exports) == 1
+    chat = chat_exports[0]
+    assert chat[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == (
+        chat[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS]
+        + chat[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
+    )
 
 
 @pytest.mark.asyncio

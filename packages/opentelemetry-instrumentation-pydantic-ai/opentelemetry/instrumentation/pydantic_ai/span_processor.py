@@ -4,7 +4,7 @@ from typing import Any
 
 from opentelemetry.context import Context
 from opentelemetry.instrumentation.pydantic_ai.utils import dont_throw, should_send_prompts
-from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
+from opentelemetry.sdk.trace import Span, SpanProcessor
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 
@@ -36,9 +36,9 @@ class PydanticAISpanProcessor(SpanProcessor):
     """Enriches native ``pydantic-ai`` spans with OpenLLMetry semantic conventions.
 
     Pydantic AI emits spans in attribute mode by default (``version=5`` in
-    ``pydantic-ai`` 2.x). This processor runs on ``on_end`` (after Pydantic AI has
-    populated operation, usage, and result attributes) and fills in missing
-    OpenLLMetry attributes without overwriting existing ``gen_ai.*`` values.
+    ``pydantic-ai`` 2.x). This processor enriches spans in ``_on_ending``,
+    after Pydantic AI has populated operation, usage, and result attributes
+    but before processors dispatch ``on_end`` callbacks to exporters.
     """
 
     def __init__(self) -> None:
@@ -54,7 +54,7 @@ class PydanticAISpanProcessor(SpanProcessor):
         return None
 
     @dont_throw
-    def on_end(self, span: ReadableSpan) -> None:
+    def _on_ending(self, span: Span) -> None:
         if not self._active:
             return
 
@@ -70,22 +70,13 @@ class PydanticAISpanProcessor(SpanProcessor):
         if operation is None:
             return
 
-        # OTel freezes span._attributes in Span.end() before on_end runs.
-        # Temporarily unfreeze around enrichment, matching traceloop-sdk's pattern.
-        was_immutable = getattr(attributes, "_immutable", False)
-        if was_immutable:
-            attributes._immutable = False
-        try:
-            send_prompts = should_send_prompts()
-            if operation == GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value:
-                self._enrich_invoke_agent(attributes, send_prompts)
-            elif operation == GenAIAttributes.GenAiOperationNameValues.CHAT.value:
-                self._enrich_chat(attributes)
-            elif operation == GenAIAttributes.GenAiOperationNameValues.EXECUTE_TOOL.value:
-                self._enrich_execute_tool(attributes, send_prompts)
-        finally:
-            if was_immutable:
-                attributes._immutable = True
+        send_prompts = should_send_prompts()
+        if operation == GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value:
+            self._enrich_invoke_agent(attributes, send_prompts)
+        elif operation == GenAIAttributes.GenAiOperationNameValues.CHAT.value:
+            self._enrich_chat(attributes)
+        elif operation == GenAIAttributes.GenAiOperationNameValues.EXECUTE_TOOL.value:
+            self._enrich_execute_tool(attributes, send_prompts)
 
     def _enrich_invoke_agent(self, attrs: dict[str, Any], send_prompts: bool) -> None:
         _set_if_missing(attrs, SpanAttributes.TRACELOOP_SPAN_KIND, TraceloopSpanKindValues.AGENT.value)
