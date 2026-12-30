@@ -17,19 +17,22 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from mcp.shared.message import SessionMessage
 from mcp.types import (
     AudioContent,
     CallToolResult,
     EmbeddedResource,
     ImageContent,
     JSONRPCMessage,
+    JSONRPCRequest,
     JSONRPCResponse,
     TextContent,
     TextResourceContents,
 )
+from opentelemetry import context
 from opentelemetry.instrumentation.mcp import McpInstrumentor
 from opentelemetry.instrumentation.mcp import instrumentation as instrumentation_module
-from opentelemetry.instrumentation.mcp.instrumentation import InstrumentedStreamWriter
+from opentelemetry.instrumentation.mcp.instrumentation import InstrumentedStreamReader, InstrumentedStreamWriter
 from opentelemetry.instrumentation.mcp.utils import Config, guarded_span
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
@@ -531,6 +534,37 @@ async def test_instrumentation_failure_is_logged_above_debug(broken_tracer, capl
     assert returned is result
     assert "tracer exploded" in caplog.text
     assert any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_reader_keeps_messages_and_transport_error_after_extraction_fails(monkeypatch, wrapped):
+    key = context.create_key("test_request")
+
+    def extract(meta):
+        if meta["id"] == 1:
+            raise ValueError("propagator failed")
+        return context.set_value(key, meta["id"])
+
+    monkeypatch.setattr(instrumentation_module.propagate, "extract", extract)
+    requests = [
+        JSONRPCMessage(root=JSONRPCRequest(jsonrpc="2.0", id=i, method="ping", params={"_meta": {"id": i}}))
+        for i in (1, 2)
+    ]
+    if wrapped:
+        requests = [SessionMessage(request) for request in requests]
+
+    class Source:
+        async def __aiter__(self):
+            for request in requests:
+                yield request
+            raise OSError("transport closed")
+
+    seen = []
+    with pytest.raises(OSError, match="transport closed"):
+        async for item in InstrumentedStreamReader(Source(), NoOpTracer()):
+            seen.append((item, context.get_value(key)))
+    assert seen == [(requests[0], None), (requests[1], 2)]
+    assert context.get_value(key) is None
 
 
 class _Sink:

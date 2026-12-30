@@ -16,7 +16,6 @@ from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 from opentelemetry.instrumentation.mcp.version import __version__
 from opentelemetry.instrumentation.mcp.utils import (
     Config,
-    dont_throw,
     field,
     guard_trace,
     guarded_span,
@@ -707,38 +706,28 @@ class InstrumentedStreamReader(ObjectProxy):  # type: ignore
     async def __aexit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> Any:
         return await self.__wrapped__.__aexit__(exc_type, exc_value, traceback)
 
-    @dont_throw
     async def __aiter__(self) -> AsyncGenerator[Any, None]:
-        from mcp.types import JSONRPCMessage, JSONRPCRequest
+        from mcp.types import JSONRPCRequest
 
         async for item in self.__wrapped__:
-            # Handle different item types based on what's available
-            request = None
-            if hasattr(item, "message") and hasattr(item.message, "root"):
-                request = item.message.root
-            elif type(item) is JSONRPCMessage:
-                request = cast(JSONRPCMessage, item).root
-            elif hasattr(item, "root"):
-                request = item.root
-            else:
-                yield item
-                continue
+            # Guard each extraction, not iteration: a bad carrier must not
+            # drop a message, and a transport failure must reach the caller.
+            restore = None
+            with guard_trace(logger, "InstrumentedStreamReader extract"):
+                request = getattr(getattr(item, "message", None), "root", None)
+                if request is None:
+                    request = getattr(item, "root", None)
+                if isinstance(request, JSONRPCRequest) and request.params:
+                    meta = request.params.get("_meta")
+                    if meta:
+                        restore = context.attach(propagate.extract(meta))
 
-            if not isinstance(request, JSONRPCRequest):
+            try:
                 yield item
-                continue
-
-            if request.params:
-                meta = request.params.get("_meta")
-                if meta:
-                    ctx = propagate.extract(meta)
-                    restore = context.attach(ctx)
-                    try:
-                        yield item
-                        continue
-                    finally:
+            finally:
+                if restore is not None:
+                    with guard_trace(logger, "InstrumentedStreamReader detach"):
                         context.detach(restore)
-            yield item
 
 
 class InstrumentedStreamWriter(ObjectProxy):  # type: ignore
