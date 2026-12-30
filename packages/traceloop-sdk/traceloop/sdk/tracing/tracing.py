@@ -140,8 +140,20 @@ class TracerWrapper(object):
                     original_on_end = obj.__spans_processor.on_end
 
                     def wrapped_on_end(span):
-                        # Call the custom on_end first
-                        span_postprocess_callback(span)
+                        # OTel freezes a span's attributes (sets `_immutable`) in
+                        # Span.end() before on_end runs, so the postprocess callback
+                        # can't modify them. Temporarily unfreeze around the callback
+                        # so it can redact/mutate attributes, then restore the flag.
+                        attributes = getattr(span, "_attributes", None)
+                        was_immutable = getattr(attributes, "_immutable", False)
+                        if was_immutable:
+                            attributes._immutable = False
+                        try:
+                            # Call the custom on_end first
+                            span_postprocess_callback(span)
+                        finally:
+                            if was_immutable:
+                                attributes._immutable = True
                         # Then call the original to ensure normal processing
                         original_on_end(span)
 
@@ -248,15 +260,26 @@ def _set_association_properties_attributes(span, properties: dict) -> None:
         )
 
 
-def set_workflow_name(workflow_name: str) -> None:
-    attach(set_value("workflow_name", workflow_name))
+def set_workflow_name(workflow_name: str) -> object:
+    """Attach the workflow name to the context and return the detach token.
+
+    The token must be passed to ``context_api.detach`` when the decorated entity
+    finishes (see ``_cleanup_span`` in decorators/base.py), otherwise the value
+    leaks onto every span that starts later in the same trace. Callers that
+    ignore the return value still work, but their value will leak.
+    """
+    return attach(set_value("workflow_name", workflow_name))
 
 
-def set_agent_name(agent_name: str) -> None:
-    attach(set_value("agent_name", agent_name))
+def set_agent_name(agent_name: str) -> object:
+    """Attach the agent name to the context and return the detach token.
+
+    See :func:`set_workflow_name` for why the token must be detached.
+    """
+    return attach(set_value("agent_name", agent_name))
 
 
-def set_conversation_id(conversation_id: str) -> None:
+def set_conversation_id(conversation_id: str) -> object:
     """
     Set the conversation ID for the current context.
 
@@ -265,12 +288,19 @@ def set_conversation_id(conversation_id: str) -> None:
 
     Args:
         conversation_id: Unique identifier for the conversation/session
+
+    Returns:
+        The detach token for the attached context.
     """
-    attach(set_value("conversation_id", conversation_id))
+    return attach(set_value("conversation_id", conversation_id))
 
 
-def set_entity_path(entity_path: str) -> None:
-    attach(set_value("entity_path", entity_path))
+def set_entity_path(entity_path: str) -> object:
+    """Attach the entity path to the context and return the detach token.
+
+    See :func:`set_workflow_name` for why the token must be detached.
+    """
+    return attach(set_value("entity_path", entity_path))
 
 
 def get_chained_entity_path(entity_name: str) -> str:
@@ -536,6 +566,9 @@ def init_instrumentations(
         elif instrument == Instruments.LANGCHAIN:
             if init_langchain_instrumentor(use_attributes):
                 instrument_set = True
+        elif instrument == Instruments.LITELLM:
+            if init_litellm_instrumentor(use_attributes):
+                instrument_set = True
         elif instrument == Instruments.LLAMA_INDEX:
             if init_llama_index_instrumentor():
                 instrument_set = True
@@ -796,6 +829,23 @@ def init_mistralai_instrumentor():
     return False
 
 
+def init_litellm_instrumentor(use_attributes: bool = True):
+    try:
+        if is_package_installed("litellm"):
+            from opentelemetry.instrumentation.litellm import LiteLLMInstrumentor
+
+            instrumentor = LiteLLMInstrumentor(
+                get_common_metrics_attributes=metrics_common_attributes,
+                use_legacy_attributes=use_attributes,
+            )
+            if not instrumentor.is_instrumented_by_opentelemetry:
+                instrumentor.instrument()
+            return True
+    except Exception as e:
+        logging.error(f"Error initializing LiteLLM instrumentor: {e}")
+    return False
+
+
 def init_ollama_instrumentor():
     try:
         if is_package_installed("ollama"):
@@ -831,7 +881,10 @@ def init_together_instrumentor(use_attributes: bool = True):
         if is_package_installed("together"):
             from opentelemetry.instrumentation.together import TogetherAiInstrumentor
 
-            instrumentor = TogetherAiInstrumentor(use_attributes=use_attributes)
+            instrumentor = TogetherAiInstrumentor(
+                get_common_metrics_attributes=metrics_common_attributes,
+                use_attributes=use_attributes,
+            )
             if not instrumentor.is_instrumented_by_opentelemetry:
                 instrumentor.instrument()
             return True
@@ -1171,8 +1224,30 @@ def metrics_common_attributes():
     association_properties = get_value("association_properties")
     if association_properties is not None:
         for key, value in association_properties.items():
+            metric_value = _metric_attribute_value(value)
+            if metric_value is None:
+                logging.debug(
+                    "Dropping association property %s from metrics attributes: "
+                    "unsupported type %s",
+                    key,
+                    type(value).__name__,
+                )
+                continue
             common_attributes[
                 f"{SpanAttributes.TRACELOOP_ASSOCIATION_PROPERTIES}.{key}"
-            ] = value
+            ] = metric_value
 
     return common_attributes
+
+
+_METRIC_ATTRIBUTE_SCALAR_TYPES = (str, bool, int, float)
+
+
+def _metric_attribute_value(value):
+    """Return value as a valid, hashable metric attribute value, or None if it has none."""
+    if isinstance(value, _METRIC_ATTRIBUTE_SCALAR_TYPES):
+        return value
+    if isinstance(value, (list, tuple)) and len({type(item) for item in value}) <= 1:
+        if all(isinstance(item, _METRIC_ATTRIBUTE_SCALAR_TYPES) for item in value):
+            return tuple(value)
+    return None

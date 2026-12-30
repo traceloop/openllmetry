@@ -3,11 +3,17 @@ import asyncio
 import concurrent.futures
 import warnings
 import inspect
+import types
+from contextlib import aclosing
 from functools import wraps
 
+from opentelemetry import context as context_api
 from opentelemetry.semconv_ai import TraceloopSpanKindValues
 
 from traceloop.sdk.decorators.base import (
+    _attach_step,
+    _detach_step,
+    _safe_detach,
     entity_class,
     entity_method,
 )
@@ -29,6 +35,59 @@ __all__ = [
     "aagent",
     "atool",
 ]
+
+
+def _iterate_in_context(gen, gen_ctx):
+    """Drive a sync generator one step at a time inside its own context.
+
+    As in ``base._handle_generator``, ``gen_ctx`` is attached only while a step
+    runs, and the context at the end of a step is carried into the next one.
+    ``send()``, ``throw()`` and ``close()`` are forwarded in the same context.
+    """
+    def step(advance, *args):
+        nonlocal gen_ctx
+        token, added = _attach_step(gen_ctx)
+        try:
+            return advance(*args)
+        finally:
+            gen_ctx = _detach_step(token, added)
+
+    try:
+        item = step(next, gen)
+        while True:
+            try:
+                value = yield item
+            except GeneratorExit:
+                raise
+            except BaseException as exc:
+                item = step(gen.throw, exc)
+            else:
+                item = step(gen.send, value)
+    except StopIteration as stop:
+        return stop.value
+    finally:
+        step(gen.close)
+
+
+async def _aiterate_in_context(gen, gen_ctx):
+    """Async version of ``_iterate_in_context``, without send/throw forwarding."""
+    async def step(advance):
+        nonlocal gen_ctx
+        token, added = _attach_step(gen_ctx)
+        try:
+            return await advance()
+        finally:
+            gen_ctx = _detach_step(token, added)
+
+    try:
+        while True:
+            try:
+                item = await step(gen.__anext__)
+            except StopAsyncIteration:
+                return
+            yield item
+    finally:
+        await step(gen.aclose)
 
 
 def conversation(conversation_id: str) -> Callable[[F], F]:
@@ -54,17 +113,41 @@ def conversation(conversation_id: str) -> Callable[[F], F]:
     from traceloop.sdk.tracing.tracing import set_conversation_id
 
     def decorator(fn: F) -> F:
-        if inspect.iscoroutinefunction(fn):
+        if inspect.isasyncgenfunction(fn):
+            @wraps(fn)
+            async def async_gen_wrapper(*args, **kwargs):
+                gen_ctx = context_api.set_value("conversation_id", conversation_id)
+                async with aclosing(_aiterate_in_context(fn(*args, **kwargs), gen_ctx)) as items:
+                    async for item in items:
+                        yield item
+            return async_gen_wrapper
+        elif inspect.isgeneratorfunction(fn):
+            @wraps(fn)
+            def gen_wrapper(*args, **kwargs):
+                gen_ctx = context_api.set_value("conversation_id", conversation_id)
+                return (yield from _iterate_in_context(fn(*args, **kwargs), gen_ctx))
+            return gen_wrapper
+        elif inspect.iscoroutinefunction(fn):
             @wraps(fn)
             async def async_wrapper(*args, **kwargs):
-                set_conversation_id(conversation_id)
-                return await fn(*args, **kwargs)
+                token = set_conversation_id(conversation_id)
+                try:
+                    return await fn(*args, **kwargs)
+                finally:
+                    _safe_detach(token)
             return async_wrapper
         else:
             @wraps(fn)
             def sync_wrapper(*args, **kwargs):
-                set_conversation_id(conversation_id)
-                return fn(*args, **kwargs)
+                token = set_conversation_id(conversation_id)
+                try:
+                    res = fn(*args, **kwargs)
+                    if isinstance(res, types.GeneratorType):
+                        # @workflow returns a generator from a plain function.
+                        return _iterate_in_context(res, context_api.get_current())
+                    return res
+                finally:
+                    _safe_detach(token)
             return sync_wrapper
 
     return decorator

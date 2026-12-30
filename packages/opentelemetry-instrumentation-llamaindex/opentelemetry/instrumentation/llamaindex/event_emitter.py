@@ -8,7 +8,7 @@ from llama_index.core.instrumentation.events.llm import (
 )
 from llama_index.core.instrumentation.events.rerank import ReRankStartEvent
 
-from opentelemetry._logs import LogRecord
+from opentelemetry.instrumentation.llamaindex._logs_compat import LogRecord
 from opentelemetry.instrumentation.llamaindex.event_models import (
     ChoiceEvent,
     MessageEvent,

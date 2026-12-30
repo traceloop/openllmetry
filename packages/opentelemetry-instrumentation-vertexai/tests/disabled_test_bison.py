@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 import vertexai
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     event_attributes as EventAttributes,
 )

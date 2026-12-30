@@ -13,7 +13,6 @@ Key concepts:
 - Token usage is captured from response.done events
 """
 
-import json
 import time
 from typing import Optional
 
@@ -37,6 +36,7 @@ from opentelemetry.instrumentation.openai.shared import (
 from opentelemetry.instrumentation.openai.utils import (
     _with_tracer_wrapper,
     dont_throw,
+    json_dumps,
     should_send_prompts,
 )
 
@@ -127,7 +127,7 @@ class RealtimeEventProcessor:
                     _set_span_attribute(
                         self._state.session_span,
                         GenAIAttributes.GEN_AI_OUTPUT_TYPE,
-                        json.dumps(session.modalities),
+                        json_dumps(session.modalities),
                     )
                 if hasattr(session, "temperature") and session.temperature is not None:
                     _set_span_attribute(
@@ -237,10 +237,8 @@ class RealtimeEventProcessor:
                     _set_span_attribute(
                         span,
                         GenAIAttributes.GEN_AI_OUTPUT_MESSAGES,
-                        json.dumps(output_messages),
+                        json_dumps(output_messages),
                     )
-
-            span.set_status(Status(StatusCode.OK))
 
         span.end()
         self.reset_response_state()
@@ -260,8 +258,7 @@ class RealtimeEventProcessor:
         """Start a new response span."""
         if self._state.response_span is not None:
             if end_existing:
-                # End any existing response span with OK status
-                self._state.response_span.set_status(Status(StatusCode.OK))
+                # End any existing response span
                 self._state.response_span.end()
                 self.reset_response_state()
             else:
@@ -304,7 +301,7 @@ class RealtimeEventProcessor:
                 _set_span_attribute(
                     self._state.response_span,
                     GenAIAttributes.GEN_AI_INPUT_MESSAGES,
-                    json.dumps(input_messages),
+                    json_dumps(input_messages),
                 )
 
     def reset_response_state(self):
@@ -445,7 +442,6 @@ class RealtimeConnectionWrapper:
     def _end_session_span(self):
         """End the session span."""
         if self._state.session_span and self._state.session_span.is_recording():
-            self._state.session_span.set_status(Status(StatusCode.OK))
             self._state.session_span.end()
 
 
@@ -515,7 +511,7 @@ class RealtimeSessionWrapper:
                             session_config["temperature"],
                         )
                     if "instructions" in session_config:
-                        instructions_parts = json.dumps([
+                        instructions_parts = json_dumps([
                             {"type": "text", "content": session_config["instructions"]}
                         ])
                         _set_span_attribute(
@@ -597,11 +593,8 @@ class RealtimeResponseWrapper:
         """Wrap response.cancel to handle span cleanup."""
         result = await self._response.cancel()
 
-        # End the response span with cancellation status
+        # End the response span and mark it as cancelled
         if self._state.response_span and self._state.response_span.is_recording():
-            self._state.response_span.set_status(
-                Status(StatusCode.OK, "Response cancelled")
-            )
             self._state.response_span.set_attribute("response.cancelled", True)
             self._state.response_span.end()
             self._processor.reset_response_state()
@@ -683,8 +676,6 @@ class RealtimeConnectionManagerWrapper:
                         Status(StatusCode.ERROR, str(exc_val))
                     )
                     self._state.session_span.record_exception(exc_val)
-            elif self._state.session_span and self._state.session_span.is_recording():
-                self._state.session_span.set_status(Status(StatusCode.OK))
 
             # End the session span
             if self._state.session_span:
