@@ -757,9 +757,11 @@ def _set_imported_model_span_attributes(
         if response_body.get("usage", {}).get("prompt_tokens") is not None
         else response_body.get("prompt_token_count")
     )
-    completion_tokens = response_body.get("usage", {}).get(
-        "completion_tokens"
-    ) or response_body.get("generation_token_count")
+    completion_tokens = (
+        response_body.get("usage", {}).get("completion_tokens")
+        if response_body.get("usage", {}).get("completion_tokens") is not None
+        else response_body.get("generation_token_count")
+    )
 
     _record_usage_to_span(
         span,
