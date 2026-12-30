@@ -69,12 +69,22 @@ class PydanticAIInstrumentor(BaseInstrumentor):
             )
             return
 
+        class RunAwareInstrumentationSettings(InstrumentationSettings):
+            """Resolve native content capture against the active run policy."""
+
+            @property
+            def include_content(self) -> bool:
+                return should_send_prompts()
+
+            @include_content.setter
+            def include_content(self, value: bool) -> None:
+                self.__dict__["include_content"] = value
+
         tracer_provider = kwargs.get("tracer_provider") or trace.get_tracer_provider()
         meter_provider = kwargs.get("meter_provider")
 
         settings_kwargs: dict = {
             "tracer_provider": tracer_provider,
-            "include_content": should_send_prompts(),
         }
         sig = inspect.signature(InstrumentationSettings.__init__)
         if meter_provider is not None and "meter_provider" in sig.parameters:
@@ -82,7 +92,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
         if "event_mode" in sig.parameters:
             settings_kwargs["event_mode"] = "attributes"
 
-        settings = InstrumentationSettings(**settings_kwargs)
+        settings = RunAwareInstrumentationSettings(**settings_kwargs)
 
         if self._previous_instrument_default is None:
             self._previous_instrument_default = getattr(Agent, "_instrument_default", False)

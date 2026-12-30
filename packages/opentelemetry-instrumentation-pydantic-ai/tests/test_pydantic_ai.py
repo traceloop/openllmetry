@@ -2,6 +2,7 @@ import builtins
 import json
 
 import pytest
+from opentelemetry import context as context_api
 from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models.test import TestModel
@@ -17,6 +18,21 @@ from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 
 def _spans_by_op(spans, op_name):
     return [s for s in spans if s.attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == op_name]
+
+
+def _assert_run_content_policy(spans, prompt, completion, include_content):
+    agent_span = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)[0]
+    chat_span = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.CHAT.value)[0]
+
+    if include_content:
+        assert prompt in str(chat_span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
+        assert completion in str(chat_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
+        assert prompt in str(agent_span.attributes["pydantic_ai.all_messages"])
+        assert completion in str(agent_span.attributes["final_result"])
+    else:
+        exported_attributes = repr([dict(span.attributes) for span in spans])
+        assert prompt not in exported_attributes
+        assert completion not in exported_attributes
 
 
 @pytest.fixture
@@ -169,6 +185,45 @@ def test_no_content_capture(monkeypatch, tracer_provider, span_exporter):
     assert "secret prompt" not in str(chat_spans[0].attributes.get(GenAIAttributes.GEN_AI_INPUT_MESSAGES, ""))
     assert "secret answer" not in str(chat_spans[0].attributes.get(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, ""))
     assert "secret answer" not in str(dict(agent_spans[0].attributes))
+
+
+@pytest.mark.parametrize(("initial_content", "run_content"), [(True, False), (False, True)])
+def test_sync_run_uses_effective_content_policy(
+    monkeypatch, tracer_provider, span_exporter, initial_content, run_content
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", str(initial_content).lower())
+    prompt = "policy sync prompt"
+    completion = "policy sync completion"
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=tracer_provider)
+    token = context_api.attach(context_api.set_value("override_enable_content_tracing", run_content))
+    try:
+        Agent(TestModel(custom_output_text=completion), name="policy_sync_agent").run_sync(prompt)
+    finally:
+        context_api.detach(token)
+        inst.uninstrument()
+
+    _assert_run_content_policy(span_exporter.get_finished_spans(), prompt, completion, run_content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("initial_content", "run_content"), [(True, False), (False, True)])
+async def test_async_run_uses_effective_content_policy(
+    monkeypatch, tracer_provider, span_exporter, initial_content, run_content
+):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", str(initial_content).lower())
+    prompt = "policy async prompt"
+    completion = "policy async completion"
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=tracer_provider)
+    token = context_api.attach(context_api.set_value("override_enable_content_tracing", run_content))
+    try:
+        await Agent(TestModel(custom_output_text=completion), name="policy_async_agent").run(prompt)
+    finally:
+        context_api.detach(token)
+        inst.uninstrument()
+
+    _assert_run_content_policy(span_exporter.get_finished_spans(), prompt, completion, run_content)
 
 
 def test_idempotent_instrument(tracer_provider, span_exporter):
