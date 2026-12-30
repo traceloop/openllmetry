@@ -840,8 +840,14 @@ class ChatStream(ObjectProxy):
 
         _set_response_attributes(self._span, self._complete_response)
         if should_emit_events():
-            for choice in self._complete_response.get("choices", []):
-                emit_event(_parse_choice_event(choice))
+            with trace.use_span(
+                self._span,
+                end_on_exit=False,
+                record_exception=False,
+                set_status_on_exception=False,
+            ):
+                for choice in self._complete_response.get("choices", []):
+                    emit_event(_parse_choice_event(choice))
         else:
             if should_send_prompts():
                 _set_completions(
@@ -989,8 +995,14 @@ def _build_from_streaming_response(
 
     _set_response_attributes(span, complete_response)
     if should_emit_events():
-        for choice in complete_response.get("choices", []):
-            emit_event(_parse_choice_event(choice))
+        with trace.use_span(
+            span,
+            end_on_exit=False,
+            record_exception=False,
+            set_status_on_exception=False,
+        ):
+            for choice in complete_response.get("choices", []):
+                emit_event(_parse_choice_event(choice))
     else:
         if should_send_prompts():
             _set_completions(span, complete_response.get("choices"))
@@ -1059,8 +1071,14 @@ async def _abuild_from_streaming_response(
 
     _set_response_attributes(span, complete_response)
     if should_emit_events():
-        for choice in complete_response.get("choices", []):
-            emit_event(_parse_choice_event(choice))
+        with trace.use_span(
+            span,
+            end_on_exit=False,
+            record_exception=False,
+            set_status_on_exception=False,
+        ):
+            for choice in complete_response.get("choices", []):
+                emit_event(_parse_choice_event(choice))
     else:
         if should_send_prompts():
             _set_completions(span, complete_response.get("choices"))

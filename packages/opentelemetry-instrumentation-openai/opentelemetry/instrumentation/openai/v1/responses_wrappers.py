@@ -5,11 +5,13 @@ import threading
 import time
 from typing import Any, Optional, Union
 from collections import OrderedDict
+from collections.abc import Mapping
+from contextlib import nullcontext
 
 from openai import AsyncStream, Stream
 from openai._legacy_response import LegacyAPIResponse
 from openai._response import APIResponse, AsyncAPIResponse
-from opentelemetry import context as context_api
+from opentelemetry import context as context_api, trace
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -45,18 +47,21 @@ from opentelemetry.instrumentation.openai.utils import (
 )
 
 
+def _get_openai_not_given_types() -> tuple:
+    try:
+        from openai import NotGiven
+        return (NotGiven,)
+    except ImportError:
+        return ()
+
+
 def _get_openai_sentinel_types() -> tuple:
     """Dynamically discover OpenAI sentinel types available in this SDK version.
 
     OpenAI SDK uses sentinel objects (NOT_GIVEN, Omit) for unset optional parameters.
     These types may not exist in older SDK versions, so we discover them at runtime.
     """
-    sentinel_types = []
-    try:
-        from openai import NotGiven
-        sentinel_types.append(NotGiven)
-    except ImportError:
-        pass
+    sentinel_types = list(_get_openai_not_given_types())
     try:
         from openai import Omit
         sentinel_types.append(Omit)
@@ -65,7 +70,8 @@ def _get_openai_sentinel_types() -> tuple:
     return tuple(sentinel_types)
 
 
-# Tuple of OpenAI sentinel types for isinstance() checks (empty if none available)
+# Tuples of OpenAI sentinel types for isinstance() checks (empty if none available)
+_OPENAI_NOT_GIVEN_TYPES: tuple = _get_openai_not_given_types()
 _OPENAI_SENTINEL_TYPES: tuple = _get_openai_sentinel_types()
 
 # Conditional imports for backward compatibility
@@ -251,6 +257,26 @@ def _record_traced_data(response_id: str, traced_data: TracedData, finished: boo
         _mark_response_completed(response_id)
         responses.pop(response_id, None)
         return True
+
+
+def _mark_single_call_completed(response_id: str) -> None:
+    """Mark response_id completed unless an in-flight background entry already owns it."""
+    with _completed_response_ids_lock:
+        if response_id not in responses:
+            if response_id in _completed_response_ids:
+                _completed_response_ids.move_to_end(response_id)
+            else:
+                _mark_response_completed(response_id)
+
+
+def _store_unfinished_single_call(response_id: str, traced_data: TracedData) -> None:
+    """Store an unfinished response for follow-up retrieve() without overwriting an existing entry."""
+    with _completed_response_ids_lock:
+        if response_id in _completed_response_ids:
+            _completed_response_ids.move_to_end(response_id)
+            return
+        if response_id not in responses:
+            responses[response_id] = traced_data
 
 
 def _claim_cancelled_response(response_id: str) -> Optional[TracedData]:
@@ -591,6 +617,194 @@ def _record_metrics(
             )
 
 
+def _find_header_value(headers, target_lower: str):
+    """Return (found, value) for the last case-insensitive match in a Mapping."""
+    if not isinstance(headers, Mapping):
+        return False, None
+    found = False
+    matched_value = None
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == target_lower:
+            found = True
+            matched_value = value
+    return found, matched_value
+
+
+def _is_raw_response_call(kwargs: dict, instance=None) -> bool:
+    found, value = _find_header_value(kwargs.get("extra_headers"), "x-stainless-raw-response")
+    if found and not isinstance(value, _OPENAI_NOT_GIVEN_TYPES):
+        return bool(value) and not isinstance(value, _OPENAI_SENTINEL_TYPES)
+    client = getattr(instance, "_client", None)
+    client_headers = getattr(client, "_custom_headers", None)
+    if not isinstance(client_headers, Mapping):
+        client_headers = getattr(client, "default_headers", None)
+    found, value = _find_header_value(client_headers, "x-stainless-raw-response")
+    return found and bool(value) and not isinstance(value, _OPENAI_SENTINEL_TYPES)
+
+
+def _is_background_call(kwargs: dict) -> bool:
+    extra_body = kwargs.get("extra_body")
+    if isinstance(extra_body, Mapping) and "background" in extra_body:
+        background = extra_body["background"]
+        if not isinstance(background, _OPENAI_NOT_GIVEN_TYPES):
+            return bool(background) and not isinstance(background, _OPENAI_SENTINEL_TYPES)
+    background = kwargs.get("background")
+    return bool(background) and not isinstance(background, _OPENAI_SENTINEL_TYPES)
+
+
+def _start_active_span(tracer: Tracer, start_time: int, non_sentinel_kwargs: dict, instance) -> Optional[Span]:
+    try:
+        span = tracer.start_span(
+            SPAN_NAME, kind=SpanKind.CLIENT, start_time=start_time, context=context_api.get_current()
+        )
+    except Exception:
+        logger.debug("OpenLLMetry failed to start responses span", exc_info=True)
+        return None
+    try:
+        _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
+    except Exception:
+        logger.debug("OpenLLMetry failed to set responses request attributes", exc_info=True)
+    except BaseException:
+        try:
+            if span.is_recording():
+                span.end()
+        except Exception:
+            pass
+        raise
+    return span
+
+
+class _ActiveSpan:
+    """Manages a pre-started single-call span so it ends at most once and never leaks."""
+
+    __slots__ = ("activated", "span")
+
+    def __init__(
+        self, tracer: Tracer, start_time: int, kwargs: dict, non_sentinel_kwargs: dict, instance, is_poll: bool
+    ):
+        self.activated = (
+            not is_poll
+            and not _is_background_call(kwargs)
+            and not _is_raw_response_call(kwargs, instance)
+        )
+        self.span = (
+            _start_active_span(tracer, start_time, non_sentinel_kwargs, instance)
+            if self.activated
+            else None
+        )
+
+    def activate(self):
+        if self.span is None:
+            return nullcontext()
+        return trace.use_span(
+            self.span, end_on_exit=False, record_exception=False, set_status_on_exception=False
+        )
+
+    def hand_off(self) -> None:
+        self.span = None
+
+    def end(self) -> None:
+        span = self.span
+        self.span = None
+        if span is not None:
+            try:
+                if span.is_recording():
+                    span.end()
+            except Exception:
+                pass
+
+
+def _hand_off_stream(
+    active_span: _ActiveSpan, response, start_time: int, request_kwargs: dict, tracer: Tracer, started_here: bool
+):
+    if active_span.span is None:
+        return response
+    try:
+        stream = ResponseStream(
+            span=active_span.span,
+            response=response,
+            start_time=start_time,
+            request_kwargs=request_kwargs,
+            tracer=tracer,
+            started_here=started_here,
+        )
+    except Exception:
+        logger.debug("OpenLLMetry failed to wrap responses stream", exc_info=True)
+        return response
+    active_span.hand_off()
+    return stream
+
+
+def _finish_active_error_span(
+    active_span: _ActiveSpan,
+    token_histogram,
+    duration_histogram,
+    instance,
+    start_time: int,
+    non_sentinel_kwargs: dict,
+    traced_data: Optional[TracedData],
+    error: Exception,
+) -> None:
+    span = active_span.span
+    if span is not None:
+        try:
+            if span.is_recording():
+                span.set_attribute(ERROR_TYPE, error.__class__.__name__)
+                span.record_exception(error)
+                span.set_status(StatusCode.ERROR, str(error))
+                if traced_data:
+                    set_data_attributes(traced_data, span)
+        except Exception:
+            logger.debug("OpenLLMetry failed to record responses error span", exc_info=True)
+        finally:
+            active_span.end()
+    try:
+        _record_metrics(
+            token_histogram,
+            duration_histogram,
+            instance,
+            start_time,
+            non_sentinel_kwargs.get("model"),
+            is_streaming=bool(non_sentinel_kwargs.get("stream")),
+            error_type=error.__class__.__name__,
+        )
+    except Exception:
+        logger.debug("OpenLLMetry failed to record responses error metrics", exc_info=True)
+
+
+def _finish_active_completed_span(
+    active_span: _ActiveSpan,
+    token_histogram,
+    duration_histogram,
+    instance,
+    traced_data: TracedData,
+    *,
+    record_metrics: bool = True,
+) -> None:
+    span = active_span.span
+    if span is not None:
+        try:
+            if span.is_recording():
+                set_data_attributes(traced_data, span)
+        except Exception:
+            logger.debug("OpenLLMetry failed to set responses span attributes", exc_info=True)
+        finally:
+            active_span.end()
+    if record_metrics and traced_data.started_here:
+        try:
+            _record_metrics(
+                token_histogram,
+                duration_histogram,
+                instance,
+                int(traced_data.start_time),
+                traced_data.response_model,
+                traced_data.usage,
+                is_streaming=traced_data.is_streaming,
+            )
+        except Exception:
+            logger.debug("OpenLLMetry failed to record responses metrics", exc_info=True)
+
+
 @dont_throw
 @_with_responses_telemetry_wrapper
 def responses_get_or_create_wrapper(
@@ -604,10 +818,28 @@ def responses_get_or_create_wrapper(
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
-
+    active_span = _ActiveSpan(tracer, start_time, kwargs, non_sentinel_kwargs, instance, is_poll)
     try:
-        response = wrapped(*args, **kwargs)
+        return _responses_get_or_create_impl(
+            tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs,
+            is_poll, start_time, non_sentinel_kwargs, active_span,
+        )
+    finally:
+        active_span.end()
+
+
+def _responses_get_or_create_impl(
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs,
+    is_poll, start_time, non_sentinel_kwargs, active_span: _ActiveSpan,
+):
+    try:
+        with active_span.activate():
+            response = wrapped(*args, **kwargs)
         if isinstance(response, Stream):
+            if active_span.activated:
+                return _hand_off_stream(
+                    active_span, response, start_time, non_sentinel_kwargs, tracer, not is_poll
+                )
             # Capture current trace context to maintain trace continuity
             ctx = context_api.get_current()
             span = tracer.start_span(
@@ -627,11 +859,10 @@ def responses_get_or_create_wrapper(
                 started_here=not is_poll,
             )
     except Exception as e:
-        response_id = non_sentinel_kwargs.get("response_id")
-        existing_data = {}
-        if response_id and response_id in responses:
-            existing_data = responses[response_id].model_dump()
         try:
+            response_id = non_sentinel_kwargs.get("response_id") if is_poll else None
+            existing = responses.get(response_id) if response_id else None
+            existing_data = existing.model_dump() if existing is not None else {}
             traced_data = TracedData(
                 start_time=existing_data.get("start_time", start_time),
                 response_id=response_id or "",
@@ -670,6 +901,13 @@ def responses_get_or_create_wrapper(
             )
         except Exception:
             traced_data = None
+
+        if active_span.activated:
+            _finish_active_error_span(
+                active_span, token_histogram, duration_histogram, instance,
+                start_time, non_sentinel_kwargs, traced_data, e,
+            )
+            raise
 
         # Restore the original trace context to maintain trace continuity
         ctx = (traced_data.trace_context if traced_data and traced_data.trace_context
@@ -717,19 +955,19 @@ def responses_get_or_create_wrapper(
         # of crashing.
         return response
 
-    existing_data = responses.get(parsed_response.id)
-    if existing_data is None and _was_response_already_completed(parsed_response.id):
+    response_id = getattr(parsed_response, "id", None)
+    if not isinstance(response_id, str):
         return response
-    if existing_data is None:
-        existing_data = {}
-    else:
-        existing_data = existing_data.model_dump()
 
-    request_tools = get_tools_from_kwargs(non_sentinel_kwargs)
-
-    merged_tools = (existing_data.get("tools") or []) + request_tools
+    existing_data = responses.get(response_id) if is_poll else None
+    if is_poll and existing_data is None and _was_response_already_completed(response_id):
+        return response
 
     try:
+        existing_data = {} if existing_data is None else existing_data.model_dump()
+        request_tools = get_tools_from_kwargs(non_sentinel_kwargs)
+        merged_tools = (existing_data.get("tools") or []) + request_tools
+
         parsed_response_output_text = None
         if hasattr(parsed_response, "output_text"):
             parsed_response_output_text = parsed_response.output_text
@@ -740,7 +978,7 @@ def responses_get_or_create_wrapper(
                 pass
         traced_data = TracedData(
             start_time=existing_data.get("start_time", start_time),
-            response_id=parsed_response.id,
+            response_id=response_id,
             input=process_input(existing_data.get("input", non_sentinel_kwargs.get("input"))),
             instructions=existing_data.get("instructions", non_sentinel_kwargs.get("instructions")),
             tools=merged_tools,
@@ -778,7 +1016,20 @@ def responses_get_or_create_wrapper(
     except Exception:
         return response
 
-    if _record_traced_data(parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
+    if active_span.activated:
+        if parsed_response.status in _TERMINAL_STATUSES:
+            _mark_single_call_completed(response_id)
+            _finish_active_completed_span(
+                active_span, token_histogram, duration_histogram, instance, traced_data
+            )
+        else:
+            _store_unfinished_single_call(response_id, traced_data)
+            _finish_active_completed_span(
+                active_span, token_histogram, duration_histogram, instance, traced_data, record_metrics=False
+            )
+        return response
+
+    if _record_traced_data(response_id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
         # Restore the original trace context to maintain trace continuity
         ctx = traced_data.trace_context if traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
@@ -817,10 +1068,28 @@ async def async_responses_get_or_create_wrapper(
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
-
+    active_span = _ActiveSpan(tracer, start_time, kwargs, non_sentinel_kwargs, instance, is_poll)
     try:
-        response = await wrapped(*args, **kwargs)
+        return await _async_responses_get_or_create_impl(
+            tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs,
+            is_poll, start_time, non_sentinel_kwargs, active_span,
+        )
+    finally:
+        active_span.end()
+
+
+async def _async_responses_get_or_create_impl(
+    tracer: Tracer, token_histogram, duration_histogram, wrapped, instance, args, kwargs,
+    is_poll, start_time, non_sentinel_kwargs, active_span: _ActiveSpan,
+):
+    try:
+        with active_span.activate():
+            response = await wrapped(*args, **kwargs)
         if isinstance(response, (Stream, AsyncStream)):
+            if active_span.activated:
+                return _hand_off_stream(
+                    active_span, response, start_time, non_sentinel_kwargs, tracer, not is_poll
+                )
             # Capture current trace context to maintain trace continuity
             ctx = context_api.get_current()
             span = tracer.start_span(
@@ -840,11 +1109,10 @@ async def async_responses_get_or_create_wrapper(
                 started_here=not is_poll,
             )
     except Exception as e:
-        response_id = non_sentinel_kwargs.get("response_id")
-        existing_data = {}
-        if response_id and response_id in responses:
-            existing_data = responses[response_id].model_dump()
         try:
+            response_id = non_sentinel_kwargs.get("response_id") if is_poll else None
+            existing = responses.get(response_id) if response_id else None
+            existing_data = existing.model_dump() if existing is not None else {}
             traced_data = TracedData(
                 start_time=existing_data.get("start_time", start_time),
                 response_id=response_id or "",
@@ -879,6 +1147,13 @@ async def async_responses_get_or_create_wrapper(
             )
         except Exception:
             traced_data = None
+
+        if active_span.activated:
+            _finish_active_error_span(
+                active_span, token_histogram, duration_histogram, instance,
+                start_time, non_sentinel_kwargs, traced_data, e,
+            )
+            raise
 
         # Restore the original trace context to maintain trace continuity
         ctx = (traced_data.trace_context if traced_data and traced_data.trace_context
@@ -927,19 +1202,19 @@ async def async_responses_get_or_create_wrapper(
         # crashing. See https://github.com/traceloop/openllmetry/issues/4476.
         return response
 
-    existing_data = responses.get(parsed_response.id)
-    if existing_data is None and _was_response_already_completed(parsed_response.id):
+    response_id = getattr(parsed_response, "id", None)
+    if not isinstance(response_id, str):
         return response
-    if existing_data is None:
-        existing_data = {}
-    else:
-        existing_data = existing_data.model_dump()
 
-    request_tools = get_tools_from_kwargs(non_sentinel_kwargs)
-
-    merged_tools = (existing_data.get("tools") or []) + request_tools
+    existing_data = responses.get(response_id) if is_poll else None
+    if is_poll and existing_data is None and _was_response_already_completed(response_id):
+        return response
 
     try:
+        existing_data = {} if existing_data is None else existing_data.model_dump()
+        request_tools = get_tools_from_kwargs(non_sentinel_kwargs)
+        merged_tools = (existing_data.get("tools") or []) + request_tools
+
         parsed_response_output_text = None
         if hasattr(parsed_response, "output_text"):
             parsed_response_output_text = parsed_response.output_text
@@ -951,7 +1226,7 @@ async def async_responses_get_or_create_wrapper(
 
         traced_data = TracedData(
             start_time=existing_data.get("start_time", start_time),
-            response_id=parsed_response.id,
+            response_id=response_id,
             input=process_input(existing_data.get("input", non_sentinel_kwargs.get("input"))),
             instructions=existing_data.get("instructions", non_sentinel_kwargs.get("instructions")),
             tools=merged_tools,
@@ -989,7 +1264,20 @@ async def async_responses_get_or_create_wrapper(
     except Exception:
         return response
 
-    if _record_traced_data(parsed_response.id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
+    if active_span.activated:
+        if parsed_response.status in _TERMINAL_STATUSES:
+            _mark_single_call_completed(response_id)
+            _finish_active_completed_span(
+                active_span, token_histogram, duration_histogram, instance, traced_data
+            )
+        else:
+            _store_unfinished_single_call(response_id, traced_data)
+            _finish_active_completed_span(
+                active_span, token_histogram, duration_histogram, instance, traced_data, record_metrics=False
+            )
+        return response
+
+    if _record_traced_data(response_id, traced_data, parsed_response.status in _TERMINAL_STATUSES):
         # Restore the original trace context to maintain trace continuity
         ctx = traced_data.trace_context if traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
