@@ -9,6 +9,7 @@ from opentelemetry.instrumentation.replicate.event_models import (
 )
 from opentelemetry.instrumentation.replicate.utils import (
     dont_throw,
+    output_content,
     should_emit_events,
     should_send_prompts,
 )
@@ -42,7 +43,7 @@ def emit_choice_events(
         for i, generation in enumerate(response):
             emit_event(
                 ChoiceEvent(
-                    index=i, message={"content": generation, "role": "assistant"}
+                    index=i, message={"content": output_content(generation), "role": "assistant"}
                 ),
                 event_logger,
             )
@@ -54,15 +55,14 @@ def emit_choice_events(
             ),
             event_logger,
         )
-    # Handle replicate.stream responses built from _build_from_streaming_response
-    elif isinstance(response, str):
-        emit_event(
-            ChoiceEvent(index=0, message={"content": response, "role": "assistant"}),
-            event_logger,
-        )
+    # Handle replicate.stream responses built from _build_from_streaming_response,
+    # and single outputs such as a FileOutput from replicate.run
     else:
-        raise ValueError(
-            "It wasn't possible to emit the choice events due to an unsupported response type"
+        emit_event(
+            ChoiceEvent(
+                index=0, message={"content": output_content(response), "role": "assistant"}
+            ),
+            event_logger,
         )
 
 
