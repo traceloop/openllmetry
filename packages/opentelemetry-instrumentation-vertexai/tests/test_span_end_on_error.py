@@ -115,7 +115,7 @@ def test_response_handling_error_ends_span(tracer_provider, span_exporter):
     assert wrapper(lambda: response, object(), (), {}) is response
 
     (span,) = span_exporter.get_finished_spans()
-    assert span.status.status_code == StatusCode.OK
+    assert span.status.status_code == StatusCode.UNSET
 
 
 def test_failing_exception_logger_does_not_throw(monkeypatch):

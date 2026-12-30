@@ -3,6 +3,7 @@ import pytest
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.trace.status import StatusCode
 
 
 @pytest.mark.vcr
@@ -24,6 +25,7 @@ def test_voyageai_embed_legacy(
     spans = span_exporter.get_finished_spans()
     assert len(spans) == 1
     voyageai_span = spans[0]
+    assert voyageai_span.status.status_code == StatusCode.UNSET
     assert voyageai_span.name == "voyageai.embed"
     assert voyageai_span.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == "voyageai"
     assert voyageai_span.attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == "embeddings"

@@ -4,6 +4,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.trace.status import StatusCode
 
 
 @pytest.mark.vcr
@@ -20,6 +21,7 @@ def test_alephalpha_completion(
 
     spans = span_exporter.get_finished_spans()
     together_span = spans[0]
+    assert together_span.status.status_code == StatusCode.UNSET
     assert together_span.name == "alephalpha.completion"
     assert together_span.attributes.get("gen_ai.system") == "AlephAlpha"
     assert together_span.attributes.get("llm.request.type") == "completion"

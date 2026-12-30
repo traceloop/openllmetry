@@ -885,7 +885,6 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
         """Called when a trace ends - clean up workflow span."""
         if trace.trace_id in self._root_spans:
             workflow_span = self._root_spans[trace.trace_id]
-            workflow_span.set_status(Status(StatusCode.OK))
             workflow_span.end()
             del self._root_spans[trace.trace_id]
 
@@ -1020,8 +1019,6 @@ class OpenTelemetryTracingProcessor(TracingProcessor):
         """Set the span status, end it, and detach the context tokens attached for it."""
         if hasattr(span, "error") and span.error:
             otel_span.set_status(Status(StatusCode.ERROR, str(span.error)))
-        else:
-            otel_span.set_status(Status(StatusCode.OK))
 
         otel_span.end()
         del self._otel_spans[span]

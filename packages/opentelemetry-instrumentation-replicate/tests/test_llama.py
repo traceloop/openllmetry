@@ -5,6 +5,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.trace.status import StatusCode
 
 
 @pytest.mark.skipif(sys.version_info < (3, 9), reason="requires python3.9")
@@ -25,6 +26,7 @@ def test_replicate_llama_stream_legacy(
     assert [span.name for span in spans] == [
         "replicate.stream",
     ]
+    assert spans[0].status.status_code == StatusCode.UNSET
 
     logs = log_exporter.get_finished_logs()
     assert (

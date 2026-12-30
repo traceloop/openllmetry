@@ -148,8 +148,6 @@ def handle_streaming_response(span, event_logger, llm_model, response, token_usa
         emit_response_events(response, event_logger)
     else:
         set_response_attributes(span, llm_model, response)
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
 
 
 @dont_throw
@@ -181,7 +179,6 @@ def _build_from_streaming_response(span, event_logger, response, llm_model):
         span, event_logger, llm_model, complete_response, token_usage
     )
 
-    span.set_status(Status(StatusCode.OK))
     span.end()
 
 
@@ -197,7 +194,6 @@ async def _abuild_from_streaming_response(span, event_logger, response, llm_mode
 
     handle_streaming_response(span, event_logger, llm_model, response, token_usage)
 
-    span.set_status(Status(StatusCode.OK))
     span.end()
 
 
@@ -212,8 +208,6 @@ async def _handle_request(span, event_logger, args, kwargs, llm_model):
 
 @dont_throw
 def _handle_response(span, event_logger, response, llm_model):
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
     set_model_response_attributes(span, llm_model, response.usage_metadata)
     if should_emit_events():
         emit_response_events(response, event_logger)
