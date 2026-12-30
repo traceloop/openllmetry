@@ -49,7 +49,7 @@ def stream(request):
 
 def _assert_finished_span(span_exporter, chunks):
     (span,) = span_exporter.get_finished_spans()
-    assert span.status.status_code == StatusCode.OK
+    assert span.status.status_code == StatusCode.UNSET
     if isinstance(chunks[0], GenerationResponse) and chunks[0].candidates:
         assert span.attributes["gen_ai.usage.input_tokens"] == 3
         assert span.attributes["gen_ai.usage.output_tokens"] == 4
