@@ -41,6 +41,7 @@ from opentelemetry.instrumentation.langchain.event_models import (
 )
 from opentelemetry.instrumentation.langchain.span_utils import (
     SpanHolder,
+    _get_raw_finish_reason,
     _map_finish_reason,
     _set_span_attribute,
     extract_model_name_from_response_metadata,
@@ -1201,9 +1202,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
         """Emit the appropriate GenAI choice event for a single generation."""
         if isinstance(generation, (ChatGeneration, ChatGenerationChunk)):
             # Get finish reason
-            raw_finish_reason = None
-            if hasattr(generation, "generation_info") and generation.generation_info:
-                raw_finish_reason = generation.generation_info.get("finish_reason")
+            raw_finish_reason = _get_raw_finish_reason(generation)
             finish_reason = _map_finish_reason(raw_finish_reason) if raw_finish_reason else None
 
             # Get tool calls
@@ -1245,9 +1244,7 @@ class TraceloopCallbackHandler(BaseCallbackHandler):
                 )
         elif isinstance(generation, (Generation, GenerationChunk)):
             # Get finish reason
-            raw_finish_reason = None
-            if hasattr(generation, "generation_info") and generation.generation_info:
-                raw_finish_reason = generation.generation_info.get("finish_reason")
+            raw_finish_reason = _get_raw_finish_reason(generation)
             finish_reason = _map_finish_reason(raw_finish_reason) if raw_finish_reason else None
 
             # Emit the event

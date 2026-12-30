@@ -719,7 +719,7 @@ def test_anthropic_with_events_with_content(
     # Validate AI choice Event
     choice_event = {
         "index": 0,
-        "finish_reason": None,
+        "finish_reason": "stop",
         "message": {"content": response.content},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)  # logs[2] does not exist
@@ -770,7 +770,7 @@ def test_anthropic_with_events_with_no_content(
     # Validate AI choice Event
     choice_event = {
         "index": 0,
-        "finish_reason": None,
+        "finish_reason": "stop",
         "message": {},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)  # logs[2] does not exist
@@ -898,7 +898,7 @@ def test_bedrock_with_events_with_content(
     # Validate AI choice Event
     choice_event = {
         "index": 0,
-        "finish_reason": None,
+        "finish_reason": "stop",
         "message": {"content": response.content},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)  # logs[2] does not exist
@@ -955,7 +955,7 @@ def test_bedrock_with_events_with_no_content(
     # Validate AI choice Event
     choice_event = {
         "index": 0,
-        "finish_reason": None,
+        "finish_reason": "stop",
         "message": {},
     }
     assert_message_in_logs(logs[2], "gen_ai.choice", choice_event)  # logs[2] does not exist
