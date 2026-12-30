@@ -29,7 +29,6 @@ from opentelemetry.semconv._incubating.attributes import (
 )
 from opentelemetry.semconv_ai import LLMRequestTypeValues, SpanAttributes
 from opentelemetry.trace import SpanKind, get_tracer
-from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
 
 logger = logging.getLogger(__name__)
@@ -90,9 +89,6 @@ def _handle_response(span, event_logger, response):
         emit_choice_events(response, event_logger)
     else:
         set_response_attributes(span, response)
-
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
 
 
 def _with_tracer_wrapper(func):

@@ -11,7 +11,6 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import unwrap
 from opentelemetry.trace import get_tracer, Tracer
 from wrapt import ObjectProxy, register_post_import_hook, wrap_function_wrapper
-from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 
 from opentelemetry.instrumentation.mcp.version import __version__
@@ -489,13 +488,6 @@ class McpInstrumentor(BaseInstrumentor):
         with guard_trace(logger, "mcp.client.send_request status"):
             if getattr(traced, "isError", False):
                 record_tool_error(span, getattr(traced, "content", None))
-            elif is_create_task_result(traced):
-                # A task-augmented call returns as soon as the task is
-                # accepted; the tool's outcome arrives later via tasks/result.
-                # Leave the status unset rather than claim a success.
-                pass
-            else:
-                span.set_status(Status(StatusCode.OK))
         with guard_trace(logger, "mcp.client.send_request decorate"):
             # Add output. The response body is content, so it is recorded only
             # when content capture is enabled.

@@ -678,8 +678,6 @@ def _wrap(
                 str(ex),
             )
 
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
     span.end()
     return response
 
@@ -806,7 +804,6 @@ async def _awrap(
                 token_histogram,
                 choice_counter,
             )
-            span.set_status(Status(StatusCode.OK))
     span.end()
     return response
 

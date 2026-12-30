@@ -133,8 +133,6 @@ class RealtimeTracingState:
         if self.workflow_span:
             if error:
                 self.workflow_span.set_status(Status(StatusCode.ERROR, str(error)))
-            else:
-                self.workflow_span.set_status(Status(StatusCode.OK))
             self.workflow_span.end()
             self.workflow_span = None
 
@@ -224,8 +222,6 @@ class RealtimeTracingState:
                 span.set_attribute(GenAIAttributes.GEN_AI_TOOL_CALL_RESULT, result)
             if error:
                 span.set_status(Status(StatusCode.ERROR, str(error)))
-            else:
-                span.set_status(Status(StatusCode.OK))
             span.end()
             del self.tool_spans[tool_name]
 
@@ -235,7 +231,6 @@ class RealtimeTracingState:
 
         if from_agent in self.agent_spans:
             from_span = self.agent_spans[from_agent]
-            from_span.set_status(Status(StatusCode.OK))
             from_span.end()
             del self.agent_spans[from_agent]
 
@@ -251,7 +246,6 @@ class RealtimeTracingState:
                 GEN_AI_HANDOFF_TO_AGENT: to_agent,
             },
         )
-        span.set_status(Status(StatusCode.OK))
         span.end()
         return span
 
@@ -277,7 +271,6 @@ class RealtimeTracingState:
         span_key = f"{item_id}:{content_index}"
         if span_key in self.audio_spans:
             span = self.audio_spans[span_key]
-            span.set_status(Status(StatusCode.OK))
             span.end()
             del self.audio_spans[span_key]
 
@@ -417,7 +410,6 @@ class RealtimeTracingState:
         # attribute only when a meaningful value is available (consistent
         # with _hooks.py which omits the attribute when mapped value is None).
 
-        span.set_status(Status(StatusCode.OK))
         span.end()
 
         self.llm_call_index += 1
@@ -426,23 +418,19 @@ class RealtimeTracingState:
     def cleanup(self):
         """Clean up any remaining spans."""
         for span in list(self.tool_spans.values()):
-            span.set_status(Status(StatusCode.OK))
             span.end()
         self.tool_spans.clear()
 
         for span in list(self.audio_spans.values()):
-            span.set_status(Status(StatusCode.OK))
             span.end()
         self.audio_spans.clear()
 
         for span in list(self.agent_spans.values()):
-            span.set_status(Status(StatusCode.OK))
             span.end()
         self.agent_spans.clear()
         self.agent_span_contexts.clear()
 
         if self.workflow_span:
-            self.workflow_span.set_status(Status(StatusCode.OK))
             self.workflow_span.end()
             self.workflow_span = None
 

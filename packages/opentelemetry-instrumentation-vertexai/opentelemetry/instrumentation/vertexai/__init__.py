@@ -1,6 +1,8 @@
 """OpenTelemetry Vertex AI instrumentation"""
 
+import asyncio
 import logging
+import traceback
 import types
 from typing import Collection
 
@@ -20,7 +22,11 @@ from opentelemetry.instrumentation.vertexai.span_utils import (
     set_model_response_attributes,
     set_response_attributes,
 )
-from opentelemetry.instrumentation.vertexai.utils import dont_throw, should_emit_events
+from opentelemetry.instrumentation.vertexai.utils import (
+    dont_throw,
+    should_emit_events,
+    should_send_prompts,
+)
 from opentelemetry.instrumentation.vertexai.version import __version__
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -30,6 +36,7 @@ from opentelemetry.semconv_ai import (
     LLMRequestTypeValues,
     SpanAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
@@ -141,8 +148,6 @@ def handle_streaming_response(span, event_logger, llm_model, response, token_usa
         emit_response_events(response, event_logger)
     else:
         set_response_attributes(span, llm_model, response)
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
 
 
 def _build_from_streaming_response(span, event_logger, response, llm_model):
@@ -160,7 +165,6 @@ def _build_from_streaming_response(span, event_logger, response, llm_model):
         span, event_logger, llm_model, complete_response, token_usage
     )
 
-    span.set_status(Status(StatusCode.OK))
     span.end()
 
 
@@ -177,7 +181,6 @@ async def _abuild_from_streaming_response(span, event_logger, response, llm_mode
 
     handle_streaming_response(span, event_logger, llm_model, response, token_usage)
 
-    span.set_status(Status(StatusCode.OK))
     span.end()
 
 
@@ -190,6 +193,7 @@ async def _handle_request(span, event_logger, args, kwargs, llm_model):
         await set_input_attributes(span, args)
 
 
+@dont_throw
 def _handle_response(span, event_logger, response, llm_model):
     set_model_response_attributes(span, llm_model, response.usage_metadata)
     if should_emit_events():
@@ -198,8 +202,34 @@ def _handle_response(span, event_logger, response, llm_model):
         set_response_attributes(
             span, llm_model, response.candidates[0].text if response.candidates else ""
         )
-    if span.is_recording():
-        span.set_status(Status(StatusCode.OK))
+
+
+def _frames_without_content(error):
+    """Stack frames without source lines, which can repeat the error message."""
+    return "\n".join(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(error.__traceback__)
+    )
+
+
+@dont_throw
+def _end_span_with_error(span, error):
+    try:
+        span.set_attribute(ERROR_TYPE, error.__class__.__name__)
+        span.set_status(Status(StatusCode.ERROR))
+        if should_send_prompts():
+            span.record_exception(error)
+            span.set_status(Status(StatusCode.ERROR, str(error)))
+        else:
+            span.record_exception(
+                error,
+                attributes={
+                    "exception.message": "",
+                    "exception.stacktrace": _frames_without_content(error),
+                },
+            )
+    finally:
+        span.end()
 
 
 def _with_tracer_wrapper(func):
@@ -243,9 +273,12 @@ async def _awrap(tracer, event_logger, to_wrap, wrapped, instance, args, kwargs)
         },
     )
 
-    await _handle_request(span, event_logger, args, kwargs, llm_model)
-
-    response = await wrapped(*args, **kwargs)
+    try:
+        await _handle_request(span, event_logger, args, kwargs, llm_model)
+        response = await wrapped(*args, **kwargs)
+    except (Exception, asyncio.CancelledError) as e:
+        _end_span_with_error(span, e)
+        raise
 
     if response:
         if is_streaming_response(response):
@@ -292,14 +325,18 @@ def _wrap(tracer, event_logger, to_wrap, wrapped, instance, args, kwargs):
         },
     )
 
-    # Use sync version for non-async wrapper to avoid image processing for now
-    set_model_input_attributes(span, kwargs, llm_model)
-    if should_emit_events():
-        emit_prompt_events(args, event_logger)
-    else:
-        set_input_attributes_sync(span, args)
+    try:
+        # Use sync version for non-async wrapper to avoid image processing for now
+        set_model_input_attributes(span, kwargs, llm_model)
+        if should_emit_events():
+            emit_prompt_events(args, event_logger)
+        else:
+            set_input_attributes_sync(span, args)
 
-    response = wrapped(*args, **kwargs)
+        response = wrapped(*args, **kwargs)
+    except Exception as e:
+        _end_span_with_error(span, e)
+        raise
 
     if response:
         if is_streaming_response(response):
