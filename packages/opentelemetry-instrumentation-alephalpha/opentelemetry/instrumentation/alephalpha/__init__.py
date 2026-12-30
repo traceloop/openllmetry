@@ -33,7 +33,6 @@ from opentelemetry.semconv_ai import (
 )
 from opentelemetry.trace import SpanKind, Tracer, get_tracer
 from opentelemetry.trace.span import Span
-from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
 
 logger = logging.getLogger(__name__)
@@ -172,8 +171,6 @@ def _wrap(
     if response:
         response_event = _parse_completion_event(response)
         _handle_completion_event(response_event, span, event_logger, response)
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
 
     span.end()
     return response

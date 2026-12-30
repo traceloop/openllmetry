@@ -99,24 +99,24 @@ async def test_async_stream_cancelled_task_ends_span(tracer_provider, span_expor
     assert finished.status.status_code == StatusCode.UNSET
 
 
-def test_sync_stream_read_to_end_is_ok(tracer_provider, span_exporter):
+def test_sync_stream_read_to_end_leaves_status_unset(tracer_provider, span_exporter):
     span = tracer_provider.get_tracer(__name__).start_span("agno.agent.test")
 
     assert list(AgnoStream(span, _events(), None, time.time())) == ["first", "second"]
 
     (finished,) = span_exporter.get_finished_spans()
-    assert finished.status.status_code == StatusCode.OK
+    assert finished.status.status_code == StatusCode.UNSET
 
 
 @pytest.mark.asyncio
-async def test_async_stream_read_to_end_is_ok(tracer_provider, span_exporter):
+async def test_async_stream_read_to_end_leaves_status_unset(tracer_provider, span_exporter):
     span = tracer_provider.get_tracer(__name__).start_span("agno.agent.test")
 
     events = [e async for e in AgnoAsyncStream(span, _aevents(), None, time.time())]
 
     assert events == ["first", "second"]
     (finished,) = span_exporter.get_finished_spans()
-    assert finished.status.status_code == StatusCode.OK
+    assert finished.status.status_code == StatusCode.UNSET
 
 
 def _duration_points(reader):

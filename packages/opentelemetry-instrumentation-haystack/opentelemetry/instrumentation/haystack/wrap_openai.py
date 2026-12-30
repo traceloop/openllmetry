@@ -2,7 +2,6 @@ import logging
 
 from opentelemetry import context as context_api
 from opentelemetry.trace import SpanKind
-from opentelemetry.trace.status import Status, StatusCode
 
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.semconv._incubating.attributes import (
@@ -119,7 +118,5 @@ def wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
         if response:
             if span.is_recording():
                 _set_response_attributes(span, llm_request_type, response)
-
-                span.set_status(Status(StatusCode.OK))
 
         return response
