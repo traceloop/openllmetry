@@ -1,15 +1,127 @@
 from unittest.mock import patch
 from typing import TypedDict
+import asyncio
+import time
 import pytest
 from langchain_classic.chains import LLMChain
 from langchain_core.prompts import PromptTemplate
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
+from opentelemetry.semconv._incubating.metrics import gen_ai_metrics as GenAIMetrics
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import Meters
 from langgraph.graph import StateGraph
 from openai import OpenAI
+
+
+class FakeStreamingChatModel(BaseChatModel):
+    @property
+    def _llm_type(self):
+        return "fake-streaming"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        return ChatResult(
+            generations=[ChatGenerationChunk(message=AIMessageChunk(content="complete"))]
+        )
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        time.sleep(0.01)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="hello"))
+        time.sleep(0.01)
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content=" world",
+                usage_metadata={"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+            )
+        )
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        await asyncio.sleep(0.01)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="hello"))
+        await asyncio.sleep(0.01)
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content=" world",
+                usage_metadata={"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+            )
+        )
+
+
+def assert_streaming_metrics(reader):
+    data = reader.get_metrics_data()
+    metrics = {
+        metric.name: metric
+        for rm in data.resource_metrics
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+    }
+
+    expected = {
+        GenAIMetrics.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN,
+        Meters.LLM_STREAMING_TIME_TO_GENERATE,
+        Meters.LLM_OPERATION_DURATION,
+        Meters.LLM_TOKEN_USAGE,
+    }
+    assert expected <= metrics.keys()
+    for name in expected - {Meters.LLM_TOKEN_USAGE}:
+        points = metrics[name].data.data_points
+        assert len(points) == 1
+        assert points[0].count == 1
+        assert points[0].sum > 0
+        assert (
+            points[0].attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME]
+            == "langchain"
+        )
+        if name in {
+            GenAIMetrics.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN,
+            Meters.LLM_STREAMING_TIME_TO_GENERATE,
+        }:
+            assert (
+                points[0].attributes[GenAIAttributes.GEN_AI_OPERATION_NAME]
+                == "chat"
+            )
+            assert points[0].attributes["gen_ai.is_streaming"] is True
+
+    token_points = metrics[Meters.LLM_TOKEN_USAGE].data.data_points
+    assert len(token_points) == 2
+    assert {
+        p.attributes[GenAIAttributes.GEN_AI_TOKEN_TYPE] for p in token_points
+    } == {"input", "output"}
+    assert all(p.sum > 0 for p in token_points)
+
+
+def test_sync_fake_stream_records_streaming_metrics(instrument_legacy, reader):
+    reader.get_metrics_data()
+    list(FakeStreamingChatModel().stream("prompt"))
+    assert_streaming_metrics(reader)
+
+
+def test_async_fake_stream_records_streaming_metrics(instrument_legacy, reader):
+    reader.get_metrics_data()
+
+    async def consume():
+        return [chunk async for chunk in FakeStreamingChatModel().astream("prompt")]
+
+    asyncio.run(consume())
+    assert_streaming_metrics(reader)
+
+
+def test_non_streaming_call_does_not_record_streaming_metrics(instrument_legacy, reader):
+    reader.get_metrics_data()
+    FakeStreamingChatModel().invoke("prompt")
+    data = reader.get_metrics_data()
+    metric_names = {
+        metric.name
+        for rm in data.resource_metrics
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+    }
+    assert GenAIMetrics.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN not in metric_names
+    assert Meters.LLM_STREAMING_TIME_TO_GENERATE not in metric_names
 
 
 @pytest.fixture
