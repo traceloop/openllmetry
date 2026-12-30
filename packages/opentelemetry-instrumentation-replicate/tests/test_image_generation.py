@@ -178,3 +178,36 @@ def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_con
     else:
         assert log.log_record.body
         assert dict(log.log_record.body) == expected_content
+
+
+@pytest.mark.parametrize("endpoint", ["run", "predictions.create", "stream"])
+@pytest.mark.parametrize("instrumentation", ["instrument_legacy", "instrument_with_content"])
+def test_replicate_provider_error_ends_span(
+    request, monkeypatch, span_exporter, endpoint, instrumentation
+):
+    import httpx
+    import replicate
+    from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+    from opentelemetry.trace import StatusCode
+    from replicate.exceptions import ReplicateError
+
+    request.getfixturevalue(instrumentation)
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(400, json={"detail": "invalid prediction input"})
+    )
+    with httpx.Client(transport=transport, base_url="https://api.replicate.com") as client:
+        monkeypatch.setattr(replicate.default_client, "_Client__client", client)
+        with pytest.raises(ReplicateError, match="invalid prediction input"):
+            if endpoint == "run":
+                replicate.run("owner/model:" + "a" * 64, input={"prompt": "robots"})
+            elif endpoint == "predictions.create":
+                replicate.predictions.create(version="a" * 64, input={"prompt": "robots"})
+            else:
+                list(replicate.stream("owner/model:" + "a" * 64, input={"prompt": "robots"}))
+
+    spans = span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].name == "replicate." + endpoint
+    assert spans[0].status.status_code == StatusCode.ERROR
+    assert spans[0].attributes[ERROR_TYPE] == "ReplicateError"
+    assert [event.name for event in spans[0].events] == ["exception"]

@@ -2,6 +2,7 @@
 
 import logging
 import types
+import weakref
 from typing import Collection
 
 from opentelemetry import context as context_api
@@ -28,6 +29,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import LLMRequestTypeValues, SpanAttributes
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.trace import SpanKind, get_tracer
 from opentelemetry.trace.status import Status, StatusCode
 from wrapt import wrap_function_wrapper
@@ -59,17 +61,24 @@ def is_streaming_response(response):
     return isinstance(response, types.GeneratorType)
 
 
+def _end_span(span):
+    if span.is_recording():
+        span.end()
+
+
 def _build_from_streaming_response(span, event_logger, response):
     complete_response = ""
-    for item in response:
-        item_to_yield = item
-        complete_response += str(item)
+    try:
+        for item in response:
+            complete_response += str(item)
+            yield item
 
-        yield item_to_yield
-
-    _handle_response(span, event_logger, complete_response)
-
-    span.end()
+        _handle_response(span, event_logger, complete_response)
+    except Exception as exc:
+        _handle_exception(span, exc)
+        raise
+    finally:
+        _end_span(span)
 
 
 @dont_throw
@@ -93,6 +102,13 @@ def _handle_response(span, event_logger, response):
 
     if span.is_recording():
         span.set_status(Status(StatusCode.OK))
+
+
+@dont_throw
+def _handle_exception(span, exception):
+    span.record_exception(exception)
+    span.set_status(Status(StatusCode.ERROR, str(exception)))
+    span.set_attribute(ERROR_TYPE, type(exception).__name__)
 
 
 def _with_tracer_wrapper(func):
@@ -133,11 +149,22 @@ def _wrap(
 
     _handle_request(span, event_logger, args, kwargs)
 
-    response = wrapped(*args, **kwargs)
+    try:
+        response = wrapped(*args, **kwargs)
+    except BaseException as exc:
+        _handle_exception(span, exc)
+        span.end()
+        raise
 
     if response:
         if is_streaming_response(response):
-            return _build_from_streaming_response(span, event_logger, response)
+            stream = _build_from_streaming_response(span, event_logger, response)
+            # A caller that never iterates the stream leaves the generator's
+            # finally unrun, and the span open with it. Ending the span when the
+            # generator is collected covers that path; a span that already ended
+            # is left alone.
+            weakref.finalize(stream, _end_span, span)
+            return stream
         else:
             _handle_response(span, event_logger, response)
 
