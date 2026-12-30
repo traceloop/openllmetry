@@ -1,11 +1,13 @@
 import json
-from os import getcwd
+from tempfile import TemporaryDirectory
 
 import chromadb
 import pytest
 from opentelemetry.semconv_ai import Events, SpanAttributes
 
-chroma = chromadb.PersistentClient(path=getcwd())
+# Not a fixed path: tox SDK lanes run this file at the same time in the same directory.
+db_dir = TemporaryDirectory(ignore_cleanup_errors=True)
+chroma = chromadb.PersistentClient(path=db_dir.name)
 
 
 @pytest.fixture

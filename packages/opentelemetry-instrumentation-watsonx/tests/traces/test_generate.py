@@ -6,6 +6,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.trace.status import StatusCode
 
 
 @pytest.mark.skipif(
@@ -116,6 +117,7 @@ def test_generate_text_stream(exporter_legacy, watson_ai_model, log_exporter):
         generated_text += chunk
     spans = exporter_legacy.get_finished_spans()
     watsonx_ai_span = spans[1]
+    assert watsonx_ai_span.status.status_code == StatusCode.UNSET
     assert (
         watsonx_ai_span.attributes[f"{GenAIAttributes.GEN_AI_PROMPT}.0.user"]
         == "Write an epigram about the sun"

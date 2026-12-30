@@ -3,7 +3,6 @@ import logging
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.qdrant.config import Config
 from opentelemetry.instrumentation.qdrant.utils import dont_throw
-from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
 )
@@ -50,13 +49,35 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
     ) as span:
         _set_request_attributes(span, method, args, kwargs)
 
+        # Begin setting addional attributes for specific methods
+        if method == "upsert":
+            _set_upsert_attributes(span, args, kwargs)
+        elif method == "add":
+            _set_upload_attributes(span, args, kwargs, method, "documents")
+        elif method == "upload_points":
+            _set_upload_attributes(span, args, kwargs, method, "points")
+        elif method == "upload_records":
+            _set_upload_attributes(span, args, kwargs, method, "records")
+        elif method == "upload_collection":
+            _set_upload_attributes(span, args, kwargs, method, "vectors")
+        elif method in [
+            "search",
+            "search_groups",
+            "query",
+            "query_points",
+            "discover",
+            "recommend",
+            "recommend_groups",
+        ]:
+            _set_search_attributes(span, args, kwargs)
+        elif method in ["search_batch", "query_batch_points", "recommend_batch", "discover_batch"]:
+            _set_batch_search_attributes(span, args, kwargs, method)
+
         try:
             response = wrapped(*args, **kwargs)
         except Exception as error:
             _record_error_type(span, error)
             raise
-        if response:
-            span.set_status(Status(StatusCode.OK))
     return response
 
 
