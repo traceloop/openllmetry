@@ -30,7 +30,14 @@ def dont_throw(func):
                 traceback.format_exc(),
             )
             if Config.exception_logger:
-                Config.exception_logger(e)
+                try:
+                    Config.exception_logger(e)
+                except Exception:
+                    logger.debug(
+                        "OpenLLMetry exception_logger failed in %s, error: %s",
+                        func.__name__,
+                        traceback.format_exc(),
+                    )
 
     return wrapper
 

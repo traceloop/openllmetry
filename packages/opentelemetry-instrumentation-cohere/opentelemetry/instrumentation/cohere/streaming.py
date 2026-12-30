@@ -6,6 +6,7 @@ from opentelemetry.instrumentation.cohere.utils import (
     should_emit_events,
 )
 from opentelemetry.instrumentation.cohere.span_utils import set_span_response_attributes, _set_span_chat_response
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
 from opentelemetry.trace.status import Status, StatusCode
 
@@ -57,6 +58,19 @@ def _finalize_v2_stream(span, event_logger, llm_request_type, final_response):
         span.record_exception(final_response.get("error"))
 
 
+@dont_throw
+def _record_stream_error(span, error):
+    if span.is_recording():
+        span.set_attribute(ERROR_TYPE, type(error).__name__)
+        span.set_status(Status(StatusCode.ERROR, str(error)))
+        span.record_exception(error)
+
+
+@dont_throw
+def _end_span(span):
+    span.end()
+
+
 def process_chat_v1_streaming_response(span, event_logger, llm_request_type, response):
     # This naive version assumes we've always successfully streamed till the end
     # and have received a StreamEndChatResponse, which includes the full response
@@ -72,8 +86,11 @@ def process_chat_v1_streaming_response(span, event_logger, llm_request_type, res
             yield item
 
         _finalize_v1_stream(span, event_logger, llm_request_type, final_response)
+    except Exception as e:
+        _record_stream_error(span, e)
+        raise
     finally:
-        span.end()
+        _end_span(span)
 
 
 async def aprocess_chat_v1_streaming_response(span, event_logger, llm_request_type, response):
@@ -91,8 +108,11 @@ async def aprocess_chat_v1_streaming_response(span, event_logger, llm_request_ty
             yield item
 
         _finalize_v1_stream(span, event_logger, llm_request_type, final_response)
+    except Exception as e:
+        _record_stream_error(span, e)
+        raise
     finally:
-        span.end()
+        _end_span(span)
 
 
 def process_chat_v2_streaming_response(span, event_logger, llm_request_type, response):
@@ -116,8 +136,11 @@ def process_chat_v2_streaming_response(span, event_logger, llm_request_type, res
             yield item
 
         _finalize_v2_stream(span, event_logger, llm_request_type, final_response)
+    except Exception as e:
+        _record_stream_error(span, e)
+        raise
     finally:
-        span.end()
+        _end_span(span)
 
 
 async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_type, response):
@@ -141,8 +164,11 @@ async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_ty
             yield item
 
         _finalize_v2_stream(span, event_logger, llm_request_type, final_response)
+    except Exception as e:
+        _record_stream_error(span, e)
+        raise
     finally:
-        span.end()
+        _end_span(span)
 
 
 # accumulated items are passed in by reference
