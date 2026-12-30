@@ -32,7 +32,7 @@ packages = ["opentelemetry"]
 
 [tool.coverage.run]
 branch = true
-source = ["opentelemetry/semconv/ai"]
+source = ["opentelemetry/semconv_ai"]
 
 [tool.coverage.report]
 exclude_lines = ['if TYPE_CHECKING:']
