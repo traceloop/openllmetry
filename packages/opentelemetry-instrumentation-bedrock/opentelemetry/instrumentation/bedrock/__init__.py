@@ -10,7 +10,7 @@ from functools import partial, wraps
 from typing import Collection, Optional
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.bedrock._logs_compat import get_logger
 from opentelemetry.instrumentation.bedrock.config import Config
 from opentelemetry.instrumentation.bedrock.event_emitter import (
     emit_choice_events,

@@ -7,7 +7,7 @@ import warnings
 from typing import Callable, Collection, Optional, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.groq._logs_compat import Logger, get_logger
 from opentelemetry.instrumentation.groq.config import Config
 from opentelemetry.instrumentation.groq.event_emitter import (
     emit_choice_events,

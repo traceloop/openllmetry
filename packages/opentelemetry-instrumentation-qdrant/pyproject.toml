@@ -1,6 +1,6 @@
 [project]
 name = "opentelemetry-instrumentation-qdrant"
-version = "0.64.1"
+version = "0.64.2"
 description = "OpenTelemetry Qdrant instrumentation"
 authors = [
   { name = "Gal Kleinman", email = "gal@traceloop.com" },
@@ -33,9 +33,9 @@ dev = [
 ]
 test = [
   "opentelemetry-sdk>=1.38.0,<2",
-  "pytest-sugar==1.0.0",
+  "pytest-sugar==1.1.1",
   "pytest>=9.0.3,<10",
-  "qdrant-client>=1.9.1,<1.12",
+  "qdrant-client>=1.9.1,<1.21",
 ]
 
 [build-system]
