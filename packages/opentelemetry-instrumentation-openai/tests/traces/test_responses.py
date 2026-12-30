@@ -20,6 +20,7 @@ from opentelemetry.instrumentation.openai.v1.responses_wrappers import (
 )
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 
 from .utils import get_input_messages, get_output_messages
 
@@ -42,6 +43,8 @@ def test_responses(
     span = spans[0]
     assert span.name == "openai.response"
     assert span.attributes["gen_ai.provider.name"] == "openai"
+    assert span.attributes[SERVER_ADDRESS] == "api.openai.com"
+    assert span.attributes[SERVER_PORT] == 443
     assert span.attributes["gen_ai.request.model"] == "gpt-4.1-nano"
     assert span.attributes["gen_ai.response.model"] == "gpt-4.1-nano-2025-04-14"
 

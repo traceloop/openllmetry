@@ -6,15 +6,20 @@ Covers:
 All tests are pure unit tests — no network calls, no cassettes.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+from groq import AsyncGroq, Groq
 from opentelemetry.instrumentation.groq.config import Config
 from opentelemetry.instrumentation.groq.utils import (
     dont_throw,
     error_metrics_attributes,
     model_as_dict,
+    server_attributes,
 )
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 
 
 # ---------------------------------------------------------------------------
@@ -97,3 +102,28 @@ class TestModelAsDict:
     def test_plain_dict_returned_as_is(self):
         data = {"a": 1, "b": 2}
         assert model_as_dict(data) is data
+
+
+# ---------------------------------------------------------------------------
+# server_attributes
+# ---------------------------------------------------------------------------
+
+
+class TestServerAttributes:
+    @pytest.mark.parametrize("client_cls", [Groq, AsyncGroq])
+    @pytest.mark.parametrize(
+        "base_url, expected",
+        [
+            (None, {SERVER_ADDRESS: "api.groq.com", SERVER_PORT: 443}),
+            ("http://localhost:8000/v1", {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000}),
+            ("http://my-endpoint.internal/v1", {SERVER_ADDRESS: "my-endpoint.internal", SERVER_PORT: 80}),
+        ],
+    )
+    def test_come_from_the_client_base_url(self, client_cls, base_url, expected):
+        client = client_cls(api_key="test", base_url=base_url)
+        assert server_attributes(client.chat.completions) == expected
+
+    @pytest.mark.parametrize("base_url", [None, "not a url", "http://localhost:port"])
+    def test_are_empty_without_a_usable_base_url(self, base_url):
+        instance = SimpleNamespace(_client=SimpleNamespace(base_url=base_url))
+        assert server_attributes(instance) == {}

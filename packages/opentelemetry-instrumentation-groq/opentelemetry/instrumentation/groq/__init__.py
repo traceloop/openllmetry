@@ -25,6 +25,7 @@ from opentelemetry.instrumentation.groq.span_utils import (
 from opentelemetry.instrumentation.groq.utils import (
     dont_throw,
     error_metrics_attributes,
+    server_attributes,
     shared_metrics_attributes,
     should_emit_events,
     streaming_metrics_attributes,
@@ -409,6 +410,7 @@ def _wrap(
             GenAIAttributes.GEN_AI_PROVIDER_NAME: _GROQ,
             GenAIAttributes.GEN_AI_OPERATION_NAME: _CHAT,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: llm_model,
+            **server_attributes(instance),
         },
     )
 
@@ -496,6 +498,7 @@ async def _awrap(
             GenAIAttributes.GEN_AI_PROVIDER_NAME: _GROQ,
             GenAIAttributes.GEN_AI_OPERATION_NAME: _CHAT,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: llm_model,
+            **server_attributes(instance),
         },
     )
 

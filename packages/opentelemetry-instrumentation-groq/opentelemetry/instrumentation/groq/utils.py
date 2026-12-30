@@ -2,16 +2,36 @@ import logging
 import os
 import traceback
 from importlib.metadata import version
+from urllib.parse import urlsplit
 
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.groq.config import Config
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes import server_attributes as ServerAttributes
 
 _PYDANTIC_VERSION = version("pydantic")
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
+
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def server_attributes(instance):
+    """`server.address` / `server.port` of the API host that the wrapped resource calls."""
+    base_url = getattr(getattr(instance, "_client", None), "base_url", None)
+    try:
+        url = urlsplit(str(base_url or ""))
+        port = url.port or _DEFAULT_PORTS.get(url.scheme)
+    except ValueError:  # malformed URL
+        return {}
+    if not url.hostname:
+        return {}
+    attributes = {ServerAttributes.SERVER_ADDRESS: url.hostname}
+    if port:
+        attributes[ServerAttributes.SERVER_PORT] = port
+    return attributes
 
 
 def set_span_attribute(span, name, value):

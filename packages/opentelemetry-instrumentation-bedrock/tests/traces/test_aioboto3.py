@@ -33,6 +33,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GenAiOperationNameValues,
     GenAiSystemValues,
 )
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
 
 
@@ -257,6 +258,8 @@ async def test_aioboto3_converse_legacy(
     span = spans[0]
     assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
     assert span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+    assert span.attributes[SERVER_ADDRESS] == "bedrock-runtime.us-east-1.amazonaws.com"
+    assert span.attributes[SERVER_PORT] == 443
     assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
 
     system_instructions = json.loads(span.attributes[GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS])
@@ -360,6 +363,8 @@ async def test_aioboto3_invoke_model_legacy(
     span = spans[0]
     assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
     assert span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+    assert span.attributes[SERVER_ADDRESS] == "bedrock-runtime.us-east-1.amazonaws.com"
+    assert span.attributes[SERVER_PORT] == 443
     assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
 
     input_messages = json.loads(span.attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES])
@@ -526,6 +531,8 @@ async def test_aioboto3_invoke_stream_legacy(
 
     span = spans[0]
     assert span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+    assert span.attributes[SERVER_ADDRESS] == "bedrock-runtime.us-east-1.amazonaws.com"
+    assert span.attributes[SERVER_PORT] == 443
     assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
     assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 11
@@ -710,6 +717,8 @@ async def test_aioboto3_converse_stream_legacy(
 
     span = spans[0]
     assert span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+    assert span.attributes[SERVER_ADDRESS] == "bedrock-runtime.us-east-1.amazonaws.com"
+    assert span.attributes[SERVER_PORT] == 443
     assert span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
     assert span.attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "nova-lite-v1:0"
     assert span.attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 11

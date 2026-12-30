@@ -12,7 +12,7 @@ import pytest
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
-from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 
 from openai.types.responses import (
     ResponseOutputMessage,
@@ -23,6 +23,7 @@ from openai.types.responses import (
 from opentelemetry.instrumentation.openai.shared import (
     metric_shared_attributes,
     set_tools_attributes,
+    _get_server_attributes,
     _set_functions_attributes,
 )
 from opentelemetry.instrumentation.openai.shared.chat_wrappers import (
@@ -720,6 +721,20 @@ class TestP3_1_MetricAttributeConstants:
         assert SERVER_ADDRESS in attrs, (
             f"Expected '{SERVER_ADDRESS}' key (from constant), got: {list(attrs.keys())}"
         )
+
+
+@pytest.mark.parametrize(
+    "base_url, expected",
+    [
+        ("https://api.openai.com/v1/", {SERVER_ADDRESS: "api.openai.com", SERVER_PORT: 443}),
+        ("http://localhost:8000/v1", {SERVER_ADDRESS: "localhost", SERVER_PORT: 8000}),
+        ("http://my-endpoint.internal/v1", {SERVER_ADDRESS: "my-endpoint.internal", SERVER_PORT: 80}),
+        ("", {}),
+        ("http://localhost:port", {}),
+    ],
+)
+def test_server_attributes_from_base_url(base_url, expected):
+    assert _get_server_attributes(base_url) == expected
 
 
 # ---------------------------------------------------------------------------

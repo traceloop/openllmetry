@@ -47,6 +47,7 @@ from opentelemetry.instrumentation.bedrock.streaming_wrapper import (
 )
 from opentelemetry.instrumentation.bedrock.utils import (
     dont_throw,
+    server_attributes,
     should_emit_events,
 )
 from opentelemetry.instrumentation.bedrock.version import __version__
@@ -231,6 +232,7 @@ def _instrumented_model_invoke(fn, tracer, metric_params, event_logger):
             GenAIAttributes.GEN_AI_PROVIDER_NAME: provider,
             GenAIAttributes.GEN_AI_OPERATION_NAME: operation_name,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: _model,
+            **server_attributes(fn),
         }
         with tracer.start_as_current_span(
             _span_name(operation_name, _model), kind=SpanKind.CLIENT, attributes=span_attributes,
@@ -264,6 +266,7 @@ def _instrumented_model_invoke_with_response_stream(
             GenAIAttributes.GEN_AI_PROVIDER_NAME: provider,
             GenAIAttributes.GEN_AI_OPERATION_NAME: operation_name,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: _model,
+            **server_attributes(fn),
         }
         span = tracer.start_span(
             _span_name(operation_name, _model),
@@ -300,6 +303,7 @@ def _instrumented_converse(fn, tracer, metric_params, event_logger):
             GenAIAttributes.GEN_AI_PROVIDER_NAME: provider,
             GenAIAttributes.GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: _model,
+            **server_attributes(fn),
         }
         with tracer.start_as_current_span(
             _span_name(GenAiOperationNameValues.CHAT.value, _model),
@@ -332,6 +336,7 @@ def _instrumented_converse_stream(fn, tracer, metric_params, event_logger):
             GenAIAttributes.GEN_AI_PROVIDER_NAME: provider,
             GenAIAttributes.GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: _model,
+            **server_attributes(fn),
         }
         span = tracer.start_span(
             _span_name(GenAiOperationNameValues.CHAT.value, _model),
@@ -367,6 +372,7 @@ def _instrumented_async_model_invoke(fn, tracer, metric_params, event_logger):
             GenAIAttributes.GEN_AI_PROVIDER_NAME: provider,
             GenAIAttributes.GEN_AI_OPERATION_NAME: operation_name,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: _model,
+            **server_attributes(fn),
         }
         with tracer.start_as_current_span(
             _span_name(operation_name, _model), kind=SpanKind.CLIENT, attributes=span_attributes
@@ -393,6 +399,7 @@ def _instrumented_async_model_invoke_with_response_stream(
             GenAIAttributes.GEN_AI_PROVIDER_NAME: provider,
             GenAIAttributes.GEN_AI_OPERATION_NAME: operation_name,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: _model,
+            **server_attributes(fn),
         }
         span = tracer.start_span(
             _span_name(operation_name, _model),
@@ -419,6 +426,7 @@ def _instrumented_async_converse(fn, tracer, metric_params, event_logger):
             GenAIAttributes.GEN_AI_PROVIDER_NAME: provider,
             GenAIAttributes.GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: _model,
+            **server_attributes(fn),
         }
         with tracer.start_as_current_span(
             _span_name(GenAiOperationNameValues.CHAT.value, _model),
@@ -444,6 +452,7 @@ def _instrumented_async_converse_stream(fn, tracer, metric_params, event_logger)
             GenAIAttributes.GEN_AI_PROVIDER_NAME: provider,
             GenAIAttributes.GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
             GenAIAttributes.GEN_AI_REQUEST_MODEL: _model,
+            **server_attributes(fn),
         }
         span = tracer.start_span(
             _span_name(GenAiOperationNameValues.CHAT.value, _model),

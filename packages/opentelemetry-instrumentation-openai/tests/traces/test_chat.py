@@ -10,6 +10,7 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.semconv_ai import SpanAttributes
 from opentelemetry.trace import StatusCode
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
@@ -31,6 +32,8 @@ def test_chat(instrument_legacy, span_exporter, log_exporter, openai_client):
         "openai.chat",
     ]
     open_ai_span = spans[0]
+    assert open_ai_span.attributes[SERVER_ADDRESS] == "api.openai.com"
+    assert open_ai_span.attributes[SERVER_PORT] == 443
     input_messages = get_input_messages(open_ai_span)
     assert len(input_messages) == 1
     assert input_messages[0]["role"] == "user"

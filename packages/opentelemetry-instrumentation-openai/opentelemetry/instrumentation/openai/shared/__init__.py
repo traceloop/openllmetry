@@ -2,6 +2,7 @@ import json
 import logging
 import types
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 import openai
 import pydantic
@@ -17,6 +18,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
     openai_attributes as OpenAIAttributes,
 )
+from opentelemetry.semconv.attributes import server_attributes as ServerAttributes
 from opentelemetry.semconv_ai import SpanAttributes
 from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.trace.propagation import set_span_in_context
@@ -218,6 +220,7 @@ def _set_request_attributes(span, kwargs, instance=None):
     base_url = _get_openai_base_url(instance) if instance else ""
     vendor = _get_vendor_from_url(base_url)
     _set_span_attribute(span, GenAIAttributes.GEN_AI_PROVIDER_NAME, vendor)
+    span.set_attributes(_get_server_attributes(base_url))
 
     model = kwargs.get("model")
     if vendor == "aws.bedrock" and model and "." in model:
@@ -418,6 +421,24 @@ def _get_openai_base_url(instance):
             return str(client.base_url)
 
     return ""
+
+
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def _get_server_attributes(base_url):
+    """`server.address` / `server.port` of the API host that `base_url` points at."""
+    try:
+        url = urlsplit(base_url)
+        port = url.port or _DEFAULT_PORTS.get(url.scheme)
+    except ValueError:  # malformed URL
+        return {}
+    if not url.hostname:
+        return {}
+    attributes = {ServerAttributes.SERVER_ADDRESS: url.hostname}
+    if port:
+        attributes[ServerAttributes.SERVER_PORT] = port
+    return attributes
 
 
 def _get_vendor_from_url(base_url):

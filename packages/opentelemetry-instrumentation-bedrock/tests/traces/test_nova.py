@@ -13,6 +13,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GenAiOperationNameValues,
     GenAiSystemValues,
 )
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.semconv_ai import SpanAttributes
 
 from tests.traces import assert_message_in_logs
@@ -106,6 +107,8 @@ def test_nova_completion(instrument_legacy, brt, span_exporter, log_exporter):
 
     # Assert on vendor
     assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+    assert bedrock_span.attributes[SERVER_ADDRESS] == "bedrock-runtime.us-east-1.amazonaws.com"
+    assert bedrock_span.attributes[SERVER_PORT] == 443
 
     # Assert on request type — messages-based request → chat
     assert (
@@ -353,6 +356,8 @@ def test_nova_invoke_stream(instrument_legacy, brt, span_exporter, log_exporter)
 
     # Assert on vendor
     assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+    assert bedrock_span.attributes[SERVER_ADDRESS] == "bedrock-runtime.us-east-1.amazonaws.com"
+    assert bedrock_span.attributes[SERVER_PORT] == 443
 
     # Assert on request type — messages-based request → chat
     assert (
@@ -719,6 +724,8 @@ def test_nova_converse(instrument_legacy, brt, span_exporter, log_exporter):
 
     # Assert on vendor
     assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+    assert bedrock_span.attributes[SERVER_ADDRESS] == "bedrock-runtime.us-east-1.amazonaws.com"
+    assert bedrock_span.attributes[SERVER_PORT] == 443
 
     # Assert on request type
     assert bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value
@@ -1020,6 +1027,8 @@ def test_nova_converse_stream(instrument_legacy, brt, span_exporter, log_exporte
 
     # Assert on vendor
     assert bedrock_span.attributes[GenAIAttributes.GEN_AI_PROVIDER_NAME] == GenAiSystemValues.AWS_BEDROCK.value
+    assert bedrock_span.attributes[SERVER_ADDRESS] == "bedrock-runtime.us-east-1.amazonaws.com"
+    assert bedrock_span.attributes[SERVER_PORT] == 443
 
     # Assert on request type
     assert bedrock_span.attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAiOperationNameValues.CHAT.value

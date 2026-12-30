@@ -30,6 +30,7 @@ from opentelemetry.instrumentation.anthropic.utils import (
     dont_throw,
     error_metrics_attributes,
     run_async,
+    server_attributes,
     set_span_attribute,
     shared_metrics_attributes,
     should_emit_events,
@@ -583,6 +584,7 @@ def _wrap(
         attributes={
             GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAiSystemValues.ANTHROPIC.value,
             GenAIAttributes.GEN_AI_OPERATION_NAME: operation_name,
+            **server_attributes(instance),
         },
     )
 
@@ -716,6 +718,7 @@ async def _awrap(
         attributes={
             GenAIAttributes.GEN_AI_PROVIDER_NAME: GenAiSystemValues.ANTHROPIC.value,
             GenAIAttributes.GEN_AI_OPERATION_NAME: operation_name,
+            **server_attributes(instance),
         },
     )
     await _ahandle_input(span, event_logger, kwargs)
