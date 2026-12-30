@@ -1,13 +1,11 @@
-import os
 import random
 
 import pymilvus
 import pytest
 from opentelemetry.semconv_ai import Events, SpanAttributes, Meters
-from .utils import find_metrics_by_name
+from .utils import MILVUS_DB, find_metrics_by_name
 
-path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "milvus.db")
-milvus = pymilvus.MilvusClient(uri=path)
+milvus = pymilvus.MilvusClient(uri=MILVUS_DB)
 
 
 @pytest.fixture

@@ -1,0 +1,108 @@
+name: SDK compatibility (weekly)
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# canary-latest runs SDK releases nobody has reviewed. Without cache access, a hijacked
+# one can't plant files that later runs on main or on PRs would restore.
+cache-mode: none
+
+jobs:
+  sdk-lanes:
+    # supported: every lane in env_list. A failure means an SDK version we support is broken.
+    # canary: only canary-latest. A failure means a new SDK release needs work.
+    name: SDK lanes (${{ matrix.lanes }}, ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        lanes: ["supported", "canary"]
+        python-version: ["3.11", "3.12", "3.13"]
+    env:
+      # Every lane's base_python, see tox.ini.
+      UV_PYTHON: ${{ matrix.python-version }}
+      # Same reason as in ci.yml: nltk refuses to read hardlinked data files.
+      UV_LINK_MODE: copy
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "latest"
+          enable-cache: false
+
+      # Not `nx run-many -t test`: it would also run the packages without a tox.ini, which need an install first.
+      - name: Run the lanes
+        env:
+          LANE_ARGS: ${{ matrix.lanes == 'canary' && '-e canary-latest' || '' }}
+        run: |
+          rc=0
+          for d in packages/*/; do
+            [ -f "$d/tox.ini" ] || continue
+            failed=0
+            echo "::group::$d"
+            # shellcheck disable=SC2086 # LANE_ARGS is zero or two arguments
+            (cd "$d" && uv run --project ../../tools/tox --locked tox p $LANE_ARGS) || failed=1
+            echo "::endgroup::"
+            if [ "$failed" = 1 ]; then
+              echo "::error title=SDK lanes failed::$(basename "$d")"
+              rc=1
+            fi
+          done
+          exit "$rc"
+
+  # A separate job, so the one that can write issues never runs SDK code.
+  report:
+    name: Report failures
+    needs: sdk-lanes
+    # One at a time, so a second failing run finds the first one's issue instead of opening another.
+    concurrency:
+      group: sdk-compat-report
+      cancel-in-progress: false
+    # Not failure(): a job that hits timeout-minutes is cancelled, which failure() doesn't count.
+    if: always() && needs.sdk-lanes.result != 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Weekly SDK compatibility run failed
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "Failed jobs in $RUN_URL:"
+            echo
+            gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | "- [\(.name)](\(.html_url))"'
+            echo
+            echo "- \`supported\`: an SDK version we support is broken."
+            echo "- \`canary\`: a new SDK release needs work."
+            echo
+            echo "The run page lists the packages that failed. To reproduce one, see \`tools/tox/AGENTS.md\`."
+          } > body.md
+          issue=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json number,title \
+            --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi
