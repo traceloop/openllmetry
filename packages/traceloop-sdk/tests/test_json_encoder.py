@@ -1,6 +1,9 @@
+import asyncio
 import dataclasses
 import json
 import warnings
+
+import pytest
 
 from traceloop.sdk.utils.json_encoder import JSONEncoder
 
@@ -89,6 +92,41 @@ def test_coroutine_dict_method_does_not_crash():
 
     result = json.dumps(AsyncDictModel(), cls=JSONEncoder)
     assert result == '"AsyncDictModel"'
+
+
+@pytest.mark.parametrize("method_name", ["to_json", "model_dump"])
+def test_async_serializer_falls_back_to_sync_method(method_name):
+    class Model:
+        def dict(self):
+            return {"source": "dict"}
+
+    async def serialize(self):
+        return {"source": "async"}
+
+    setattr(Model, method_name, serialize)
+    assert json.loads(json.dumps(Model(), cls=JSONEncoder)) == {"source": "dict"}
+
+
+@pytest.mark.parametrize("method_name", ["to_json", "model_dump"])
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.asyncio
+async def test_serializer_does_not_close_application_coroutine(method_name, started):
+    class Model:
+        pass
+
+    async def work():
+        await asyncio.sleep(0)
+        return 42
+
+    value = Model()
+    pending = work()
+    task = asyncio.create_task(pending)
+    if started:
+        await asyncio.sleep(0)
+    setattr(value, method_name, lambda: pending)
+    encoded = json.dumps(value, cls=JSONEncoder)
+    assert await task == 42
+    assert encoded == '"Model"'
 
 
 def test_to_json_takes_priority_over_model_dump():

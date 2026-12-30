@@ -12,11 +12,13 @@ class JSONEncoder(json.JSONEncoder):
         if dataclasses.is_dataclass(o):
             return dataclasses.asdict(o)
 
-        if hasattr(o, "to_json"):
-            return o.to_json()
-
-        if hasattr(o, "model_dump"):
-            return o.model_dump()
+        for name in ("to_json", "model_dump"):
+            method = getattr(o, name, None)
+            if callable(method) and not inspect.iscoroutinefunction(method):
+                result = method()
+                # A synchronous wrapper can return a coroutine owned by the caller.
+                if not inspect.iscoroutine(result):
+                    return result
 
         if hasattr(o, "dict"):
             dict_method = o.dict
