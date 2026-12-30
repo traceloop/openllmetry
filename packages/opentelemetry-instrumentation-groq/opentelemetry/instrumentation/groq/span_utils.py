@@ -146,7 +146,10 @@ def set_model_input_attributes(span, kwargs):
         return
 
     set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("model"))
-    set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS, kwargs.get("max_tokens"))
+    max_tokens = kwargs.get("max_completion_tokens")
+    if max_tokens is None:
+        max_tokens = kwargs.get("max_tokens")
+    set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS, max_tokens)
     set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE, kwargs.get("temperature"))
     set_span_attribute(span, GenAIAttributes.GEN_AI_REQUEST_TOP_P, kwargs.get("top_p"))
     set_span_attribute(
