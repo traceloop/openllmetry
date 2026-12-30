@@ -1,5 +1,8 @@
 import pytest
+from types import SimpleNamespace
+from opentelemetry.instrumentation.cohere.event_emitter import _parse_response_event
 from opentelemetry.sdk.logs import ReadableLogRecord
+from opentelemetry.semconv_ai import LLMRequestTypeValues
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -360,6 +363,30 @@ async def test_cohere_v2_rerank_legacy_async(
     assert (
         len(logs) == 0
     ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+
+
+def test_parse_rerank_response_event_accepts_dict_and_attribute_forms():
+    result = SimpleNamespace(index=0, document={"text": "doc"}, relevance_score=0.5)
+
+    class RerankingWithObjectToDict:
+        results = [result]
+
+        def to_dict(self):
+            return self
+
+    expected_message = {
+        "content": [{"index": 0, "document": {"text": "doc"}, "relevance_score": 0.5}],
+        "role": "assistant",
+    }
+    responses = [
+        RerankingWithObjectToDict(),
+        {"results": [{"index": 0, "document": {"text": "doc"}, "relevance_score": 0.5}]},
+    ]
+    for response in responses:
+        event = _parse_response_event(0, LLMRequestTypeValues.RERANK, response)
+        assert event.index == 0
+        assert event.message == expected_message
+        assert event.finish_reason == "unknown"
 
 
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):

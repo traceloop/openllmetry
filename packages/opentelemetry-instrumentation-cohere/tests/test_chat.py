@@ -1,4 +1,6 @@
 import json
+import cohere
+import httpx
 import pytest
 from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
@@ -1013,6 +1015,146 @@ async def test_cohere_v2_chat_legacy_with_tool_calls_and_streaming_async(
     assert (
         len(logs) == 0
     ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+
+
+V2_STREAM_EVENTS = [
+    {"type": "message-start", "id": "1", "delta": {"message": {"role": "assistant"}}},
+    {
+        "type": "content-start",
+        "index": 0,
+        "delta": {"message": {"content": {"type": "text", "text": ""}}},
+    },
+    {"type": "content-delta", "index": 0, "delta": {"message": {"content": {"text": "Hello"}}}},
+    {"type": "content-end", "index": 0},
+    {
+        "type": "message-end",
+        "delta": {
+            "finish_reason": "COMPLETE",
+            "usage": {"tokens": {"input_tokens": 1, "output_tokens": 1}},
+        },
+    },
+]
+V2_STREAM_BODY = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in V2_STREAM_EVENTS)
+V2_CHAT_BODY = json.dumps({
+    "id": "cid",
+    "message": {"role": "assistant", "content": [{"type": "text", "text": "Hi there"}]},
+    "finish_reason": "COMPLETE",
+    "usage": {"tokens": {"input_tokens": 2, "output_tokens": 3}},
+})
+
+
+def _v2_transport(body, content_type):
+    return httpx.MockTransport(
+        lambda request: httpx.Response(200, headers={"content-type": content_type}, text=body)
+    )
+
+
+def test_cohere_v2_chat_with_events_with_content(log_exporter, instrument_with_content):
+    client = cohere.ClientV2(
+        "key", httpx_client=httpx.Client(transport=_v2_transport(V2_CHAT_BODY, "application/json"))
+    )
+    client.chat(model="command-r", messages=[{"role": "user", "content": "Hi"}])
+
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 2
+    assert_message_in_logs(
+        logs[0], "gen_ai.user.message", {"content": [{"role": "user", "content": "Hi"}]}
+    )
+    assert_message_in_logs(
+        logs[1],
+        "gen_ai.choice",
+        {
+            "index": 0,
+            "finish_reason": "COMPLETE",
+            "message": {"content": [{"type": "text", "text": "Hi there"}]},
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_cohere_v2_chat_with_events_with_content_async(log_exporter, instrument_with_content):
+    client = cohere.AsyncClientV2(
+        "key",
+        httpx_client=httpx.AsyncClient(
+            transport=_v2_transport(V2_CHAT_BODY, "application/json")
+        ),
+    )
+    await client.chat(model="command-r", messages=[{"role": "user", "content": "Hi"}])
+
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 2
+    assert_message_in_logs(
+        logs[0], "gen_ai.user.message", {"content": [{"role": "user", "content": "Hi"}]}
+    )
+    assert_message_in_logs(
+        logs[1],
+        "gen_ai.choice",
+        {
+            "index": 0,
+            "finish_reason": "COMPLETE",
+            "message": {"content": [{"type": "text", "text": "Hi there"}]},
+        },
+    )
+
+
+def test_cohere_v2_chat_stream_with_events_with_content(log_exporter, instrument_with_content):
+    client = cohere.ClientV2(
+        "key",
+        httpx_client=httpx.Client(transport=_v2_transport(V2_STREAM_BODY, "text/event-stream")),
+    )
+    events = list(
+        client.chat_stream(model="command-r", messages=[{"role": "user", "content": "Hi"}])
+    )
+    assert [event.type for event in events] == [event["type"] for event in V2_STREAM_EVENTS]
+
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 2
+    assert_message_in_logs(
+        logs[0], "gen_ai.user.message", {"content": [{"role": "user", "content": "Hi"}]}
+    )
+    assert_message_in_logs(
+        logs[1],
+        "gen_ai.choice",
+        {
+            "index": 0,
+            "finish_reason": "COMPLETE",
+            "message": {"content": [{"type": "text", "thinking": None, "text": "Hello"}]},
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_cohere_v2_chat_stream_with_events_with_content_async(
+    log_exporter, instrument_with_content
+):
+    client = cohere.AsyncClientV2(
+        "key",
+        httpx_client=httpx.AsyncClient(
+            transport=_v2_transport(V2_STREAM_BODY, "text/event-stream")
+        ),
+    )
+    events = [
+        event
+        async for event in client.chat_stream(
+            model="command-r", messages=[{"role": "user", "content": "Hi"}]
+        )
+    ]
+    assert [event.type for event in events] == [event["type"] for event in V2_STREAM_EVENTS]
+
+    logs = log_exporter.get_finished_logs()
+    assert len(logs) == 2
+    assert_message_in_logs(
+        logs[0], "gen_ai.user.message", {"content": [{"role": "user", "content": "Hi"}]}
+    )
+    assert_message_in_logs(
+        logs[1],
+        "gen_ai.choice",
+        {
+            "index": 0,
+            "finish_reason": "COMPLETE",
+            "message": {"content": [{"type": "text", "thinking": None, "text": "Hello"}]},
+        },
+    )
 
 
 def assert_message_in_logs(log: ReadableLogRecord, event_name: str, expected_content: dict):
