@@ -281,6 +281,35 @@ def recipe_workflow_agents():
     return main_chat_agent, recipe_editor_agent
 
 
+# Response headers that identify the account or the request; vcrpy's
+# filter_headers only scrubs request headers.
+_RESPONSE_HEADERS_TO_SCRUB = frozenset({
+    "set-cookie",
+    "openai-organization",
+    "openai-project",
+    "x-request-id",
+    "cf-ray",
+})
+
+
+def _scrub_response_headers(response):
+    headers = response.get("headers", {})
+    for name in list(headers):
+        if name.lower() in _RESPONSE_HEADERS_TO_SCRUB:
+            del headers[name]
+    return response
+
+
 @pytest.fixture(scope="module")
 def vcr_config():
-    return {"filter_headers": ["authorization", "api-key"]}
+    return {
+        "filter_headers": [
+            "authorization",
+            "api-key",
+            "cookie",
+            "openai-organization",
+            "openai-project",
+            "x-stainless-agent",
+        ],
+        "before_record_response": _scrub_response_headers,
+    }

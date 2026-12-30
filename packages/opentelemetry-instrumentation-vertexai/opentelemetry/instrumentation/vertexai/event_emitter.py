@@ -2,7 +2,7 @@ from dataclasses import asdict
 from enum import Enum
 from typing import Union
 
-from opentelemetry._logs import LogRecord
+from opentelemetry.instrumentation.vertexai._logs_compat import LogRecord
 from opentelemetry.instrumentation.vertexai.event_models import (
     ChoiceEvent,
     MessageEvent,

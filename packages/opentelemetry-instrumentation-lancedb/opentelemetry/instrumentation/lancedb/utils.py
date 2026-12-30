@@ -1,3 +1,4 @@
+import inspect
 import logging
 import traceback
 from opentelemetry.instrumentation.lancedb.config import Config
@@ -26,3 +27,20 @@ def dont_throw(func):
                 Config.exception_logger(e)
 
     return wrapper
+
+
+def get_call_arguments(wrapped, args, kwargs):
+    """
+    Bind ``args`` and ``kwargs`` to the wrapped method's signature and return
+    them as a single name -> value dict.
+
+    Uses ``inspect.signature(wrapped).bind_partial`` so arguments passed
+    positionally (for example ``table.add(data)``) are captured by parameter
+    name instead of being silently dropped. Falls back to the original
+    ``kwargs`` if inspection or binding fails.
+    """
+    try:
+        bound = inspect.signature(wrapped).bind_partial(*args, **kwargs)
+        return dict(bound.arguments)
+    except Exception:
+        return dict(kwargs)

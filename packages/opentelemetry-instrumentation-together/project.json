@@ -51,12 +51,16 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/tools/tox/**/*"
+      ],
       "outputs": [
         "{workspaceRoot}/reports/packages/opentelemetry-instrumentation-together/unittests",
         "{workspaceRoot}/coverage/packages/opentelemetry-instrumentation-together"
       ],
       "options": {
-        "command": "uv run pytest tests/",
+        "command": "uv run --project ../../tools/tox --locked tox p",
         "cwd": "packages/opentelemetry-instrumentation-together"
       }
     },
