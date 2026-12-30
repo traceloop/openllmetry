@@ -5,7 +5,7 @@
   "scripts": {},
   "private": true,
   "devDependencies": {
-    "@nx/devkit": "^24.1.1",
+    "@nx/devkit": "^24.2.1",
     "@nxlv/python": "^23.6.0",
     "nx": "^24.1.1"
   },
