@@ -16,6 +16,8 @@ from opentelemetry.instrumentation.watsonx import WatsonxInstrumentor
 WatsonxInstrumentor().instrument()
 ```
 
+Manual instrumentation supports `ibm-watsonx-ai` (0.1.1 or later) and `ibm-watson-machine-learning` (1.0.333 or later). It can instrument either client individually or both in the same process.
+
 ## Privacy
 
 **By default, this instrumentation logs prompts, completions, and embeddings to span attributes**. This gives you a clear visibility into how your LLM application is working, and can make it easy to debug and evaluate the quality of the outputs.
