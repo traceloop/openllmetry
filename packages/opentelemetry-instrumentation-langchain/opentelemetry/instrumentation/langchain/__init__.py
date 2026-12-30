@@ -7,7 +7,7 @@ from typing import Collection, Optional
 from opentelemetry import context as context_api
 
 
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.langchain._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.langchain.callback_handler import (
     TraceloopCallbackHandler,

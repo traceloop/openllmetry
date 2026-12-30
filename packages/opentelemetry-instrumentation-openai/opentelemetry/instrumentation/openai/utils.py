@@ -9,7 +9,7 @@ from importlib.metadata import version
 from packaging import version as pkg_version
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger
+from opentelemetry.instrumentation.openai._logs_compat import Logger
 from opentelemetry.instrumentation.openai.shared.config import Config
 
 import openai
@@ -127,6 +127,25 @@ def _with_chat_telemetry_wrapper(func):
         return wrapper
 
     return _with_chat_telemetry
+
+
+def _with_responses_telemetry_wrapper(func):
+    def _with_responses_telemetry(tracer, token_histogram=None, duration_histogram=None, is_poll=False):
+        def wrapper(wrapped, instance, args, kwargs):
+            return func(
+                tracer,
+                token_histogram,
+                duration_histogram,
+                wrapped,
+                instance,
+                args,
+                kwargs,
+                is_poll=is_poll,
+            )
+
+        return wrapper
+
+    return _with_responses_telemetry
 
 
 def _with_tracer_wrapper(func):

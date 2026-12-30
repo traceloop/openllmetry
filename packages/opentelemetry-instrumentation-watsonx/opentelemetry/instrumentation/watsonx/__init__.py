@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Collection, Optional, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.watsonx._logs_compat import Logger, get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
@@ -451,8 +451,6 @@ def _build_and_set_stream_response(
             duration = None
         if duration and isinstance(duration, (float, int)) and duration_histogram:
             duration_histogram.record(duration, attributes=shared_attributes)
-
-        span.set_status(Status(StatusCode.OK))
     except Exception as e:
         span.set_attribute(ERROR_TYPE, e.__class__.__name__)
         span.record_exception(e)

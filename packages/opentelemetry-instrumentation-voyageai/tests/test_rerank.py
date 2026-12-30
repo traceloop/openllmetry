@@ -17,9 +17,9 @@ def test_voyageai_rerank_legacy(
     ]
 
     result = voyageai_client.rerank(
-        query=query,
-        documents=documents,
-        model="rerank-2-lite",
+        query,
+        documents,
+        "rerank-2-lite",
         top_k=3,
     )
 
@@ -91,9 +91,9 @@ async def test_voyageai_rerank_async_legacy(
     ]
 
     result = await async_voyageai_client.rerank(
-        query=query,
-        documents=documents,
-        model="rerank-2-lite",
+        query,
+        documents,
+        "rerank-2-lite",
         top_k=2,
     )
 

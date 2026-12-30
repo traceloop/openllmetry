@@ -128,7 +128,7 @@ def test_wrapped_stream_yields_chunks_and_ends_span(tracer, exporter, model):
     stream.close()
 
     (span,) = exporter.get_finished_spans()
-    assert span.status.status_code.name == "OK"
+    assert span.status.status_code.name == "UNSET"
 
 
 @pytest.mark.parametrize("params_type", ["dict", "object", "TextGenParameters", "TextChatParameters"])

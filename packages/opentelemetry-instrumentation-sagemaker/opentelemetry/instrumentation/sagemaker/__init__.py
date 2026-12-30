@@ -5,7 +5,7 @@ from functools import wraps
 from typing import Collection, Optional
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.sagemaker._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.sagemaker.config import Config
 from opentelemetry.instrumentation.sagemaker.event_emitter import (
@@ -28,6 +28,9 @@ from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
     unwrap,
 )
+from opentelemetry.semconv._incubating.attributes import (
+    gen_ai_attributes as GenAIAttributes,
+)
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
@@ -46,6 +49,8 @@ WRAPPED_METHODS = [
     },
     {"package": "botocore.session", "object": "Session", "method": "create_client"},
 ]
+
+SPAN_ATTRIBUTES = {GenAIAttributes.GEN_AI_PROVIDER_NAME: "sagemaker"}
 
 
 def _with_tracer_wrapper(func):
@@ -97,7 +102,7 @@ def _instrumented_endpoint_invoke(fn, tracer, event_logger):
             return fn(*args, **kwargs)
 
         with tracer.start_as_current_span(
-            "sagemaker.completion", kind=SpanKind.CLIENT,
+            "sagemaker.completion", kind=SpanKind.CLIENT, attributes=SPAN_ATTRIBUTES,
             record_exception=False, set_status_on_exception=False,
         ) as span:
             try:
@@ -120,7 +125,9 @@ def _instrumented_endpoint_invoke_with_response_stream(fn, tracer, event_logger)
         if context_api.get_value(SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY):
             return fn(*args, **kwargs)
 
-        span = tracer.start_span("sagemaker.completion", kind=SpanKind.CLIENT)
+        span = tracer.start_span(
+            "sagemaker.completion", kind=SpanKind.CLIENT, attributes=SPAN_ATTRIBUTES
+        )
 
         try:
             response = fn(*args, **kwargs)
@@ -141,7 +148,7 @@ def _instrumented_endpoint_invoke_with_response_stream(fn, tracer, event_logger)
 
 def _handle_stream_call(span, event_logger, kwargs, response):
     @dont_throw
-    def stream_done(response_body):
+    def set_stream_attributes(response_body):
         # Handle Request
         if should_emit_events() and event_logger is not None:
             emit_message_event(kwargs, event_logger)
@@ -156,7 +163,15 @@ def _handle_stream_call(span, event_logger, kwargs, response):
         else:
             set_stream_response_attributes(span, response_body)
 
-        span.end()
+    def stream_done(response_body, error=None):
+        try:
+            set_stream_attributes(response_body)
+            if error is not None:
+                span.set_attribute(ERROR_TYPE, error.__class__.__name__)
+                span.record_exception(error)
+                span.set_status(Status(StatusCode.ERROR, str(error)))
+        finally:
+            span.end()
 
     response["Body"] = StreamingWrapper(response["Body"], stream_done)
 

@@ -2,7 +2,7 @@ from dataclasses import asdict
 from enum import Enum
 from typing import Union
 
-from opentelemetry._logs import Logger, LogRecord
+from opentelemetry.instrumentation.watsonx._logs_compat import Logger, LogRecord
 from opentelemetry.instrumentation.watsonx.event_models import ChoiceEvent, MessageEvent
 from opentelemetry.instrumentation.watsonx.utils import (
     should_emit_events,
