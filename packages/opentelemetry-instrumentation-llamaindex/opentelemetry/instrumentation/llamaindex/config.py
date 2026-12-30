@@ -1,6 +1,6 @@
 from typing import Optional
 
-from opentelemetry._logs import Logger
+from opentelemetry.instrumentation.llamaindex._logs_compat import Logger
 
 
 class Config:

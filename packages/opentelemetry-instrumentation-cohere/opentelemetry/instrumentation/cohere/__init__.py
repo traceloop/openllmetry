@@ -4,7 +4,7 @@ import logging
 from typing import Collection, Union
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import Logger, get_logger
+from opentelemetry.instrumentation.cohere._logs_compat import Logger, get_logger
 from opentelemetry.instrumentation.cohere.config import Config
 from opentelemetry.instrumentation.cohere.event_emitter import (
     emit_input_event,
@@ -32,6 +32,7 @@ from opentelemetry.instrumentation.utils import (
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import (
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     LLMRequestTypeValues,
@@ -238,6 +239,7 @@ def _wrap(
             response = wrapped(*args, **kwargs)
         except Exception as e:
             if span.is_recording():
+                span.set_attribute(ERROR_TYPE, type(e).__name__)
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
                 span.end()
@@ -285,6 +287,7 @@ async def _awrap(
             response = await wrapped(*args, **kwargs)
         except Exception as e:
             if span.is_recording():
+                span.set_attribute(ERROR_TYPE, type(e).__name__)
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 span.record_exception(e)
                 span.end()

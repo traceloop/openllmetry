@@ -59,4 +59,4 @@ def test_wrapped_stream_yields_items_and_ends_span(tracer_provider, span_exporte
     stream.close()
 
     (finished,) = span_exporter.get_finished_spans()
-    assert finished.status.status_code.name == "OK"
+    assert finished.status.status_code.name == "UNSET"

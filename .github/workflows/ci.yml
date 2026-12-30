@@ -7,9 +7,21 @@ on:
   push:
     branches:
       - "main"
+  merge_group:
+    types: [checks_requested]
+
+# A new push to a PR cancels that PR's older run. Runs on main and in the merge queue have
+# no PR number, so each gets its own group and is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   PIP_NO_CACHE_DIR: 1
+  # nltk>=3.10 refuses to read hardlinked data files (CWE-59 guard), and uv
+  # hardlinks packages from its cache, which breaks llama-index's bundled nltk
+  # stopwords. Copy instead, for every package that pulls nltk.
+  UV_LINK_MODE: copy
 
 jobs:
   lint-pr:
@@ -20,57 +32,78 @@ jobs:
       pull-requests: read
     steps:
       - name: Validate PR title
-        uses: amannn/action-semantic-pull-request@e32d7e603df1aa1ba07e981f2a23455dee596825 # v5
+        uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6.1.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  cla-merge-queue:
+    name: CLA (merge queue)
+    runs-on: ubuntu-latest
+    # The required license/cla status is set by the CLA bot, which only reports on
+    # pull requests, never on the merge queue's gh-readonly-queue/* commits. Without
+    # this job, queued PRs would wait forever for it. Setting it here is safe: the
+    # ruleset requires license/cla on the PR itself, so a PR can only enter the
+    # queue after passing the real CLA check.
+    if: github.event_name == 'merge_group'
+    permissions:
+      statuses: write
+    steps:
+      - name: Report license/cla on the merge group commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+            -f state=success \
+            -f context=license/cla \
+            -f description="CLA was verified on the pull request before it entered the merge queue"
 
   lint:
     name: Lint
     runs-on: ubuntu-latest
 
     steps:
-      - name: Free up disk space
-        run: |
-          # Remove unnecessary software and cached packages
-          sudo apt-get remove -y '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' azure-cli google-cloud-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri || true
-          sudo apt-get autoremove -y
-          sudo apt-get clean
-          # Remove Docker images and containers
-          docker system prune -af || true
-          # Remove additional system files
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          sudo rm -rf /imagegeneration || true
-          # Clear APT cache completely
-          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* || true
-          # Show available space
-          df -h
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Disk space before
+        run: df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{  github.event.pull_request.head.sha }}
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.11
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "latest"
+          enable-cache: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 18
+          node-version: 22
 
-      - uses: nrwl/nx-set-shas@3e9ad7370203c1e93d109be57f3b72eb0eb511b1 # v4.4.0
+      - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+        with:
+          # On merge_group, the default (true) diffs against HEAD^1, which is the
+          # previous queue entry when several PRs are queued, so changes from PRs
+          # ahead in the queue would not count as affected. With false, the base is
+          # the last commit on main with a successful push run, as on push to main.
+          use-previous-merge-group-commit: false
       - run: npm ci --cache ~/.npm --prefer-offline
       - name: Clean npm cache
         run: npm cache clean --force || true
-      - run: npx nx affected -t install
+      # sample-app is not installed because its lock pulls several GB of CUDA wheels on Linux.
+      # It is still linted: its lint target syncs only the small dev group.
+      - run: npx nx affected -t install --exclude='sample-app'
       - run: npx nx affected -t lint --parallel=3
       - run: npx nx affected -t type-check --parallel=3
+      - name: Disk space after
+        if: always()
+        run: df -h /
 
   build-packages:
     name: Build Packages
@@ -80,57 +113,44 @@ jobs:
         python-version: ["3.11"]
 
     steps:
-      - name: Free up disk space
-        run: |
-          # Remove unnecessary software and cached packages
-          sudo apt-get remove -y '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' azure-cli google-cloud-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri || true
-          sudo apt-get autoremove -y
-          sudo apt-get clean
-          # Remove Docker images and containers
-          docker system prune -af || true
-          # Remove additional system files
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          sudo rm -rf /imagegeneration || true
-          # Clear APT cache completely
-          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* || true
-          # Show available space
-          df -h
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Disk space before
+        run: df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "latest"
+          enable-cache: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 18
+          node-version: 22
 
-      - uses: nrwl/nx-set-shas@3e9ad7370203c1e93d109be57f3b72eb0eb511b1 # v4.4.0
+      - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+        with:
+          # See the comment in the Lint job.
+          use-previous-merge-group-commit: false
 
       - run: npm ci --cache ~/.npm --prefer-offline
       - name: Clean npm cache
         run: npm cache clean --force || true
 
-      - name: Install
-        run: npx nx affected -t install --parallel=2
-
-
+      # No install step: build-release runs `uv build`, which uses its own isolated environment.
       - name: Build
         run: npx nx affected -t build-release --parallel=2
 
-      - name: Clean build artifacts to save space
-        run: |
-          find packages -name "dist" -type d -exec rm -rf {} + || true
-          find packages -name "*.egg-info" -type d -exec rm -rf {} + || true
+      - name: Disk space after
+        if: always()
+        run: df -h /
 
   test-packages:
     name: Test Packages
@@ -139,61 +159,57 @@ jobs:
       contents: "read"
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
+    env:
+      # Without this, uv uses each package's .python-version and ignores the matrix.
+      UV_PYTHON: ${{ matrix.python-version }}
+      # SDK lanes (tox.ini): 3.11 runs all of env_list, 3.12 and 3.13 only the locked lane.
+      TOX_LABELS: ${{ matrix.python-version != '3.11' && 'main' || '' }}
+      # haystack's tests can't run on 3.13: its haystack-ai<2.4 pin needs numpy<2 (no cp313 wheels).
+      TEST_EXCLUDE: ${{ matrix.python-version == '3.13' && 'sample-app,opentelemetry-instrumentation-haystack' || 'sample-app' }}
 
     steps:
-      - name: Free up disk space
-        run: |
-          # Remove unnecessary software and cached packages
-          sudo apt-get remove -y '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' azure-cli google-cloud-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri || true
-          sudo apt-get autoremove -y
-          sudo apt-get clean
-          # Remove Docker images and containers
-          docker system prune -af || true
-          # Remove additional system files
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          sudo rm -rf /imagegeneration || true
-          # Clear APT cache completely
-          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* || true
-          # Show available space
-          df -h
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Disk space before
+        run: df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{  github.event.pull_request.head.sha }}
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "latest"
+          enable-cache: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 18
+          node-version: 22
 
-      - uses: nrwl/nx-set-shas@3e9ad7370203c1e93d109be57f3b72eb0eb511b1 # v4.4.0
+      - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+        with:
+          # See the comment in the Lint job.
+          use-previous-merge-group-commit: false
 
       - run: npm ci --cache ~/.npm --prefer-offline
       - name: Clean npm cache
         run: npm cache clean --force || true
 
       - name: Install
-        run: npx nx affected -t install --exclude='sample-app' --parallel=2
-
+        run: npx nx affected -t install --exclude="$TEST_EXCLUDE" --parallel=2
 
       - name: Test
         env:
           HAYSTACK_TELEMETRY_ENABLED: False
-        run: npx nx affected -t test --exclude='sample-app' --exclude='opentelemetry-instrumentation-haystack' --parallel=2
+        # stream: Nx's default style hides the output of passing targets, including which SDK each lane ran.
+        run: npx nx affected -t test --exclude="$TEST_EXCLUDE" --parallel=2 --outputStyle=stream
 
-      - name: Clean test artifacts to save space
-        run: |
-          find packages -name ".pytest_cache" -type d -exec rm -rf {} + || true
-          find packages -name "__pycache__" -type d -exec rm -rf {} + || true
-          find packages -name "*.pyc" -delete || true
+      - name: Disk space after
+        if: always()
+        run: df -h /

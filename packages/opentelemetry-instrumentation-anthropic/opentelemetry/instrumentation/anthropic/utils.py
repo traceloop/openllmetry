@@ -7,6 +7,7 @@ import threading
 import traceback
 from importlib.metadata import version
 
+import anthropic
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.anthropic.config import Config
 from opentelemetry.semconv._incubating.attributes import (
@@ -19,12 +20,30 @@ _PYDANTIC_VERSION = version("pydantic")
 
 TRACELOOP_TRACE_CONTENT = "TRACELOOP_TRACE_CONTENT"
 
+# Older anthropic SDKs do not export every sentinel type, so resolve them defensively
+_SENTINEL_TYPES = tuple(
+    getattr(anthropic, name)
+    for name in ("NotGiven", "Omit")
+    if hasattr(anthropic, name)
+)
+
 
 def set_span_attribute(span, name, value):
     if value is not None:
         if value != "":
             span.set_attribute(name, value)
     return
+
+
+def strip_sentinels(kwargs):
+    """Return a copy of kwargs without Anthropic SDK sentinels (NOT_GIVEN, omit).
+
+    Callers and frameworks forward these sentinels for unset params. Telemetry
+    must not read them as values: OpenTelemetry rejects them as attributes, and
+    a sentinel passed as tools fails iteration. Only the dict that telemetry
+    reads is filtered; the wrapped call still gets the original kwargs.
+    """
+    return {k: v for k, v in kwargs.items() if not isinstance(v, _SENTINEL_TYPES)}
 
 
 def should_send_prompts():

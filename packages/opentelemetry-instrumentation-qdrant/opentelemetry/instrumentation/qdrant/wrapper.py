@@ -1,6 +1,5 @@
 from opentelemetry import context as context_api
 from opentelemetry.instrumentation.qdrant.utils import dont_throw
-from opentelemetry.trace.status import Status, StatusCode
 from opentelemetry.instrumentation.utils import (
     _SUPPRESS_INSTRUMENTATION_KEY,
 )
@@ -71,8 +70,6 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
             _set_batch_search_attributes(span, args, kwargs, method)
 
         response = wrapped(*args, **kwargs)
-        if response:
-            span.set_status(Status(StatusCode.OK))
     return response
 
 
