@@ -355,32 +355,41 @@ class OpenAIV1Instrumentor(BaseInstrumentor):
         )
 
     def _uninstrument(self, **kwargs):
-        unwrap("openai.resources.chat.completions", "Completions.create")
-        unwrap("openai.resources.completions", "Completions.create")
-        unwrap("openai.resources.embeddings", "Embeddings.create")
-        unwrap("openai.resources.chat.completions", "AsyncCompletions.create")
-        unwrap("openai.resources.completions", "AsyncCompletions.create")
-        unwrap("openai.resources.embeddings", "AsyncEmbeddings.create")
-        unwrap("openai.resources.images", "Images.generate")
+        unwrap("openai.resources.chat.completions.Completions", "create")
+        unwrap("openai.resources.completions.Completions", "create")
+        unwrap("openai.resources.embeddings.Embeddings", "create")
+        unwrap("openai.resources.chat.completions.AsyncCompletions", "create")
+        unwrap("openai.resources.completions.AsyncCompletions", "create")
+        unwrap("openai.resources.embeddings.AsyncEmbeddings", "create")
+        unwrap("openai.resources.images.Images", "generate")
 
-        # Beta APIs may not be available consistently in all versions
-        try:
-            unwrap("openai.resources.beta.assistants", "Assistants.create")
-            unwrap("openai.resources.beta.chat.completions", "Completions.parse")
-            unwrap("openai.resources.beta.chat.completions", "AsyncCompletions.parse")
-            unwrap("openai.resources.beta.threads.runs", "Runs.create")
-            unwrap("openai.resources.beta.threads.runs", "Runs.retrieve")
-            unwrap("openai.resources.beta.threads.runs", "Runs.create_and_stream")
-            unwrap("openai.resources.beta.threads.messages", "Messages.list")
-            unwrap("openai.resources.responses", "Responses.create")
-            unwrap("openai.resources.responses", "Responses.retrieve")
-            unwrap("openai.resources.responses", "Responses.parse")
-            unwrap("openai.resources.responses", "Responses.cancel")
-            unwrap("openai.resources.responses", "AsyncResponses.create")
-            unwrap("openai.resources.responses", "AsyncResponses.retrieve")
-            unwrap("openai.resources.responses", "AsyncResponses.parse")
-            unwrap("openai.resources.responses", "AsyncResponses.cancel")
-            unwrap("openai.resources.beta.realtime.realtime", "Realtime.connect")
-            unwrap("openai.resources.beta.realtime.realtime", "AsyncRealtime.connect")
-        except ImportError:
-            pass
+        # Beta APIs and other optional targets (e.g. Completions.parse on
+        # newer SDKs, Responses) may not be available consistently in all
+        # versions. Mirror _try_wrap: skip only the missing target instead
+        # of aborting the remaining unwraps.
+        optional_targets = [
+            ("openai.resources.chat.completions.Completions", "parse"),
+            ("openai.resources.chat.completions.AsyncCompletions", "parse"),
+            ("openai.resources.beta.assistants.Assistants", "create"),
+            ("openai.resources.beta.chat.completions.Completions", "parse"),
+            ("openai.resources.beta.chat.completions.AsyncCompletions", "parse"),
+            ("openai.resources.beta.threads.runs.Runs", "create"),
+            ("openai.resources.beta.threads.runs.Runs", "retrieve"),
+            ("openai.resources.beta.threads.runs.Runs", "create_and_stream"),
+            ("openai.resources.beta.threads.messages.Messages", "list"),
+            ("openai.resources.responses.Responses", "create"),
+            ("openai.resources.responses.Responses", "retrieve"),
+            ("openai.resources.responses.Responses", "parse"),
+            ("openai.resources.responses.Responses", "cancel"),
+            ("openai.resources.responses.AsyncResponses", "create"),
+            ("openai.resources.responses.AsyncResponses", "retrieve"),
+            ("openai.resources.responses.AsyncResponses", "parse"),
+            ("openai.resources.responses.AsyncResponses", "cancel"),
+            ("openai.resources.beta.realtime.realtime.Realtime", "connect"),
+            ("openai.resources.beta.realtime.realtime.AsyncRealtime", "connect"),
+        ]
+        for target, method in optional_targets:
+            try:
+                unwrap(target, method)
+            except (ImportError, AttributeError):
+                continue
