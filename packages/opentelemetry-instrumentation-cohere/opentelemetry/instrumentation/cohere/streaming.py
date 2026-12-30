@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from opentelemetry.instrumentation.cohere.event_emitter import emit_response_events
 from opentelemetry.instrumentation.cohere.utils import (
     dont_throw,
@@ -16,6 +18,11 @@ DEFAULT_MESSAGE = {
     "tool_plan": "",
     # TODO: Add citations
 }
+
+
+def _default_message():
+    """Return a fresh default so one stream cannot mutate another's message."""
+    return deepcopy(DEFAULT_MESSAGE)
 
 
 @dont_throw
@@ -71,7 +78,7 @@ async def aprocess_chat_v1_streaming_response(span, event_logger, llm_request_ty
 def process_chat_v2_streaming_response(span, event_logger, llm_request_type, response):
     final_response = {
         "finish_reason": None,
-        "message": DEFAULT_MESSAGE,
+        "message": _default_message(),
         "usage": {},
         "id": "",
         "error": None,
@@ -111,7 +118,7 @@ def process_chat_v2_streaming_response(span, event_logger, llm_request_type, res
 async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_type, response):
     final_response = {
         "finish_reason": None,
-        "message": DEFAULT_MESSAGE,
+        "message": _default_message(),
         "usage": {},
         "id": "",
         "error": None,
@@ -122,25 +129,27 @@ async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_ty
         "type": "function",
         "function": {"name": "", "arguments": "", "description": ""},
     }
-    async for item in response:
-        span.add_event(name=f"{SpanAttributes.LLM_CONTENT_COMPLETION_CHUNK}")
-        item_to_yield = item
-        try:
-            _accumulate_stream_item(item, current_content_item, current_tool_call_item, final_response)
-        except Exception:
-            pass
-        yield item_to_yield
+    try:
+        async for item in response:
+            span.add_event(name=f"{SpanAttributes.LLM_CONTENT_COMPLETION_CHUNK}")
+            item_to_yield = item
+            try:
+                _accumulate_stream_item(item, current_content_item, current_tool_call_item, final_response)
+            except Exception:
+                pass
+            yield item_to_yield
 
-    set_span_response_attributes(span, final_response)
-    if should_emit_events():
-        emit_response_events(event_logger, llm_request_type, final_response)
-    elif should_send_prompts():
-        _set_span_chat_response(span, final_response)
-    if final_response.get("error"):
-        span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
-        span.record_exception(final_response.get("error"))
-    else:
-        span.set_status(Status(StatusCode.OK))
+        set_span_response_attributes(span, final_response)
+        if should_emit_events():
+            emit_response_events(event_logger, llm_request_type, final_response)
+        elif should_send_prompts():
+            _set_span_chat_response(span, final_response)
+        if final_response.get("error"):
+            span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
+            span.record_exception(final_response.get("error"))
+        else:
+            span.set_status(Status(StatusCode.OK))
+    finally:
         span.end()
 
 
@@ -148,7 +157,7 @@ async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_ty
 def _accumulate_stream_item(item, current_content_item, current_tool_call_item, final_response):
     item_dict = to_dict(item)
     if item_dict.get("type") == "message-start":
-        final_response["message"] = (item_dict.get("delta") or {}).get("message") or {**DEFAULT_MESSAGE}
+        final_response["message"] = (item_dict.get("delta") or {}).get("message") or _default_message()
         final_response["id"] = item_dict.get("id")
     elif item_dict.get("type") == "content-start":
         new_content_item = ((item_dict.get("delta") or {}).get("message") or {}).get("content")
