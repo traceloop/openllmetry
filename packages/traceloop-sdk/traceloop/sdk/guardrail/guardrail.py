@@ -287,7 +287,7 @@ class Guardrails:
         input_schema: Optional[Type[BaseModel]] = None,
     ) -> GuardrailResponse:
         """Execute an evaluator via /v2/guardrails/{slug}/execute."""
-        _validate_evaluator_input(evaluator_slug, input)
+        _validate_evaluator_input(evaluator_slug, input, evaluator_config)
 
         body: Dict[str, Any] = {"input": input}
         if evaluator_config is not None:
