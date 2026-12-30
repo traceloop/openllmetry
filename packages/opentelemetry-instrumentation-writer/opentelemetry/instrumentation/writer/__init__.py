@@ -10,6 +10,7 @@ from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.utils import (_SUPPRESS_INSTRUMENTATION_KEY,
                                                  unwrap)
 from opentelemetry.metrics import Histogram, Meter, get_meter
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv._incubating.metrics import \
     gen_ai_metrics as GenAIMetrics
 from opentelemetry.semconv_ai import (
@@ -189,7 +190,9 @@ def _create_stream_processor(
         last_token_time = time.time()
     except Exception:
         if span.is_recording():
-            span.set_status(Status(StatusCode.ERROR))
+            span.set_attribute(ERROR_TYPE, ex.__class__.__name__)
+            span.record_exception(ex)
+            span.set_status(Status(StatusCode.ERROR, str(ex)))
         raise
     finally:
         metrics_attributes = response_attributes(accumulated_response, method)
@@ -244,7 +247,9 @@ async def _create_async_stream_processor(
         last_token_time = time.time()
     except Exception:
         if span.is_recording():
-            span.set_status(Status(StatusCode.ERROR))
+            span.set_attribute(ERROR_TYPE, ex.__class__.__name__)
+            span.record_exception(ex)
+            span.set_status(Status(StatusCode.ERROR, str(ex)))
         raise
     finally:
         metrics_attributes = response_attributes(accumulated_response, method)
