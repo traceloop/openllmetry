@@ -1,4 +1,5 @@
 from opentelemetry.instrumentation.marqo.utils import dont_throw
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv.trace import SpanAttributes
 
 from opentelemetry import context as context_api
@@ -48,13 +49,22 @@ def _wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
         elif to_wrap.get("method") == "delete_documents":
             _set_delete_documents_attributes(span, kwargs)
 
-        return_value = wrapped(*args, **kwargs)
+        try:
+            return_value = wrapped(*args, **kwargs)
+        except Exception as error:
+            _record_error_type(span, error)
+            raise
         if to_wrap.get("method") == "search":
             _set_search_result_attributes(span, return_value)
         if to_wrap.get("method") == "delete_documents":
             _set_delete_documents_response_attributes(span, return_value)
 
     return return_value
+
+
+@dont_throw
+def _record_error_type(span, error):
+    span.set_attribute(ERROR_TYPE, type(error).__name__)
 
 
 def count_or_none(obj):
