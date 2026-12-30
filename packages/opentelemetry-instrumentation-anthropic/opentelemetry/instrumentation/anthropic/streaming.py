@@ -63,16 +63,14 @@ def _process_response_item(item, complete_response):
         for event in complete_response.get("events", []):
             event["finish_reason"] = item.delta.stop_reason
         if item.usage:
-            if "usage" in complete_response:
-                item_output_tokens = dict(item.usage).get("output_tokens", 0)
-                existing_output_tokens = complete_response["usage"].get(
-                    "output_tokens", 0
-                )
-                complete_response["usage"]["output_tokens"] = (
-                    item_output_tokens + existing_output_tokens
-                )
+            item_usage = dict(item.usage)
+            if complete_response.get("usage"):
+                # Anthropic's message_delta.usage.output_tokens is cumulative, not a delta.
+                item_output_tokens = item_usage.get("output_tokens")
+                if item_output_tokens is not None:
+                    complete_response["usage"]["output_tokens"] = item_output_tokens
             else:
-                complete_response["usage"] = dict(item.usage)
+                complete_response["usage"] = item_usage
 
 
 def _set_token_usage(
