@@ -53,11 +53,9 @@ def emit_event(
 def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
     body = asdict(event)
 
-    if event.role in VALID_MESSAGE_ROLES:
+    if isinstance(event.role, str) and event.role in VALID_MESSAGE_ROLES:
         name = "gen_ai.{}.message".format(event.role)
-        # According to the semantic conventions, the role is conditionally required if available
-        # and not equal to the "role" in the message name. So, remove the role from the body if
-        # it is the same as the in the event name.
+        # The event name already conveys a known role.
         body.pop("role", None)
     else:
         name = "gen_ai.user.message"
@@ -69,6 +67,8 @@ def _emit_message_event(event: MessageEvent, event_logger: Logger) -> None:
         del body["tool_calls"]
 
     if not should_send_prompts():
+        # An application-defined role can contain private text.
+        body.pop("role", None)
         del body["content"]
         if body.get("tool_calls") is not None:
             for tool_call in body["tool_calls"]:
