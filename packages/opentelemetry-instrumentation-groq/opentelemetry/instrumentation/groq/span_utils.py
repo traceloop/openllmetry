@@ -183,6 +183,16 @@ def set_streaming_response_attributes(span, accumulated_content, finish_reason=N
     set_span_attribute(span, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json.dumps([message]))
 
 
+@dont_throw
+def set_streaming_response_identity(span, response_model, response_id):
+    """Set gen_ai.response.model and gen_ai.response.id as reported on the stream chunks."""
+    if not span.is_recording():
+        return
+
+    set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_MODEL, response_model)
+    set_span_attribute(span, GEN_AI_RESPONSE_ID, response_id)
+
+
 def set_model_streaming_response_attributes(span, usage, finish_reasons=None):
     if not span.is_recording():
         return
