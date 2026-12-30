@@ -426,9 +426,11 @@ def entity_method(
                 _handle_span_input(span, args, kwargs, cls=JSONEncoder)
                 try:
                     res = fn(*args, **kwargs)
-                except Exception as e:
-                    span.set_status(Status(StatusCode.ERROR, str(e)))
-                    span.record_exception(e)
+                except BaseException as e:
+                    # Match async_wrap's finally even when cancellation bypasses
+                    # Exception. Only ordinary exceptions are recorded as errors.
+                    if isinstance(e, Exception):
+                        _record_error(span, e)
                     _cleanup_span(span, ctx_tokens)
                     raise
 
