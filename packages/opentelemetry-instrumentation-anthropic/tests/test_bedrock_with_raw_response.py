@@ -1,3 +1,4 @@
+import inspect
 import json
 import os
 import pytest
@@ -60,11 +61,10 @@ async def test_async_anthropic_bedrock_with_raw_response(
     assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about OpenTelemetry"
     assert input_messages[0]["role"] == "user"
     # For raw response, content is accessed differently
-    response_content = (
-        response.parse().content[0].text
-        if hasattr(response, "parse")
-        else response.content[0].text
-    )
+    parsed = response.parse()
+    if inspect.isawaitable(parsed):
+        parsed = await parsed
+    response_content = parsed.content[0].text
     output_messages = json.loads(anthropic_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
     text_parts = [p for p in output_messages[-1]["parts"] if p["type"] == "text"]
     assert text_parts[0]["content"] == response_content
@@ -154,11 +154,10 @@ async def test_async_anthropic_bedrock_beta_with_raw_response(
     assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about OpenTelemetry"
     assert input_messages[0]["role"] == "user"
     # For raw response, content is accessed differently
-    response_content = (
-        response.parse().content[0].text
-        if hasattr(response, "parse")
-        else response.content[0].text
-    )
+    parsed = response.parse()
+    if inspect.isawaitable(parsed):
+        parsed = await parsed
+    response_content = parsed.content[0].text
     output_messages = json.loads(anthropic_span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
     text_parts = [p for p in output_messages[-1]["parts"] if p["type"] == "text"]
     assert text_parts[0]["content"] == response_content
