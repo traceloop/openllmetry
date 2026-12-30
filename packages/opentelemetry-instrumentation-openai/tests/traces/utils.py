@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 # from: https://stackoverflow.com/a/41599695/2749989
 def spy_decorator(method_to_decorate):
+    # A spy, not a stub: the real method still runs, so the response comes from the cassette.
     mock = MagicMock()
 
     def wrapper(self, *args, **kwargs):

@@ -1,27 +1,27 @@
 import logging
 from typing import Dict, Optional, Any, cast
 
-from opentelemetry.exporter.otlp.proto.grpc._log_exporter import (
-    OTLPLogExporter as GRPCExporter,
-)
-from opentelemetry.exporter.otlp.proto.http._log_exporter import (
-    OTLPLogExporter as HTTPExporter,
-)
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk._logs.export import LogExporter, BatchLogRecordProcessor
-from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-
 from opentelemetry.instrumentation.logging import LoggingInstrumentor
+from opentelemetry.sdk.resources import Resource
+
+from traceloop.sdk.logging._compat import (
+    BatchLogRecordProcessor,
+    GRPCLogExporter as GRPCExporter,
+    HTTPLogExporter as HTTPExporter,
+    LoggerProvider,
+    LoggingHandler,
+    LogRecordExporter,
+)
 
 
 class LoggerWrapper(object):
     resource_attributes: Dict[Any, Any] = {}
     endpoint: Optional[str] = None
     headers: Dict[str, str] = {}
-    __logging_exporter: Optional[LogExporter] = None
+    __logging_exporter: Optional[LogRecordExporter] = None
     __logging_provider: Optional[LoggerProvider] = None
 
-    def __new__(cls, exporter: Optional[LogExporter] = None) -> "LoggerWrapper":
+    def __new__(cls, exporter: Optional[LogRecordExporter] = None) -> "LoggerWrapper":
         if not hasattr(cls, "instance"):
             obj = cls.instance = super(LoggerWrapper, cls).__new__(cls)
             if not LoggerWrapper.endpoint:
@@ -50,15 +50,15 @@ class LoggerWrapper(object):
         LoggerWrapper.headers = headers
 
 
-def init_logging_exporter(endpoint: str, headers: Dict[str, str]) -> LogExporter:
+def init_logging_exporter(endpoint: str, headers: Dict[str, str]) -> LogRecordExporter:
     if "http" in endpoint.lower() or "https" in endpoint.lower():
-        return cast(LogExporter, HTTPExporter(endpoint=f"{endpoint}/v1/logs", headers=headers))
+        return cast(LogRecordExporter, HTTPExporter(endpoint=f"{endpoint}/v1/logs", headers=headers))
     else:
-        return cast(LogExporter, GRPCExporter(endpoint=endpoint, headers=headers))
+        return cast(LogRecordExporter, GRPCExporter(endpoint=endpoint, headers=headers))
 
 
 def init_logging_provider(
-    exporter: LogExporter, resource_attributes: Optional[Dict[Any, Any]] = None
+    exporter: LogRecordExporter, resource_attributes: Optional[Dict[Any, Any]] = None
 ) -> LoggerProvider:
     resource = (
         Resource.create(resource_attributes)

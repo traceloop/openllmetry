@@ -6,7 +6,7 @@ import pytest
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageFunctionToolCall,
 )
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -1470,6 +1470,7 @@ def test_chat_with_service_tier(instrument_legacy, span_exporter, openai_client)
     assert span.attributes["openai.response.service_tier"] == "priority"
 
 
+@pytest.mark.vcr
 def test_chat_exception(instrument_legacy, span_exporter, openai_client):
     openai_client.api_key = "invalid"
     with pytest.raises(Exception):
@@ -1508,6 +1509,7 @@ def test_chat_exception(instrument_legacy, span_exporter, openai_client):
     assert "invalid_api_key" in event.attributes["exception.stacktrace"]
 
 
+@pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_chat_async_exception(instrument_legacy, span_exporter, async_openai_client):
     async_openai_client.api_key = "invalid"
@@ -1573,7 +1575,7 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
     assert open_ai_span.name == "openai.chat"
 
     # Verify span was properly closed
-    assert open_ai_span.status.status_code == StatusCode.OK
+    assert open_ai_span.status.status_code == StatusCode.UNSET
     assert open_ai_span.end_time is not None
     assert open_ai_span.end_time > open_ai_span.start_time
 
@@ -1663,7 +1665,7 @@ def test_chat_streaming_partial_consumption(instrument_legacy, span_exporter, lo
     open_ai_span = spans[0]
     assert open_ai_span.name == "openai.chat"
 
-    assert open_ai_span.status.status_code == StatusCode.OK
+    assert open_ai_span.status.status_code == StatusCode.UNSET
     assert open_ai_span.end_time is not None
 
     assert open_ai_span.attributes.get(
@@ -1745,8 +1747,8 @@ def test_chat_streaming_exception_during_consumption(instrument_legacy, span_exp
     open_ai_span = spans[0]
     assert open_ai_span.name == "openai.chat"
 
-    # Verify span was properly closed (status should be OK since exception was in user code, not in our iterator)
-    assert open_ai_span.status.status_code == StatusCode.OK
+    # Verify span was properly closed (status should be unset since exception was in user code, not in our iterator)
+    assert open_ai_span.status.status_code == StatusCode.UNSET
     assert open_ai_span.end_time is not None
 
     # Should have events from the consumed chunks before exception
@@ -1788,5 +1790,5 @@ def test_chat_streaming_memory_leak_prevention(instrument_legacy, span_exporter,
     # Verify span is properly closed
     span = final_spans[-1]
     assert span.name == "openai.chat"
-    assert span.status.status_code == StatusCode.OK
+    assert span.status.status_code == StatusCode.UNSET
     assert span.end_time is not None

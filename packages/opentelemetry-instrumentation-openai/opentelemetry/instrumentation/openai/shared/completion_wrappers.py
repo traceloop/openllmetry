@@ -1,4 +1,3 @@
-import json
 import logging
 
 from opentelemetry import context as context_api
@@ -26,6 +25,7 @@ from opentelemetry.instrumentation.openai.utils import (
     _with_tracer_wrapper,
     dont_throw,
     is_openai_v1,
+    json_dumps,
     should_emit_events,
     should_send_prompts,
 )
@@ -176,7 +176,7 @@ def _set_input_messages(span, prompt):
     _set_span_attribute(
         span,
         GenAIAttributes.GEN_AI_INPUT_MESSAGES,
-        json.dumps(messages),
+        json_dumps(messages),
     )
 
 @dont_throw
@@ -201,52 +201,65 @@ def _set_output_messages(span, choices):
     _set_span_attribute(
         span,
         GenAIAttributes.GEN_AI_OUTPUT_MESSAGES,
-        json.dumps(messages),
+        json_dumps(messages),
     )
 
 
 @dont_throw
 def _build_from_streaming_response(span, request_kwargs, response):
     complete_response = {"choices": [], "model": "", "id": ""}
-    for item in response:
-        yield item
-        _accumulate_streaming_response(complete_response, item)
+    try:
+        for item in response:
+            yield item
+            _accumulate_streaming_response(complete_response, item)
 
-    _set_response_attributes(span, complete_response)
+        _set_response_attributes(span, complete_response)
 
-    _set_token_usage(span, request_kwargs, complete_response)
+        _set_token_usage(span, request_kwargs, complete_response)
 
-    if should_emit_events():
-        _emit_streaming_response_events(complete_response)
-    else:
-        if should_send_prompts():
-            _set_completions(span, complete_response.get("choices"))
+        if should_emit_events():
+            _emit_streaming_response_events(complete_response)
+        else:
+            if should_send_prompts():
+                _set_completions(span, complete_response.get("choices"))
 
-    span.set_status(Status(StatusCode.OK))
-    span.end()
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
+    finally:
+        span.end()
 
 
 @dont_throw
 async def _abuild_from_streaming_response(span, request_kwargs, response):
     complete_response = {"choices": [], "model": "", "id": ""}
-    async for item in response:
-        yield item
-        _accumulate_streaming_response(complete_response, item)
+    try:
+        async for item in response:
+            yield item
+            _accumulate_streaming_response(complete_response, item)
 
-    _set_response_attributes(span, complete_response)
+        _set_response_attributes(span, complete_response)
 
-    _set_token_usage(span, request_kwargs, complete_response)
+        _set_token_usage(span, request_kwargs, complete_response)
 
-    if should_emit_events():
-        _emit_streaming_response_events(complete_response)
-    else:
-        if should_send_prompts():
-            _set_completions(span, complete_response.get("choices"))
+        if should_emit_events():
+            _emit_streaming_response_events(complete_response)
+        else:
+            if should_send_prompts():
+                _set_completions(span, complete_response.get("choices"))
 
-    span.set_status(Status(StatusCode.OK))
-    span.end()
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, e.__class__.__name__)
+        span.record_exception(e)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise
+    finally:
+        span.end()
 
 
+@dont_throw
 def _emit_streaming_response_events(complete_response):
     for i, choice in enumerate(complete_response["choices"]):
         emit_event(
