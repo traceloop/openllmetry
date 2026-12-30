@@ -432,7 +432,7 @@ class _OpenAITracingWrapper:
             span_holder = self._callback_manager.spans.get(run_id)
 
             if span_holder:
-                extra_headers = kwargs.get("extra_headers", {})
+                extra_headers = dict(kwargs.get("extra_headers") or {})
                 ctx = set_span_in_context(span_holder.span)
                 TraceContextTextMapPropagator().inject(extra_headers, context=ctx)
                 kwargs["extra_headers"] = extra_headers
