@@ -8,6 +8,7 @@ from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes, LLMRequestTypeValues
 from opentelemetry.instrumentation.haystack.utils import (
     dont_throw,
@@ -114,7 +115,11 @@ def wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
         if span.is_recording():
             _set_input_attributes(span, llm_request_type, kwargs)
 
-        response = wrapped(*args, **kwargs)
+        try:
+            response = wrapped(*args, **kwargs)
+        except Exception as error:
+            _record_error_type(span, error)
+            raise
 
         if response:
             if span.is_recording():
@@ -123,3 +128,8 @@ def wrap(tracer, to_wrap, wrapped, instance, args, kwargs):
                 span.set_status(Status(StatusCode.OK))
 
         return response
+
+
+@dont_throw
+def _record_error_type(span, error):
+    span.set_attribute(ERROR_TYPE, type(error).__name__)
