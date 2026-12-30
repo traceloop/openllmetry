@@ -261,15 +261,7 @@ class _AggregateBuilderInstrumentor(_Instrumentor):
 
 
 class _GetBuilderInstrumentorV3(_Instrumentor):
-    """v3, replaced in v4 by _GetBuilderInstrumentor"""
     namespace = "db.weaviate.query.get"
-    mapped_attributes = {
-        "do": [],
-    }
-
-
-class _GetBuilderInstrumentor(_Instrumentor):
-    namespace = "db.weaviate.gql.get"
     mapped_attributes = {
         "do": [],
     }
@@ -313,8 +305,6 @@ class InstrumentorFactory:
             return _QueryInstrumentor()
         if name == "AggregateBuilder":
             return _AggregateBuilderInstrumentor()
-        if name == "GetBuilder":
-            return _GetBuilderInstrumentor()
         if name == "GraphQL":
             return _GraphQLInstrumentor()
         if name == "WeaviateClient":
