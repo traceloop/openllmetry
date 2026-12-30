@@ -1579,7 +1579,7 @@ async def test_realtime_child_span_parenting_context_restore_and_errors(span_exp
         with pytest.raises(RuntimeError, match="transient"):
             await c.session.update(session={})
     [healthy_session] = _spans_by_name(span_exporter, "openai.session")
-    assert healthy_session.status.status_code == StatusCode.OK
+    assert healthy_session.status.status_code == StatusCode.UNSET
     assert len(_exception_events(healthy_session)) == 0
 
     # Propagated error from session.update must record ONCE (via __aexit__), not twice
