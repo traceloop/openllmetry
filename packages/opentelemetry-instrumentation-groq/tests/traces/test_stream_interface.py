@@ -106,7 +106,7 @@ def test_stream_used_as_context_manager(instrument_legacy, mock_groq_client, spa
     assert content == "Hello"
     assert stream.response.is_closed
     span = _single_span(span_exporter)
-    assert span.status.status_code == StatusCode.OK
+    assert span.status.status_code == StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop",)
 
 
@@ -139,7 +139,7 @@ async def test_async_stream_used_as_context_manager(instrument_legacy, mock_asyn
     assert content == "Hello"
     assert stream.response.is_closed
     span = _single_span(span_exporter)
-    assert span.status.status_code == StatusCode.OK
+    assert span.status.status_code == StatusCode.UNSET
     assert span.attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("stop",)
 
 
