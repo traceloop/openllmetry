@@ -469,6 +469,7 @@ jobs:
           debug-only: ${{ inputs.dry_run || false }}
           days-before-issue-stale: -1
           days-before-issue-close: -1
+          remove-issue-stale-when-updated: false
           any-of-pr-labels: cla-unsigned,waiting-on-author
           exempt-pr-labels: keep-open,stale-check-failed
           exempt-draft-pr: true
