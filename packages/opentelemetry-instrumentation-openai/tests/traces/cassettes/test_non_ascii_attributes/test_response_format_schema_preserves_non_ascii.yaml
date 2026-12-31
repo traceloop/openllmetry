@@ -1,0 +1,113 @@
+interactions:
+- request:
+    body: "{\"messages\":[{\"role\":\"user\",\"content\":\"\u041A\u0430\u043A\u0430\u044F
+      \u043F\u043E\u0433\u043E\u0434\u0430 \u0432 \u0411\u043E\u0441\u0442\u043E\u043D\u0435
+      \u0441\u0435\u0433\u043E\u0434\u043D\u044F?\"}],\"model\":\"gpt-4o-mini\",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"weather\",\"schema\":{\"type\":\"object\",\"description\":\"\u041F\u0440\u043E\u0433\u043D\u043E\u0437
+      \u043F\u043E\u0433\u043E\u0434\u044B\"}}}}"
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '267'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      traceparent:
+      - 00-676c7f8b9aba0d2b7d0e98bcc72f7019-e70e90f5114a23f8-03
+      user-agent:
+      - OpenAI/Python 1.99.7
+      x-stainless-arch:
+      - arm64
+      x-stainless-async:
+      - 'false'
+      x-stainless-lang:
+      - python
+      x-stainless-os:
+      - MacOS
+      x-stainless-package-version:
+      - 1.99.7
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '0'
+      x-stainless-runtime:
+      - CPython
+      x-stainless-runtime-version:
+      - 3.11.15
+    method: POST
+    uri: https://api.openai.com/v1/chat/completions
+  response:
+    body:
+      string: "{\n  \"id\": \"chatcmpl-EuZq1g4BYHeCVmbWrFryVSyOeBDHm\",\n  \"object\":
+        \"chat.completion\",\n  \"created\": 1797152837,\n  \"model\": \"gpt-4o-mini-2024-07-18\",\n
+        \ \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\n        \"role\":
+        \"assistant\",\n        \"content\": \"{\\\"type\\\":\\\"object\\\",\\\"description\\\":\\\"\u041F\u0440\u043E\u0433\u043D\u043E\u0437
+        \u043F\u043E\u0433\u043E\u0434\u044B\\\",\\\"temperature\\\":\\\"15\xB0C\\\",\\\"condition\\\":\\\"\u041E\u0431\u043B\u0430\u0447\u043D\u043E\\\",\\\"humidity\\\":\\\"65%\\\",\\\"windSpeed\\\":\\\"10
+        km/h\\\"}\",\n        \"refusal\": null,\n        \"annotations\": []\n      },\n
+        \     \"logprobs\": null,\n      \"finish_reason\": \"stop\"\n    }\n  ],\n
+        \ \"usage\": {\n    \"prompt_tokens\": 80,\n    \"completion_tokens\": 36,\n
+        \   \"total_tokens\": 116,\n    \"prompt_tokens_details\": {\n      \"cached_tokens\":
+        0,\n      \"audio_tokens\": 0\n    },\n    \"completion_tokens_details\":
+        {\n      \"reasoning_tokens\": 0,\n      \"audio_tokens\": 0,\n      \"accepted_prediction_tokens\":
+        0,\n      \"rejected_prediction_tokens\": 0\n    }\n  },\n  \"service_tier\":
+        \"default\",\n  \"system_fingerprint\": \"fp_4bcd97ebca\"\n}\n"
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID
+      - CF-Ray
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      content-length:
+      - '983'
+      content-type:
+      - application/json
+      date:
+      - Sun, 13 Dec 2026 09:07:17 GMT
+      openai-processing-ms:
+      - '648'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      transfer-encoding:
+      - chunked
+      vary:
+      - Origin
+      x-content-type-options:
+      - nosniff
+      x-openai-proxy-wasm:
+      - v0.1
+      x-ratelimit-limit-requests:
+      - '30000'
+      x-ratelimit-limit-tokens:
+      - '150000000'
+      x-ratelimit-remaining-requests:
+      - '29999'
+      x-ratelimit-remaining-tokens:
+      - '149999982'
+      x-ratelimit-reset-requests:
+      - 2ms
+      x-ratelimit-reset-tokens:
+      - 0s
+      x-sd-band:
+      - '0'
+      x-sd-route-type:
+      - '1'
+      x-sd-routed-to:
+      - u61
+    status:
+      code: 200
+      message: OK
+version: 1

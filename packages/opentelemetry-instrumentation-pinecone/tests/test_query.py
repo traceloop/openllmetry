@@ -3,6 +3,7 @@ import os
 import pytest
 from openai import OpenAI
 from opentelemetry.semconv_ai import Events, Meters, SpanAttributes
+from opentelemetry.trace.status import StatusCode
 from pinecone import Pinecone
 
 
@@ -101,6 +102,7 @@ def test_pinecone_retrieval(traces_exporter, metrics_reader, openai_client):
     ]
 
     span = next(span for span in spans if span.name == "pinecone.query")
+    assert span.status.status_code == StatusCode.UNSET
     assert (
         span.attributes.get("server.address")
         == "https://gen-qa-openai-fast-90c5d9e.svc.gcp-starter.pinecone.io"

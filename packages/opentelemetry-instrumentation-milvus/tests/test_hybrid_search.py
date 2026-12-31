@@ -1,11 +1,10 @@
-import os
 import random
 import pytest
 from pymilvus import MilvusClient, AnnSearchRequest, RRFRanker, DataType
 from opentelemetry.semconv_ai import Events, SpanAttributes, EventAttributes
+from .utils import MILVUS_DB
 
-path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "milvus.db")
-client = MilvusClient(uri=path)
+client = MilvusClient(uri=MILVUS_DB)
 
 
 @pytest.fixture

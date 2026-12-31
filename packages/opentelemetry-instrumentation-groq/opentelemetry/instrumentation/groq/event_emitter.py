@@ -2,7 +2,7 @@ from dataclasses import asdict
 from enum import Enum
 from typing import Union
 
-from opentelemetry._logs import Logger, LogRecord
+from opentelemetry.instrumentation.groq._logs_compat import Logger, LogRecord
 from opentelemetry.instrumentation.groq.event_models import ChoiceEvent, MessageEvent
 from opentelemetry.instrumentation.groq.span_utils import _map_groq_finish_reason
 from opentelemetry.instrumentation.groq.utils import (

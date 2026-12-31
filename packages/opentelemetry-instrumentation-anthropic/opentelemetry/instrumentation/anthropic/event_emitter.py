@@ -3,7 +3,7 @@ from enum import Enum
 import json
 from typing import Optional, Union
 
-from opentelemetry._logs import Logger, LogRecord
+from opentelemetry.instrumentation.anthropic._logs_compat import Logger, LogRecord
 from opentelemetry.instrumentation.anthropic.event_models import (
     ChoiceEvent,
     MessageEvent,
