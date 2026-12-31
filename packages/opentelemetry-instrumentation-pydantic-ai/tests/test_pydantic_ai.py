@@ -316,6 +316,57 @@ async def test_async_run_uses_effective_content_policy(
     _assert_run_content_policy(span_exporter.get_finished_spans(), prompt, completion, run_content)
 
 
+@pytest.mark.parametrize("concurrent", [False, True])
+@pytest.mark.parametrize("allow_content", [False, True])
+def test_content_policy_survives_processor_dispatch(monkeypatch, concurrent, allow_content):
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+    exporter = InMemorySpanExporter()
+    if concurrent:
+        provider = TracerProvider(
+            active_span_processor=ConcurrentMultiSpanProcessor(num_threads=2),
+            shutdown_on_exit=False,
+        )
+    else:
+        provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    inst = PydanticAIInstrumentor()
+    inst.instrument(tracer_provider=provider)
+
+    token = None
+    if allow_content:
+        token = context_api.attach(context_api.set_value("override_enable_content_tracing", True))
+    try:
+        agent = Agent(TestModel(custom_output_text="policy output"), name="policy_agent")
+
+        @agent.tool_plain
+        def get_weather(city: str) -> str:
+            """Get weather for a city."""
+            return "Sunny"
+
+        result = agent.run_sync("Weather in Paris?")
+        assert result.output == "policy output"
+    finally:
+        if token is not None:
+            context_api.detach(token)
+        inst.uninstrument()
+        provider.shutdown()
+
+    spans = exporter.get_finished_spans()
+    agent_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value)
+    tool_spans = _spans_by_op(spans, GenAIAttributes.GenAiOperationNameValues.EXECUTE_TOOL.value)
+    assert len(agent_spans) == 1
+    assert len(tool_spans) == 1
+
+    if allow_content:
+        assert agent_spans[0].attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == "policy output"
+        assert SpanAttributes.TRACELOOP_ENTITY_INPUT in tool_spans[0].attributes
+        assert SpanAttributes.TRACELOOP_ENTITY_OUTPUT in tool_spans[0].attributes
+    else:
+        assert SpanAttributes.TRACELOOP_ENTITY_OUTPUT not in agent_spans[0].attributes
+        assert SpanAttributes.TRACELOOP_ENTITY_INPUT not in tool_spans[0].attributes
+        assert SpanAttributes.TRACELOOP_ENTITY_OUTPUT not in tool_spans[0].attributes
+
+
 def test_idempotent_instrument(tracer_provider, span_exporter):
     inst = PydanticAIInstrumentor()
     inst.instrument(tracer_provider=tracer_provider)

@@ -3,12 +3,13 @@
 from typing import Any
 
 from opentelemetry.context import Context
-from opentelemetry.instrumentation.pydantic_ai.utils import dont_throw, should_send_prompts
+from opentelemetry.instrumentation.pydantic_ai.utils import dont_throw
 from opentelemetry.sdk.trace import Span, SpanProcessor
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
 
 PYDANTIC_AI_SCOPE_NAME = "pydantic-ai"
+PYDANTIC_AI_SEND_PROMPTS_ATTRIBUTE = "_traceloop.pydantic_ai.send_prompts"
 
 # Native Pydantic AI attribute keys (not yet in upstream OTel gen_ai semconv or semconv_ai)
 _NATIVE_MODEL_NAME = "model_name"
@@ -74,7 +75,7 @@ class PydanticAISpanProcessor(SpanProcessor):
         if was_immutable:
             attributes._immutable = False
         try:
-            send_prompts = should_send_prompts()
+            send_prompts = attributes.get(PYDANTIC_AI_SEND_PROMPTS_ATTRIBUTE) is True
             if operation == GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value:
                 self._enrich_invoke_agent(attributes, send_prompts)
             elif operation == GenAIAttributes.GenAiOperationNameValues.CHAT.value:

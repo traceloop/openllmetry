@@ -7,7 +7,10 @@ from typing import Collection, Optional
 
 from opentelemetry import context as context_api, trace
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
-from opentelemetry.instrumentation.pydantic_ai.span_processor import PydanticAISpanProcessor
+from opentelemetry.instrumentation.pydantic_ai.span_processor import (
+    PYDANTIC_AI_SEND_PROMPTS_ATTRIBUTE,
+    PydanticAISpanProcessor,
+)
 from opentelemetry.instrumentation.pydantic_ai.utils import should_send_prompts
 from opentelemetry.semconv_ai import PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY
 
@@ -26,15 +29,19 @@ class NativeRequestTracer:
         return getattr(self._tracer, name)
 
     def start_span(self, *args, **kwargs):
-        return self._tracer.start_span(*args, **kwargs)
+        span = self._tracer.start_span(*args, **kwargs)
+        span.set_attribute(PYDANTIC_AI_SEND_PROMPTS_ATTRIBUTE, should_send_prompts())
+        return span
 
     @contextmanager
     def start_as_current_span(self, name, *args, **kwargs):
         token = None
+        send_prompts = should_send_prompts()
         if str(name).startswith("chat "):
             token = context_api.attach(context_api.set_value(PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY, True))
         try:
             with self._tracer.start_as_current_span(name, *args, **kwargs) as span:
+                span.set_attribute(PYDANTIC_AI_SEND_PROMPTS_ATTRIBUTE, send_prompts)
                 yield span
         finally:
             if token is not None:
