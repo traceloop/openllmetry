@@ -85,6 +85,7 @@ def _propagate_pydantic_ai_trace_context(kwargs):
         propagate_trace_context(trace.get_current_span(), kwargs)
 
 
+@dont_throw
 def _record_native_chat_metrics(instance, choice_counter, duration_histogram, response, duration):
     response_dict = model_as_dict(response)
     _set_chat_metrics(
@@ -95,6 +96,25 @@ def _record_native_chat_metrics(instance, choice_counter, duration_histogram, re
         response_dict,
         duration,
     )
+
+
+@dont_throw
+def _record_native_error_duration(
+    duration_histogram,
+    instance,
+    duration,
+    exception,
+    is_streaming=False,
+):
+    if duration_histogram:
+        attributes = metric_shared_attributes(
+            response_model=None,
+            operation="chat",
+            server_address=_get_openai_base_url(instance),
+            is_streaming=is_streaming,
+        )
+        attributes[ERROR_TYPE] = exception.__class__.__name__
+        duration_histogram.record(duration, attributes=attributes)
 
 
 @_with_chat_telemetry_wrapper
@@ -120,17 +140,14 @@ def chat_wrapper(
         start_time = time.time()
         try:
             response = wrapped(*args, **kwargs)
-        except Exception:
+        except Exception as e:
             duration = time.time() - start_time
-            if duration_histogram:
-                duration_histogram.record(
-                    duration,
-                    attributes=metric_shared_attributes(
-                        operation="chat",
-                        server_address=_get_openai_base_url(instance),
-                        is_streaming=False,
-                    ),
-                )
+            _record_native_error_duration(
+                duration_histogram,
+                instance,
+                duration,
+                e,
+            )
             raise
         if is_streaming_response(response):
             if is_openai_v1():
@@ -266,17 +283,14 @@ async def achat_wrapper(
         start_time = time.time()
         try:
             response = await wrapped(*args, **kwargs)
-        except Exception:
+        except Exception as e:
             duration = time.time() - start_time
-            if duration_histogram:
-                duration_histogram.record(
-                    duration,
-                    attributes=metric_shared_attributes(
-                        operation="chat",
-                        server_address=_get_openai_base_url(instance),
-                        is_streaming=False,
-                    ),
-                )
+            _record_native_error_duration(
+                duration_histogram,
+                instance,
+                duration,
+                e,
+            )
             raise
         if is_streaming_response(response):
             if is_openai_v1():

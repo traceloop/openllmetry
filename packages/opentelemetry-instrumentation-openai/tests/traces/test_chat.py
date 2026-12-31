@@ -1,9 +1,9 @@
 import asyncio
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from openai import AsyncOpenAI, OpenAI
+from openai import APIConnectionError, AsyncOpenAI, OpenAI
 from opentelemetry import context as context_api
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageFunctionToolCall,
@@ -18,6 +18,8 @@ from opentelemetry.semconv_ai import (
 )
 from opentelemetry.trace import StatusCode
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
+from opentelemetry.instrumentation.openai.shared.chat_wrappers import _record_native_error_duration
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 
 from .utils import assert_request_contains_tracecontext, spy_decorator, get_input_messages, get_output_messages
 
@@ -195,6 +197,89 @@ async def test_async_chat_native_bypass_keeps_non_token_metrics(instrument_legac
     assert args[2] is not None
     assert args[3] is not None
     assert args[5] is not None
+
+
+def test_native_success_does_not_propagate_metrics_callback_error(instrument_legacy, tracer_provider):
+    client = OpenAI(
+        api_key="test-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(_mock_chat_response)),
+    )
+    try:
+        with patch(
+            "opentelemetry.instrumentation.openai.shared.config.Config.get_common_metrics_attributes",
+            side_effect=RuntimeError("metrics callback failed"),
+        ):
+            with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+                "chat gpt-4o-mini",
+                attributes={GenAIAttributes.GEN_AI_OPERATION_NAME: "chat"},
+            ):
+                response = client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[{"role": "user", "content": "test prompt"}],
+                )
+    finally:
+        client.close()
+
+    assert response.choices[0].message.content == "mock completion"
+
+
+def test_native_error_duration_records_error_type():
+    duration_histogram = MagicMock()
+    _record_native_error_duration(
+        duration_histogram,
+        None,
+        0.25,
+        RuntimeError("provider failed"),
+    )
+
+    duration_histogram.record.assert_called_once()
+    attributes = duration_histogram.record.call_args.kwargs["attributes"]
+    assert attributes[ERROR_TYPE] == "RuntimeError"
+
+
+def test_native_provider_error_is_preserved_sync(instrument_legacy, tracer_provider):
+    def raise_provider_error(request):
+        raise RuntimeError("provider failed")
+
+    client = OpenAI(
+        api_key="test-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(raise_provider_error)),
+    )
+    try:
+        with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+            "chat gpt-4o-mini",
+            attributes={GenAIAttributes.GEN_AI_OPERATION_NAME: "chat"},
+        ):
+            with pytest.raises(APIConnectionError):
+                client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[{"role": "user", "content": "test prompt"}],
+                )
+    finally:
+        client.close()
+
+
+@pytest.mark.asyncio
+async def test_native_provider_error_is_preserved_async(instrument_legacy, tracer_provider):
+    async def raise_provider_error(request):
+        raise RuntimeError("provider failed")
+
+    client = AsyncOpenAI(
+        api_key="test-key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(raise_provider_error)),
+    )
+    try:
+        with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+            "chat gpt-4o-mini",
+            attributes={GenAIAttributes.GEN_AI_OPERATION_NAME: "chat"},
+        ):
+            with pytest.raises(APIConnectionError):
+                await client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[{"role": "user", "content": "test prompt"}],
+                )
+    finally:
+        await client.close()
 
 
 @pytest.mark.asyncio
