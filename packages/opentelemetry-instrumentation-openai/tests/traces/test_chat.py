@@ -111,7 +111,7 @@ def test_chat_inside_pydantic_ai_span_is_not_duplicated(instrument_legacy, trace
     assert chat_spans[0].instrumentation_scope.name == "pydantic-ai"
     assert chat_spans[0].attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 3
     assert chat_spans[0].attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 2
-    assert requests[0].headers["traceparent"].split("-")[1] == f"{pydantic_ai_span.context.trace_id:032x}"
+    assert_request_contains_tracecontext(requests[0], pydantic_ai_span)
 
 
 def test_chat_native_bypass_keeps_non_token_metrics(instrument_legacy, tracer_provider, span_exporter):
@@ -229,7 +229,7 @@ async def test_async_chat_inside_pydantic_ai_span_is_not_duplicated(instrument_l
     assert chat_spans[0].instrumentation_scope.name == "pydantic-ai"
     assert chat_spans[0].attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 3
     assert chat_spans[0].attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 2
-    assert requests[0].headers["traceparent"].split("-")[1] == f"{pydantic_ai_span.context.trace_id:032x}"
+    assert_request_contains_tracecontext(requests[0], pydantic_ai_span)
 
 
 @pytest.mark.vcr
