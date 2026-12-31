@@ -616,6 +616,30 @@ def _record_metrics(
             token_histogram.record(count, attributes={**attributes, GenAIAttributes.GEN_AI_TOKEN_TYPE: token_type})
 
 
+def _extract_native_response_model(response, requested_model):
+    try:
+        if isinstance(response, (LegacyAPIResponse, APIResponse)):
+            response = parse_response(response)
+        response_model = getattr(response, "model", None)
+        if response_model:
+            return _extract_model_name_from_provider_format(response_model)
+    except Exception:
+        pass
+    return requested_model
+
+
+async def _extract_native_async_response_model(response, requested_model):
+    try:
+        if isinstance(response, (LegacyAPIResponse, APIResponse, AsyncAPIResponse)):
+            response = await async_parse_response(response)
+        response_model = getattr(response, "model", None)
+        if response_model:
+            return _extract_model_name_from_provider_format(response_model)
+    except Exception:
+        pass
+    return requested_model
+
+
 @dont_throw
 @_with_responses_telemetry_wrapper
 def responses_get_or_create_wrapper(
@@ -658,7 +682,7 @@ def responses_get_or_create_wrapper(
             duration_histogram,
             instance,
             start_time,
-            kwargs.get("model"),
+            _extract_native_response_model(response, kwargs.get("model")),
             is_streaming=bool(kwargs.get("stream")),
         )
         return response
@@ -893,7 +917,7 @@ async def async_responses_get_or_create_wrapper(
             duration_histogram,
             instance,
             start_time,
-            kwargs.get("model"),
+            await _extract_native_async_response_model(response, kwargs.get("model")),
             is_streaming=bool(kwargs.get("stream")),
         )
         return response
@@ -1241,6 +1265,8 @@ class ResponseStream(ObjectProxy):
 
         self._complete_response_data = None
         self._output_text = ""
+        if self._metric_only and not self._traced_data.response_model:
+            self._traced_data.response_model = self._request_kwargs.get("model")
 
         self._cleanup_completed = False
         self._cleanup_lock = threading.Lock()

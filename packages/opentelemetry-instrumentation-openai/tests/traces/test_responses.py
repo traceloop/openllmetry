@@ -1436,9 +1436,14 @@ async def test_failed_async_response_is_removed_and_emits_span(
     assert len(responses_wrappers.responses) == 0
 
 
-def test_responses_native_bypass_skips_tokens_and_keeps_duration(
-    tracer_provider,
-):
+@pytest.mark.parametrize(
+    ("response", "expected_model"),
+    [
+        (types.SimpleNamespace(model="gpt-returned"), "gpt-returned"),
+        (object(), _MODEL),
+    ],
+)
+def test_responses_native_bypass_skips_tokens_and_keeps_duration(tracer_provider, response, expected_model):
     tracer = tracer_provider.get_tracer("test")
     duration_histogram = MagicMock()
     token_histogram = MagicMock()
@@ -1451,7 +1456,7 @@ def test_responses_native_bypass_skips_tokens_and_keeps_duration(
             },
         ):
             result = responses_get_or_create_wrapper(tracer, token_histogram, duration_histogram)(
-                lambda *args, **kwargs: object(),
+                lambda *args, **kwargs: response,
                 None,
                 (),
                 {"model": _MODEL, "input": "hi"},
@@ -1461,18 +1466,24 @@ def test_responses_native_bypass_skips_tokens_and_keeps_duration(
     record_metrics.assert_called_once()
     assert record_metrics.call_args.args[0] is None
     assert record_metrics.call_args.args[1] is duration_histogram
+    assert record_metrics.call_args.args[4] == expected_model
 
 
 @pytest.mark.asyncio
-async def test_async_responses_native_bypass_skips_tokens_and_keeps_duration(
-    tracer_provider,
-):
+@pytest.mark.parametrize(
+    ("response", "expected_model"),
+    [
+        (types.SimpleNamespace(model="gpt-returned"), "gpt-returned"),
+        (object(), _MODEL),
+    ],
+)
+async def test_async_responses_native_bypass_skips_tokens_and_keeps_duration(tracer_provider, response, expected_model):
     tracer = tracer_provider.get_tracer("test")
     duration_histogram = MagicMock()
     token_histogram = MagicMock()
 
     async def wrapped(*args, **kwargs):
-        return object()
+        return response
 
     with patch("opentelemetry.instrumentation.openai.v1.responses_wrappers._record_metrics") as record_metrics:
         with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
@@ -1488,6 +1499,7 @@ async def test_async_responses_native_bypass_skips_tokens_and_keeps_duration(
     record_metrics.assert_called_once()
     assert record_metrics.call_args.args[0] is None
     assert record_metrics.call_args.args[1] is duration_histogram
+    assert record_metrics.call_args.args[4] == expected_model
 
 
 @pytest.mark.vcr
