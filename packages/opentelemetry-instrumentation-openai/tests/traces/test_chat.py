@@ -4,6 +4,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from openai import AsyncOpenAI, OpenAI
+from opentelemetry import context as context_api
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageFunctionToolCall,
 )
@@ -11,7 +12,10 @@ from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
-from opentelemetry.semconv_ai import SpanAttributes
+from opentelemetry.semconv_ai import (
+    PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY,
+    SpanAttributes,
+)
 from opentelemetry.trace import StatusCode
 from opentelemetry.instrumentation.openai.utils import is_reasoning_supported
 
@@ -138,6 +142,28 @@ def test_chat_native_bypass_keeps_non_token_metrics(instrument_legacy, tracer_pr
     assert args[2] is not None
     assert args[3] is not None
     assert args[5] is not None
+
+
+def test_native_request_context_bypasses_without_recording_span(instrument_legacy, span_exporter):
+    client = OpenAI(
+        api_key="test-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(_mock_chat_response)),
+    )
+    token = context_api.attach(context_api.set_value(PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY, True))
+    try:
+        with patch("opentelemetry.instrumentation.openai.shared.chat_wrappers._set_chat_metrics") as set_metrics:
+            response = client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[{"role": "user", "content": "test prompt"}],
+            )
+    finally:
+        context_api.detach(token)
+        client.close()
+
+    assert response.choices[0].message.content == "mock completion"
+    assert not [span for span in span_exporter.get_finished_spans() if span.name == "openai.chat"]
+    set_metrics.assert_called_once()
+    assert set_metrics.call_args.args[1] is None
 
 
 @pytest.mark.asyncio

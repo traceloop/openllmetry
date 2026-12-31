@@ -5,6 +5,7 @@ from opentelemetry.semconv._incubating.attributes import (
 )
 
 SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY = "suppress_language_model_instrumentation"
+PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY = "pydantic_ai_native_request"
 
 
 class GenAISystem(Enum):

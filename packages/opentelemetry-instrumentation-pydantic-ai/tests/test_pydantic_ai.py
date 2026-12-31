@@ -5,19 +5,27 @@ from threading import Event
 import pytest
 from opentelemetry import context as context_api
 from opentelemetry.sdk.trace import ConcurrentMultiSpanProcessor, TracerProvider
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models.test import TestModel
 
-from opentelemetry.instrumentation.pydantic_ai import PydanticAIInstrumentor
+from opentelemetry.instrumentation.pydantic_ai import (
+    NativeRequestTracer,
+    PydanticAIInstrumentor,
+)
 from opentelemetry.instrumentation.pydantic_ai.span_processor import (
     PYDANTIC_AI_SCOPE_NAME,
     PydanticAISpanProcessor,
 )
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as GenAIAttributes
-from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
+from opentelemetry.semconv_ai import (
+    PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY,
+    SpanAttributes,
+    TraceloopSpanKindValues,
+)
 
 
 def _spans_by_op(spans, op_name):
@@ -142,6 +150,18 @@ def test_enrichment_precedes_concurrent_export():
     assert chat[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == (
         chat[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] + chat[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
     )
+
+
+def test_native_request_context_survives_sampled_out_span():
+    provider = TracerProvider(sampler=ALWAYS_OFF, shutdown_on_exit=False)
+    tracer = NativeRequestTracer(provider.get_tracer("pydantic-ai"))
+
+    with tracer.start_as_current_span("chat gpt-4o-mini") as span:
+        assert not span.is_recording()
+        assert context_api.get_value(PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY) is True
+
+    assert context_api.get_value(PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY) is None
+    provider.shutdown()
 
 
 def test_enrichment_restores_frozen_span_attributes(tracer_provider):

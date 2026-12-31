@@ -53,6 +53,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GenAiOperationNameValues,
 )
 from opentelemetry.semconv_ai import (
+    PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY,
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     SpanAttributes,
 )
@@ -71,6 +72,8 @@ logger = logging.getLogger(__name__)
 
 
 def _is_pydantic_ai_chat_span_active() -> bool:
+    if context_api.get_value(PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY):
+        return True
     span = trace.get_current_span()
     scope = getattr(span, "instrumentation_scope", None)
     return getattr(scope, "name", None) == "pydantic-ai" and getattr(span, "name", "").startswith("chat ")

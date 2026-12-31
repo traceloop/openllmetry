@@ -2,16 +2,43 @@
 
 import inspect
 import logging
+from contextlib import contextmanager
 from typing import Collection, Optional
 
-from opentelemetry import trace
+from opentelemetry import context as context_api, trace
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.pydantic_ai.span_processor import PydanticAISpanProcessor
 from opentelemetry.instrumentation.pydantic_ai.utils import should_send_prompts
+from opentelemetry.semconv_ai import PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY
 
 logger = logging.getLogger(__name__)
 
 _instruments = ("pydantic-ai-slim >= 2.85.0",)
+
+
+class NativeRequestTracer:
+    """Attach a sampling-independent signal while Pydantic AI opens model request spans."""
+
+    def __init__(self, tracer):
+        self._tracer = tracer
+
+    def __getattr__(self, name):
+        return getattr(self._tracer, name)
+
+    def start_span(self, *args, **kwargs):
+        return self._tracer.start_span(*args, **kwargs)
+
+    @contextmanager
+    def start_as_current_span(self, name, *args, **kwargs):
+        token = None
+        if str(name).startswith("chat "):
+            token = context_api.attach(context_api.set_value(PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY, True))
+        try:
+            with self._tracer.start_as_current_span(name, *args, **kwargs) as span:
+                yield span
+        finally:
+            if token is not None:
+                context_api.detach(token)
 
 
 def _remove_span_processor(tracer_provider: object, processor: PydanticAISpanProcessor) -> None:
@@ -94,6 +121,7 @@ class PydanticAIInstrumentor(BaseInstrumentor):
             settings_kwargs["event_mode"] = "attributes"
 
         settings = RunAwareInstrumentationSettings(**settings_kwargs)
+        settings.tracer = NativeRequestTracer(settings.tracer)
 
         if self._previous_instrument_default is None:
             self._previous_instrument_default = getattr(Agent, "_instrument_default", False)
