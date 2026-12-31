@@ -53,6 +53,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GenAiOperationNameValues,
 )
 from opentelemetry.semconv_ai import (
+    PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY,
     SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY,
     SpanAttributes,
 )
@@ -68,6 +69,52 @@ CONTENT_FILTER_KEY = "content_filter_results"
 OPERATION_NAME = GenAiOperationNameValues.CHAT
 
 logger = logging.getLogger(__name__)
+
+
+def _is_pydantic_ai_chat_span_active() -> bool:
+    if context_api.get_value(PYDANTIC_AI_NATIVE_REQUEST_CONTEXT_KEY):
+        return True
+    span = trace.get_current_span()
+    scope = getattr(span, "instrumentation_scope", None)
+    return getattr(scope, "name", None) == "pydantic-ai" and getattr(span, "name", "").startswith("chat ")
+
+
+@dont_throw
+def _propagate_pydantic_ai_trace_context(kwargs):
+    if Config.enable_trace_context_propagation:
+        propagate_trace_context(trace.get_current_span(), kwargs)
+
+
+@dont_throw
+def _record_native_chat_metrics(instance, choice_counter, duration_histogram, response, duration):
+    response_dict = model_as_dict(response)
+    _set_chat_metrics(
+        instance,
+        None,
+        choice_counter,
+        duration_histogram,
+        response_dict,
+        duration,
+    )
+
+
+@dont_throw
+def _record_native_error_duration(
+    duration_histogram,
+    instance,
+    duration,
+    exception,
+    is_streaming=False,
+):
+    if duration_histogram:
+        attributes = metric_shared_attributes(
+            response_model=None,
+            operation="chat",
+            server_address=_get_openai_base_url(instance),
+            is_streaming=is_streaming,
+        )
+        attributes[ERROR_TYPE] = exception.__class__.__name__
+        duration_histogram.record(duration, attributes=attributes)
 
 
 @_with_chat_telemetry_wrapper
@@ -88,6 +135,49 @@ def chat_wrapper(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
         return wrapped(*args, **kwargs)
+    if _is_pydantic_ai_chat_span_active():
+        _propagate_pydantic_ai_trace_context(kwargs)
+        start_time = time.time()
+        try:
+            response = wrapped(*args, **kwargs)
+        except Exception as e:
+            duration = time.time() - start_time
+            _record_native_error_duration(
+                duration_histogram,
+                instance,
+                duration,
+                e,
+            )
+            raise
+        if is_streaming_response(response):
+            if is_openai_v1():
+                return ChatStream(
+                    None,
+                    response,
+                    instance,
+                    None,
+                    choice_counter,
+                    duration_histogram,
+                    streaming_time_to_first_token,
+                    streaming_time_to_generate,
+                    start_time,
+                    kwargs,
+                )
+            return _build_from_streaming_response(
+                None,
+                response,
+                instance,
+                None,
+                choice_counter,
+                duration_histogram,
+                streaming_time_to_first_token,
+                streaming_time_to_generate,
+                start_time,
+                kwargs,
+            )
+        duration = time.time() - start_time
+        _record_native_chat_metrics(instance, choice_counter, duration_histogram, response, duration)
+        return response
     _materialize_one_shot_iterables(kwargs)
     # span needs to be opened and closed manually because the response is a generator
 
@@ -188,6 +278,49 @@ async def achat_wrapper(
         SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
     ):
         return await wrapped(*args, **kwargs)
+    if _is_pydantic_ai_chat_span_active():
+        _propagate_pydantic_ai_trace_context(kwargs)
+        start_time = time.time()
+        try:
+            response = await wrapped(*args, **kwargs)
+        except Exception as e:
+            duration = time.time() - start_time
+            _record_native_error_duration(
+                duration_histogram,
+                instance,
+                duration,
+                e,
+            )
+            raise
+        if is_streaming_response(response):
+            if is_openai_v1():
+                return ChatStream(
+                    None,
+                    response,
+                    instance,
+                    None,
+                    choice_counter,
+                    duration_histogram,
+                    streaming_time_to_first_token,
+                    streaming_time_to_generate,
+                    start_time,
+                    kwargs,
+                )
+            return _abuild_from_streaming_response(
+                None,
+                response,
+                instance,
+                None,
+                choice_counter,
+                duration_histogram,
+                streaming_time_to_first_token,
+                streaming_time_to_generate,
+                start_time,
+                kwargs,
+            )
+        duration = time.time() - start_time
+        _record_native_chat_metrics(instance, choice_counter, duration_histogram, response, duration)
+        return response
     _materialize_one_shot_iterables(kwargs)
 
     span = tracer.start_span(
@@ -293,8 +426,7 @@ async def _handle_request(span, kwargs, instance):
                 MessageEvent(
                     content=message.get("content"),
                     role=message.get("role"),
-                    tool_calls=_parse_tool_calls(
-                        message.get("tool_calls", None)),
+                    tool_calls=_parse_tool_calls(message.get("tool_calls", None)),
                 )
             )
     else:
@@ -352,13 +484,15 @@ def _handle_response(
     if usage:
         # Support both dict-style and object-style `usage`
         tokens_details = (
-            usage.get("completion_tokens_details") if isinstance(usage, dict)
+            usage.get("completion_tokens_details")
+            if isinstance(usage, dict)
             else getattr(usage, "completion_tokens_details", None)
         )
 
         if tokens_details:
             reasoning_tokens = (
-                tokens_details.get("reasoning_tokens", None) if isinstance(tokens_details, dict)
+                tokens_details.get("reasoning_tokens", None)
+                if isinstance(tokens_details, dict)
                 else getattr(tokens_details, "reasoning_tokens", None)
             )
 
@@ -416,8 +550,8 @@ def _set_choice_counter_metrics(choice_counter, choices, shared_attributes):
         attributes_with_reason = {**shared_attributes}
         if choice.get("finish_reason"):
             raw_reason = choice.get("finish_reason")
-            attributes_with_reason[SpanAttributes.GEN_AI_RESPONSE_FINISH_REASON] = (
-                OPENAI_FINISH_REASON_MAP.get(raw_reason, raw_reason)
+            attributes_with_reason[SpanAttributes.GEN_AI_RESPONSE_FINISH_REASON] = OPENAI_FINISH_REASON_MAP.get(
+                raw_reason, raw_reason
             )
         choice_counter.add(1, attributes=attributes_with_reason)
 
@@ -471,6 +605,7 @@ async def _set_prompts(span, messages):
 async def _preprocess_base64_images(span, messages):
     """Pre-process messages to upload base64 images before sync attribute setting."""
     import copy
+
     processed = []
     for msg_idx, msg in enumerate(messages):
         msg = model_as_dict(msg)
@@ -483,12 +618,15 @@ async def _preprocess_base64_images(span, messages):
             if _is_base64_image(item):
                 item = await _process_image_item(
                     copy.deepcopy(item),
-                    span.context.trace_id, span.context.span_id,
-                    msg_idx, j,
+                    span.context.trace_id,
+                    span.context.span_id,
+                    msg_idx,
+                    j,
                 )
             new_content.append(item)
         processed.append({**msg, "content": new_content})
     return processed
+
 
 def _map_content_block(block):
     """Map an OpenAI content block to an OTel-compliant part."""
@@ -515,6 +653,7 @@ def _map_content_block(block):
     # GenericPart: spread properties for unrecognized blocks
     return {"type": block_type or "unknown", **{k: v for k, v in block.items() if k != "type"}}
 
+
 def _map_content_parts(content):
     """Convert content to OTel parts list. Handles str, list, and None."""
     if isinstance(content, str):
@@ -522,6 +661,7 @@ def _map_content_parts(content):
     if isinstance(content, list):
         return [_map_content_block(block) for block in content]
     return content or []
+
 
 def _set_input_messages(span, messages):
     if not span.is_recording() or messages is None:
@@ -534,48 +674,61 @@ def _set_input_messages(span, messages):
         if role == "tool":
             tool_call_id = msg.get("tool_call_id")
             content = msg.get("content")
-            attr_messages.append({
-                "role": role,
-                "parts": [{"type": "tool_call_response", "id": tool_call_id, "response": content}],
-            })
+            attr_messages.append(
+                {
+                    "role": role,
+                    "parts": [{"type": "tool_call_response", "id": tool_call_id, "response": content}],
+                }
+            )
         elif role == "user":
             content = msg.get("content")
             parts = _map_content_parts(content)
-            attr_messages.append({
-                "role": role,
-                "parts": parts,
-            })
+            attr_messages.append(
+                {
+                    "role": role,
+                    "parts": parts,
+                }
+            )
         elif role in ["system", "developer"]:
             content = msg.get("content")
             parts = _map_content_parts(content)
-            attr_messages.append({
-                "role": role,
-                "parts": parts,
-            })
+            attr_messages.append(
+                {
+                    "role": role,
+                    "parts": parts,
+                }
+            )
         elif role == "assistant":
             content = msg.get("content")
             parts = _map_content_parts(content)
             tool_calls = _parse_tool_calls(msg.get("tool_calls")) or []
             for tool_call in tool_calls:
-                parts.append({
-                    "type": "tool_call",
-                    "name": tool_call["function"]["name"],
-                    "id": tool_call["id"],
-                    "arguments": _parse_arguments(tool_call["function"].get("arguments")),
-                })
-            attr_messages.append({
-                "role": "assistant",
-                "parts": parts,
-            })
+                parts.append(
+                    {
+                        "type": "tool_call",
+                        "name": tool_call["function"]["name"],
+                        "id": tool_call["id"],
+                        "arguments": _parse_arguments(tool_call["function"].get("arguments")),
+                    }
+                )
+            attr_messages.append(
+                {
+                    "role": "assistant",
+                    "parts": parts,
+                }
+            )
     _set_span_attribute(span, GenAIAttributes.GEN_AI_INPUT_MESSAGES, json_dumps(attr_messages))
+
 
 def _set_completions(span, choices):
     _set_output_messages(span, choices)
+
 
 def _map_finish_reason(reason):
     if not reason:
         return ""
     return OPENAI_FINISH_REASON_MAP.get(reason, reason)
+
 
 def _set_output_messages(span, choices):
     if not span.is_recording() or choices is None:
@@ -599,12 +752,14 @@ def _set_output_messages(span, choices):
                 parts.append({"type": "reasoning", "content": reasoning_content})
             tool_calls = _parse_tool_calls(message.get("tool_calls")) or []
             for tool_call in tool_calls:
-                parts.append({
-                    "type": "tool_call",
-                    "name": tool_call["function"]["name"],
-                    "id": tool_call["id"],
-                    "arguments": _parse_arguments(tool_call["function"].get("arguments")),
-                })
+                parts.append(
+                    {
+                        "type": "tool_call",
+                        "name": tool_call["function"]["name"],
+                        "id": tool_call["id"],
+                        "arguments": _parse_arguments(tool_call["function"].get("arguments")),
+                    }
+                )
             # Handle legacy function_call API (not tool_calls)
             function_call = message.get("function_call")
             if function_call:
@@ -616,11 +771,13 @@ def _set_output_messages(span, choices):
                     fc_dict = model_as_dict(function_call)
                     fc_name = fc_dict.get("name")
                     fc_args = fc_dict.get("arguments")
-                parts.append({
-                    "type": "tool_call",
-                    "name": fc_name,
-                    "arguments": _parse_arguments(fc_args),
-                })
+                parts.append(
+                    {
+                        "type": "tool_call",
+                        "name": fc_name,
+                        "arguments": _parse_arguments(fc_args),
+                    }
+                )
         fr = _map_finish_reason(choice.get("finish_reason"))
         entry = {"role": "assistant", "parts": parts, "finish_reason": fr}
         if content_filter_results:
@@ -629,10 +786,9 @@ def _set_output_messages(span, choices):
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json_dumps(messages))
 
+
 @dont_throw
-def _set_streaming_token_metrics(
-    request_kwargs, complete_response, span, token_counter, shared_attributes
-):
+def _set_streaming_token_metrics(request_kwargs, complete_response, span, token_counter, shared_attributes):
     prompt_usage = -1
     completion_usage = -1
 
@@ -654,17 +810,14 @@ def _set_streaming_token_metrics(
                 **shared_attributes,
                 GenAIAttributes.GEN_AI_TOKEN_TYPE: "input",
             }
-            token_counter.record(
-                prompt_usage, attributes=attributes_with_token_type)
+            token_counter.record(prompt_usage, attributes=attributes_with_token_type)
 
         if isinstance(completion_usage, int) and completion_usage >= 0:
             attributes_with_token_type = {
                 **shared_attributes,
                 GenAIAttributes.GEN_AI_TOKEN_TYPE: "output",
             }
-            token_counter.record(
-                completion_usage, attributes=attributes_with_token_type
-            )
+            token_counter.record(completion_usage, attributes=attributes_with_token_type)
 
 
 class ChatStream(ObjectProxy):
@@ -714,7 +867,7 @@ class ChatStream(ObjectProxy):
 
     def __del__(self):
         """Cleanup when object is garbage collected"""
-        if hasattr(self, '_cleanup_completed') and not self._cleanup_completed:
+        if hasattr(self, "_cleanup_completed") and not self._cleanup_completed:
             self._ensure_cleanup()
 
     def __enter__(self):
@@ -732,8 +885,7 @@ class ChatStream(ObjectProxy):
 
         if cleanup_exception:
             # Log cleanup exception but don't affect context manager behavior
-            logger.debug(
-                "Error during ChatStream cleanup in __exit__: %s", cleanup_exception)
+            logger.debug("Error during ChatStream cleanup in __exit__: %s", cleanup_exception)
 
         return result
 
@@ -782,8 +934,8 @@ class ChatStream(ObjectProxy):
             return chunk
 
     def _process_item(self, item):
-        self._span.add_event(
-            name=SpanAttributes.GEN_AI_CONTENT_COMPLETION_CHUNK)
+        if self._span:
+            self._span.add_event(name=SpanAttributes.GEN_AI_CONTENT_COMPLETION_CHUNK)
 
         if self._first_token and self._streaming_time_to_first_token:
             self._time_of_first_token = time.time()
@@ -797,9 +949,7 @@ class ChatStream(ObjectProxy):
 
     def _shared_attributes(self):
         return metric_shared_attributes(
-            response_model=self._complete_response.get("model")
-            or self._request_kwargs.get("model")
-            or None,
+            response_model=self._complete_response.get("model") or self._request_kwargs.get("model") or None,
             operation="chat",
             server_address=_get_openai_base_url(self._instance),
             is_streaming=True,
@@ -807,13 +957,14 @@ class ChatStream(ObjectProxy):
 
     @dont_throw
     def _process_complete_response(self):
-        _set_streaming_token_metrics(
-            self._request_kwargs,
-            self._complete_response,
-            self._span,
-            self._token_counter,
-            self._shared_attributes(),
-        )
+        if self._token_counter:
+            _set_streaming_token_metrics(
+                self._request_kwargs,
+                self._complete_response,
+                self._span,
+                self._token_counter,
+                self._shared_attributes(),
+            )
 
         # choice metrics
         if self._choice_counter and self._complete_response.get("choices"):
@@ -829,25 +980,22 @@ class ChatStream(ObjectProxy):
         else:
             duration = None
         if duration and isinstance(duration, (float, int)) and self._duration_histogram:
-            self._duration_histogram.record(
-                duration, attributes=self._shared_attributes()
-            )
+            self._duration_histogram.record(duration, attributes=self._shared_attributes())
         if self._streaming_time_to_generate and self._time_of_first_token:
             self._streaming_time_to_generate.record(
                 time.time() - self._time_of_first_token,
                 attributes=self._shared_attributes(),
             )
 
-        _set_response_attributes(self._span, self._complete_response)
-        if should_emit_events():
-            for choice in self._complete_response.get("choices", []):
-                emit_event(_parse_choice_event(choice))
-        else:
-            if should_send_prompts():
-                _set_completions(
-                    self._span, self._complete_response.get("choices"))
-
-        self._span.end()
+        if self._span:
+            _set_response_attributes(self._span, self._complete_response)
+            if should_emit_events():
+                for choice in self._complete_response.get("choices", []):
+                    emit_event(_parse_choice_event(choice))
+            else:
+                if should_send_prompts():
+                    _set_completions(self._span, self._complete_response.get("choices"))
+            self._span.end()
         self._cleanup_completed = True
 
     @dont_throw
@@ -879,8 +1027,7 @@ class ChatStream(ObjectProxy):
                 # Still try to close the span even if metrics recording failed
                 try:
                     if self._span and self._span.is_recording():
-                        self._span.set_status(
-                            Status(StatusCode.ERROR, "Cleanup failed"))
+                        self._span.set_status(Status(StatusCode.ERROR, "Cleanup failed"))
                         self._span.end()
                     self._cleanup_completed = True
                 except Exception:
@@ -893,9 +1040,7 @@ class ChatStream(ObjectProxy):
         # Always record duration if we have start time
         if self._start_time and isinstance(self._start_time, (float, int)) and self._duration_histogram:
             duration = time.time() - self._start_time
-            self._duration_histogram.record(
-                duration, attributes=self._shared_attributes()
-            )
+            self._duration_histogram.record(duration, attributes=self._shared_attributes())
 
         # Record basic span attributes even without complete response
         if self._span and self._span.is_recording():
@@ -903,11 +1048,10 @@ class ChatStream(ObjectProxy):
 
             # Set output messages for partial streams (parity with happy path)
             if should_send_prompts() and not should_emit_events():
-                _set_completions(
-                    self._span, self._complete_response.get("choices"))
+                _set_completions(self._span, self._complete_response.get("choices"))
 
         # Record partial token metrics if we have any data
-        if self._complete_response.get("choices") or self._request_kwargs:
+        if self._token_counter and (self._complete_response.get("choices") or self._request_kwargs):
             _set_streaming_token_metrics(
                 self._request_kwargs,
                 self._complete_response,
@@ -947,14 +1091,14 @@ def _build_from_streaming_response(
     time_of_first_token = start_time  # will be updated when first token is received
 
     for item in response:
-        span.add_event(name=SpanAttributes.GEN_AI_CONTENT_COMPLETION_CHUNK)
+        if span:
+            span.add_event(name=SpanAttributes.GEN_AI_CONTENT_COMPLETION_CHUNK)
 
         item_to_yield = item
 
         if first_token and streaming_time_to_first_token:
             time_of_first_token = time.time()
-            streaming_time_to_first_token.record(
-                time_of_first_token - start_time)
+            streaming_time_to_first_token.record(time_of_first_token - start_time)
             first_token = False
 
         _accumulate_stream_items(item, complete_response)
@@ -967,15 +1111,12 @@ def _build_from_streaming_response(
         "stream": True,
     }
 
-    _set_streaming_token_metrics(
-        request_kwargs, complete_response, span, token_counter, shared_attributes
-    )
+    if token_counter:
+        _set_streaming_token_metrics(request_kwargs, complete_response, span, token_counter, shared_attributes)
 
     # choice metrics
     if choice_counter and complete_response.get("choices"):
-        _set_choice_counter_metrics(
-            choice_counter, complete_response.get("choices"), shared_attributes
-        )
+        _set_choice_counter_metrics(choice_counter, complete_response.get("choices"), shared_attributes)
 
     # duration metrics
     if start_time and isinstance(start_time, (float, int)):
@@ -987,15 +1128,15 @@ def _build_from_streaming_response(
     if streaming_time_to_generate and time_of_first_token:
         streaming_time_to_generate.record(time.time() - time_of_first_token)
 
-    _set_response_attributes(span, complete_response)
-    if should_emit_events():
-        for choice in complete_response.get("choices", []):
-            emit_event(_parse_choice_event(choice))
-    else:
-        if should_send_prompts():
-            _set_completions(span, complete_response.get("choices"))
-
-    span.end()
+    if span:
+        _set_response_attributes(span, complete_response)
+        if should_emit_events():
+            for choice in complete_response.get("choices", []):
+                emit_event(_parse_choice_event(choice))
+        else:
+            if should_send_prompts():
+                _set_completions(span, complete_response.get("choices"))
+        span.end()
 
 
 @dont_throw
@@ -1017,14 +1158,14 @@ async def _abuild_from_streaming_response(
     time_of_first_token = start_time  # will be updated when first token is received
 
     async for item in response:
-        span.add_event(name=SpanAttributes.GEN_AI_CONTENT_COMPLETION_CHUNK)
+        if span:
+            span.add_event(name=SpanAttributes.GEN_AI_CONTENT_COMPLETION_CHUNK)
 
         item_to_yield = item
 
         if first_token and streaming_time_to_first_token:
             time_of_first_token = time.time()
-            streaming_time_to_first_token.record(
-                time_of_first_token - start_time)
+            streaming_time_to_first_token.record(time_of_first_token - start_time)
             first_token = False
 
         _accumulate_stream_items(item, complete_response)
@@ -1037,15 +1178,12 @@ async def _abuild_from_streaming_response(
         "stream": True,
     }
 
-    _set_streaming_token_metrics(
-        request_kwargs, complete_response, span, token_counter, shared_attributes
-    )
+    if token_counter:
+        _set_streaming_token_metrics(request_kwargs, complete_response, span, token_counter, shared_attributes)
 
     # choice metrics
     if choice_counter and complete_response.get("choices"):
-        _set_choice_counter_metrics(
-            choice_counter, complete_response.get("choices"), shared_attributes
-        )
+        _set_choice_counter_metrics(choice_counter, complete_response.get("choices"), shared_attributes)
 
     # duration metrics
     if start_time and isinstance(start_time, (float, int)):
@@ -1057,15 +1195,15 @@ async def _abuild_from_streaming_response(
     if streaming_time_to_generate and time_of_first_token:
         streaming_time_to_generate.record(time.time() - time_of_first_token)
 
-    _set_response_attributes(span, complete_response)
-    if should_emit_events():
-        for choice in complete_response.get("choices", []):
-            emit_event(_parse_choice_event(choice))
-    else:
-        if should_send_prompts():
-            _set_completions(span, complete_response.get("choices"))
-
-    span.end()
+    if span:
+        _set_response_attributes(span, complete_response)
+        if should_emit_events():
+            for choice in complete_response.get("choices", []):
+                emit_event(_parse_choice_event(choice))
+        else:
+            if should_send_prompts():
+                _set_completions(span, complete_response.get("choices"))
+        span.end()
 
 
 # pydantic.BaseModel here is ChatCompletionMessageFunctionToolCall (as of openai 1.99.7)
@@ -1122,6 +1260,7 @@ def _is_chat_message_function_tool_call(model: Union[dict, pydantic.BaseModel]) 
             from openai.types.chat.chat_completion_message_tool_call import (
                 ChatCompletionMessageToolCall,
             )
+
             return isinstance(model, ChatCompletionMessageToolCall)
         except Exception:
             return False
@@ -1130,6 +1269,7 @@ def _is_chat_message_function_tool_call(model: Union[dict, pydantic.BaseModel]) 
 def _is_function_call(model: Union[dict, pydantic.BaseModel]) -> bool:
     try:
         from openai.types.chat.chat_completion_message import FunctionCall
+
         return isinstance(model, FunctionCall)
     except Exception:
         return False
@@ -1173,8 +1313,7 @@ def _(choice: dict) -> ChoiceEvent:
 
     content = choice.get("message").get("content", "") if has_message else None
     role = choice.get("message").get("role") if has_message else "unknown"
-    finish_reason = choice.get(
-        "finish_reason") if has_finish_reason else "unknown"
+    finish_reason = choice.get("finish_reason") if has_finish_reason else "unknown"
 
     if has_tool_calls and has_function_call:
         tool_calls = message.get("tool_calls") + [message.get("function_call")]
@@ -1213,22 +1352,17 @@ def _accumulate_stream_items(item, complete_response):
 
     # prompt filter results
     if item.get("prompt_filter_results"):
-        complete_response["prompt_filter_results"] = item.get(
-            "prompt_filter_results")
+        complete_response["prompt_filter_results"] = item.get("prompt_filter_results")
 
     for choice in item.get("choices"):
         index = choice.get("index")
         if len(complete_response.get("choices")) <= index:
-            complete_response["choices"].append(
-                {"index": index, "message": {"content": "", "role": ""}}
-            )
+            complete_response["choices"].append({"index": index, "message": {"content": "", "role": ""}})
         complete_choice = complete_response.get("choices")[index]
         if choice.get("finish_reason"):
             complete_choice["finish_reason"] = choice.get("finish_reason")
         if choice.get("content_filter_results"):
-            complete_choice["content_filter_results"] = choice.get(
-                "content_filter_results"
-            )
+            complete_choice["content_filter_results"] = choice.get("content_filter_results")
 
         delta = choice.get("delta")
 
@@ -1266,5 +1400,4 @@ def _accumulate_stream_items(item, complete_response):
                 if tool_call_function and tool_call_function.get("name"):
                     span_function["name"] = tool_call_function.get("name")
                 if tool_call_function and tool_call_function.get("arguments"):
-                    span_function["arguments"] += tool_call_function.get(
-                        "arguments")
+                    span_function["arguments"] += tool_call_function.get("arguments")

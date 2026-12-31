@@ -25,6 +25,7 @@ class Instruments(Enum):
     OPENAI = "openai"
     OPENAI_AGENTS = "openai_agents"
     PINECONE = "pinecone"
+    PYDANTIC_AI = "pydantic_ai"
     PYMYSQL = "pymysql"
     QDRANT = "qdrant"
     REDIS = "redis"

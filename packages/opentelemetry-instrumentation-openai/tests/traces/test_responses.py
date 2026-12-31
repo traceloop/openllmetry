@@ -4,6 +4,7 @@ import json
 import threading
 import time
 import types
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import BaseModel
@@ -30,9 +31,7 @@ class Person(BaseModel):
 
 
 @pytest.mark.vcr
-def test_responses(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     _ = openai_client.responses.create(
         model="gpt-4.1-nano",
         input="What is the capital of France?",
@@ -47,9 +46,7 @@ def test_responses(
 
 
 @pytest.mark.vcr
-def test_responses_with_request_params(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses_with_request_params(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     """Test that request parameters like temperature, max_tokens, top_p are captured"""
     _ = openai_client.responses.create(
         model="gpt-4.1-nano",
@@ -72,9 +69,7 @@ def test_responses_with_request_params(
 
 
 @pytest.mark.vcr
-def test_responses_with_service_tier(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses_with_service_tier(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     _ = openai_client.responses.create(
         model="gpt-5",
         input="Say hello",
@@ -89,9 +84,7 @@ def test_responses_with_service_tier(
 
 
 @pytest.mark.vcr
-def test_responses_with_input_history(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses_with_input_history(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     user_message = "Come up with an adjective in English. Respond with just one word."
     first_response = openai_client.responses.create(
         model="gpt-4.1-nano",
@@ -127,9 +120,7 @@ def test_responses_with_input_history(
 
 
 @pytest.mark.vcr
-def test_responses_tool_calls(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses_tool_calls(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     tools = [
         {
             "type": "function",
@@ -169,16 +160,11 @@ def test_responses_tool_calls(
     assert span.attributes["gen_ai.request.model"] == "gpt-4.1-nano"
     assert span.attributes["gen_ai.response.model"] == "gpt-4.1-nano-2025-04-14"
 
-    assert (
-        span.attributes["gen_ai.response.id"]
-        == "resp_685ff8928dc4819aac45e085ba66838101c537ddeff5c2a2"
-    )
+    assert span.attributes["gen_ai.response.id"] == "resp_685ff8928dc4819aac45e085ba66838101c537ddeff5c2a2"
 
     # The tool call id is the function call's call_id, which the function_call_output
     # sent back to the model refers to, not the output item's id (fc_...).
-    tool_calls = [
-        part for part in get_output_messages(span)[0]["parts"] if part["type"] == "tool_call"
-    ]
+    tool_calls = [part for part in get_output_messages(span)[0]["parts"] if part["type"] == "tool_call"]
     assert [part["id"] for part in tool_calls] == [
         "call_tYDv1bhtioyX33juEGDY4D6H",
         "call_lC079UhGnLJngBlPQO0FS6sv",
@@ -190,9 +176,7 @@ def test_responses_tool_calls(
     not is_reasoning_supported(),
     reason="Reasoning is not supported in older OpenAI library versions",
 )
-def test_responses_reasoning(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses_reasoning(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     openai_client.responses.create(
         model="gpt-5-nano",
         input="Count r's in strawberry",
@@ -208,9 +192,7 @@ def test_responses_reasoning(
     not is_reasoning_supported(),
     reason="Reasoning is not supported in older OpenAI library versions",
 )
-def test_responses_reasoning_dict_issue(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses_reasoning_dict_issue(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     """Test for issue #3350 - reasoning dict causing invalid type warning"""
     openai_client.responses.create(
         model="gpt-5-nano",
@@ -231,11 +213,7 @@ def test_responses_reasoning_dict_issue(
     assert len(output_messages) > 0, "Expected at least one output message"
 
     # Find any reasoning parts across all output messages
-    reasoning_parts = [
-        p for msg in output_messages
-        for p in msg.get("parts", [])
-        if p.get("type") == "reasoning"
-    ]
+    reasoning_parts = [p for msg in output_messages for p in msg.get("parts", []) if p.get("type") == "reasoning"]
 
     # If reasoning parts exist, verify their content is a properly serialized string
     for part in reasoning_parts:
@@ -252,9 +230,7 @@ def test_responses_reasoning_dict_issue(
 
 
 @pytest.mark.vcr
-def test_responses_streaming(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses_streaming(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     """Test for streaming responses.create() - reproduces customer issue"""
     input_text = "Tell me a three sentence bedtime story about a unicorn."
     stream = openai_client.responses.create(
@@ -292,9 +268,7 @@ def test_responses_streaming(
 
 @pytest.mark.vcr
 @pytest.mark.asyncio
-async def test_responses_streaming_async(
-    instrument_legacy, span_exporter: InMemorySpanExporter, async_openai_client
-):
+async def test_responses_streaming_async(instrument_legacy, span_exporter: InMemorySpanExporter, async_openai_client):
     """Test for async streaming responses.create() - reproduces customer issue"""
     input_text = "Tell me a three sentence bedtime story about a unicorn."
     stream = await async_openai_client.responses.create(
@@ -435,9 +409,7 @@ async def test_responses_streaming_async_with_context_manager(
 
 
 @pytest.mark.vcr
-def test_responses_parse(
-    instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
-):
+def test_responses_parse(instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI):
     """Structured-output via responses.parse() must produce an LLM span with usage
     and capture the prompt + structured response on the span."""
     input_text = "Extract: Alice is 30 years old."
@@ -657,9 +629,9 @@ def test_responses_trace_context_propagation_unit():
     )
 
     # The openai.response span should be a child of the parent span
-    assert (
-        openai_spans[0].parent.span_id == parent_spans[0].context.span_id
-    ), "openai.response span should be a child of parent-span"
+    assert openai_spans[0].parent.span_id == parent_spans[0].context.span_id, (
+        "openai.response span should be a child of parent-span"
+    )
 
 
 @pytest.mark.vcr
@@ -944,9 +916,7 @@ def test_parse_response_unwraps_legacy_api_response(openai_client: OpenAI):
     from openai.types.responses import Response
     from opentelemetry.instrumentation.openai.v1.responses_wrappers import parse_response
 
-    wrapper = openai_client.responses.with_raw_response.create(
-        model=_MODEL, input="Say hi.", max_output_tokens=16
-    )
+    wrapper = openai_client.responses.with_raw_response.create(model=_MODEL, input="Say hi.", max_output_tokens=16)
     assert isinstance(wrapper, LegacyAPIResponse)
 
     result = parse_response(wrapper)
@@ -1093,7 +1063,9 @@ def test_completed_sync_response_is_removed_from_responses_dict(
 @pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_completed_async_response_is_removed_from_responses_dict(
-    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
+    clean_responses_registry,
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
     async_openai_client: AsyncOpenAI,
 ):
     """Async counterpart of test_completed_sync_response_is_removed_from_responses_dict (#4473)."""
@@ -1138,7 +1110,9 @@ def test_duplicate_retrieve_after_completion_does_not_emit_second_span(
 @pytest.mark.vcr
 @pytest.mark.asyncio
 async def test_async_duplicate_retrieve_after_completion_does_not_emit_second_span(
-    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
+    clean_responses_registry,
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
     async_openai_client: AsyncOpenAI,
 ):
     """Async counterpart of test_duplicate_retrieve_after_completion_does_not_emit_second_span (#4473)."""
@@ -1183,7 +1157,10 @@ def test_retrieve_after_completed_stream_does_not_emit_second_span(
 
 @pytest.mark.vcr
 def test_polled_response_emits_one_span_with_original_input_then_is_removed(
-    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI,
+    clean_responses_registry,
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
     poll_interval,
 ):
     """Polling in_progress -> completed emits one span with the create() input, then drops the entry (#4473)."""
@@ -1223,14 +1200,20 @@ def test_many_completed_turns_leave_responses_dict_empty(
 
 @pytest.mark.vcr
 def test_retrieve_after_interrupted_stream_keeps_original_input(
-    clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI,
+    clean_responses_registry,
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
     poll_interval,
 ):
     """A background stream left before completing must not block the later completed
     retrieve() span, and keeps its entry so that span still has the original input (#4473).
     """
     with openai_client.responses.create(
-        model=_MODEL, input="original question: name one color.", background=True, stream=True,
+        model=_MODEL,
+        input="original question: name one color.",
+        background=True,
+        stream=True,
         max_output_tokens=16,
     ) as stream:
         for first in stream:
@@ -1251,13 +1234,15 @@ def test_retrieve_after_interrupted_stream_keeps_original_input(
 
 @pytest.mark.vcr
 def test_concurrent_completed_retrieves_emit_one_span(
-    clean_responses_registry, instrument_legacy, monkeypatch, span_exporter: InMemorySpanExporter,
-    openai_client: OpenAI, poll_interval,
+    clean_responses_registry,
+    instrument_legacy,
+    monkeypatch,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
+    poll_interval,
 ):
     """Two threads completing the same response at once must emit only one span (#4473)."""
-    created = openai_client.responses.create(
-        model=_MODEL, input="Say hi.", background=True, max_output_tokens=16
-    )
+    created = openai_client.responses.create(model=_MODEL, input="Say hi.", background=True, max_output_tokens=16)
     assert created.status in _PENDING
     # Let the response finish on the server, unpolled, so both retrieves below are the first to see it done.
     time.sleep(poll_interval * 3)
@@ -1292,14 +1277,16 @@ def test_concurrent_completed_retrieves_emit_one_span(
 
 @pytest.mark.vcr
 def test_delayed_in_progress_poll_does_not_restore_entry_after_completion(
-    clean_responses_registry, instrument_legacy, monkeypatch, span_exporter: InMemorySpanExporter,
-    openai_client: OpenAI, poll_interval,
+    clean_responses_registry,
+    instrument_legacy,
+    monkeypatch,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
+    poll_interval,
 ):
     """A slow in_progress poll that read the entry before another poll completed and
     removed it must not write its stale data back afterwards (#4473)."""
-    created = openai_client.responses.create(
-        model=_MODEL, input="Say hi.", background=True, max_output_tokens=16
-    )
+    created = openai_client.responses.create(model=_MODEL, input="Say hi.", background=True, max_output_tokens=16)
     assert created.status in _PENDING
 
     delayed_read_entry = threading.Event()
@@ -1334,9 +1321,7 @@ def test_delayed_in_progress_poll_does_not_restore_entry_after_completion(
 
 def _make_terminal_response(client, status, poll_interval):
     if status == "incomplete":
-        return client.responses.create(
-            model=_MODEL, input="Write a long story about the sea.", max_output_tokens=16
-        )
+        return client.responses.create(model=_MODEL, input="Write a long story about the sea.", max_output_tokens=16)
     # cancelled: another process cancels the background response this one created, then this one polls it.
     created = client.responses.create(
         model=_MODEL, input="Write a long story about the sea.", background=True, max_output_tokens=1024
@@ -1364,8 +1349,12 @@ async def _async_make_terminal_response(client, status, poll_interval):
 @pytest.mark.vcr
 @pytest.mark.parametrize("status", ["incomplete", "cancelled"])
 def test_terminal_sync_response_is_removed_and_emits_span(
-    status, clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
-    openai_client: OpenAI, poll_interval,
+    status,
+    clean_responses_registry,
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    openai_client: OpenAI,
+    poll_interval,
 ):
     """incomplete, failed and cancelled are terminal too: the entry is freed and a span emitted (#4473)."""
     response = _make_terminal_response(openai_client, status, poll_interval)
@@ -1379,8 +1368,12 @@ def test_terminal_sync_response_is_removed_and_emits_span(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["incomplete", "cancelled"])
 async def test_terminal_async_response_is_removed_and_emits_span(
-    status, clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter,
-    async_openai_client: AsyncOpenAI, poll_interval,
+    status,
+    clean_responses_registry,
+    instrument_legacy,
+    span_exporter: InMemorySpanExporter,
+    async_openai_client: AsyncOpenAI,
+    poll_interval,
 ):
     """Async counterpart of test_terminal_sync_response_is_removed_and_emits_span (#4473)."""
     response = await _async_make_terminal_response(async_openai_client, status, poll_interval)
@@ -1412,8 +1405,7 @@ def _make_failed_response(response_id):
 
 
 def test_failed_sync_response_is_removed_and_emits_span(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
 ):
     """failed is terminal too: the entry is freed and a span emitted (#4473)."""
     tracer = tracer_provider.get_tracer(__name__)
@@ -1429,8 +1421,7 @@ def test_failed_sync_response_is_removed_and_emits_span(
 
 @pytest.mark.asyncio
 async def test_failed_async_response_is_removed_and_emits_span(
-    clean_responses_registry,
-    span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+    clean_responses_registry, span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
 ):
     """Async counterpart of test_failed_sync_response_is_removed_and_emits_span (#4473)."""
     tracer = tracer_provider.get_tracer(__name__)
@@ -1439,12 +1430,76 @@ async def test_failed_async_response_is_removed_and_emits_span(
     async def wrapped(*args, **kwargs):
         return failed_response
 
-    await async_responses_get_or_create_wrapper(tracer)(
-        wrapped, None, (), {"model": _MODEL, "input": "hi"}
-    )
+    await async_responses_get_or_create_wrapper(tracer)(wrapped, None, (), {"model": _MODEL, "input": "hi"})
 
     assert len(span_exporter.get_finished_spans()) == 1
     assert len(responses_wrappers.responses) == 0
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_model"),
+    [
+        (types.SimpleNamespace(model="gpt-returned"), "gpt-returned"),
+        (object(), _MODEL),
+    ],
+)
+def test_responses_native_bypass_skips_tokens_and_keeps_duration(tracer_provider, response, expected_model):
+    tracer = tracer_provider.get_tracer("test")
+    duration_histogram = MagicMock()
+    token_histogram = MagicMock()
+
+    with patch("opentelemetry.instrumentation.openai.v1.responses_wrappers._record_metrics") as record_metrics:
+        with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+            "chat gpt-4o-mini",
+            attributes={
+                "gen_ai.operation.name": "chat",
+            },
+        ):
+            result = responses_get_or_create_wrapper(tracer, token_histogram, duration_histogram)(
+                lambda *args, **kwargs: response,
+                None,
+                (),
+                {"model": _MODEL, "input": "hi"},
+            )
+
+    assert result is not None
+    record_metrics.assert_called_once()
+    assert record_metrics.call_args.args[0] is None
+    assert record_metrics.call_args.args[1] is duration_histogram
+    assert record_metrics.call_args.args[4] == expected_model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "expected_model"),
+    [
+        (types.SimpleNamespace(model="gpt-returned"), "gpt-returned"),
+        (object(), _MODEL),
+    ],
+)
+async def test_async_responses_native_bypass_skips_tokens_and_keeps_duration(tracer_provider, response, expected_model):
+    tracer = tracer_provider.get_tracer("test")
+    duration_histogram = MagicMock()
+    token_histogram = MagicMock()
+
+    async def wrapped(*args, **kwargs):
+        return response
+
+    with patch("opentelemetry.instrumentation.openai.v1.responses_wrappers._record_metrics") as record_metrics:
+        with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+            "chat gpt-4o-mini",
+            attributes={
+                "gen_ai.operation.name": "chat",
+            },
+        ):
+            await async_responses_get_or_create_wrapper(tracer, token_histogram, duration_histogram)(
+                wrapped, None, (), {"model": _MODEL, "input": "hi"}
+            )
+
+    record_metrics.assert_called_once()
+    assert record_metrics.call_args.args[0] is None
+    assert record_metrics.call_args.args[1] is duration_histogram
+    assert record_metrics.call_args.args[4] == expected_model
 
 
 @pytest.mark.vcr
@@ -1452,9 +1507,11 @@ def test_incomplete_streaming_response_is_removed_from_responses_dict(
     clean_responses_registry, instrument_legacy, span_exporter: InMemorySpanExporter, openai_client: OpenAI
 ):
     """A stream ending in response.incomplete must not leave an entry in `responses` (#4473)."""
-    events = list(openai_client.responses.create(
-        model=_MODEL, input="Write a long story about the sea.", max_output_tokens=16, stream=True
-    ))
+    events = list(
+        openai_client.responses.create(
+            model=_MODEL, input="Write a long story about the sea.", max_output_tokens=16, stream=True
+        )
+    )
 
     assert events[-1].type == "response.incomplete"
     assert any(event.type == "response.output_text.delta" for event in events)

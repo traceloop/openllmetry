@@ -583,3 +583,17 @@ def test_together_instrumentor_gets_common_metrics_attributes():
         get_common_metrics_attributes=tracing.metrics_common_attributes,
         use_attributes=False,
     )
+
+
+def test_pydantic_ai_initializer_returns_instrumentation_status():
+    from traceloop.sdk.tracing import tracing
+
+    instrumentor = MagicMock()
+    instrumentor.is_instrumented_by_opentelemetry = False
+    with patch.object(tracing, "is_package_installed", return_value=True), patch(
+        "opentelemetry.instrumentation.pydantic_ai.PydanticAIInstrumentor",
+        return_value=instrumentor,
+    ):
+        assert tracing.init_pydantic_ai_instrumentor() is False
+
+    instrumentor.instrument.assert_called_once_with()

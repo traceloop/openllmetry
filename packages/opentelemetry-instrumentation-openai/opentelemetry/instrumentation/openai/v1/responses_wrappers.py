@@ -36,6 +36,10 @@ from opentelemetry.instrumentation.openai.shared import (
     model_as_dict,
 )
 from opentelemetry.instrumentation.openai.shared.config import Config
+from opentelemetry.instrumentation.openai.shared.chat_wrappers import (
+    _is_pydantic_ai_chat_span_active,
+    _propagate_pydantic_ai_trace_context,
+)
 
 from opentelemetry.instrumentation.openai.utils import (
     _with_responses_telemetry_wrapper,
@@ -54,11 +58,13 @@ def _get_openai_sentinel_types() -> tuple:
     sentinel_types = []
     try:
         from openai import NotGiven
+
         sentinel_types.append(NotGiven)
     except ImportError:
         pass
     try:
         from openai import Omit
+
         sentinel_types.append(Omit)
     except ImportError:
         pass
@@ -82,6 +88,7 @@ try:
     from openai.types.responses.response_output_message_param import (
         ResponseOutputMessageParam,
     )
+
     RESPONSES_AVAILABLE = True
 except ImportError:
     # Fallback types for older OpenAI SDK versions
@@ -117,8 +124,7 @@ def _sanitize_sentinel_values(kwargs: dict) -> dict:
     """
     if not _OPENAI_SENTINEL_TYPES:
         return kwargs
-    return {k: v for k, v in kwargs.items()
-            if not isinstance(v, _OPENAI_SENTINEL_TYPES)}
+    return {k: v for k, v in kwargs.items() if not isinstance(v, _OPENAI_SENTINEL_TYPES)}
 
 
 def prepare_input_param(input_param: ResponseInputItemParam) -> ResponseInputItemParam:
@@ -160,6 +166,7 @@ def is_validator_iterator(content):
 # OpenAI API accepts output messages without an ID in its inputs, but
 # the ID is marked as required in the output type.
 if RESPONSES_AVAILABLE:
+
     class ResponseOutputMessageParamWithoutId(ResponseOutputMessageParam):
         id: NotRequired[str]
 else:
@@ -177,9 +184,7 @@ class TracedData(pydantic.BaseModel):
     instructions: Optional[str] = pydantic.Field(default=None)
     # TODO: remove Any with newer Python / pydantic
     tools: Optional[list[Union[Any, ToolParam]]] = pydantic.Field(default=None)
-    output_blocks: Optional[dict[str, ResponseOutputItem]] = pydantic.Field(
-        default=None
-    )
+    output_blocks: Optional[dict[str, ResponseOutputItem]] = pydantic.Field(default=None)
     usage: Optional[ResponseUsage] = pydantic.Field(default=None)
     output_text: Optional[str] = pydantic.Field(default=None)
     request_model: Optional[str] = pydantic.Field(default=None)
@@ -289,8 +294,11 @@ def _derive_finish_reason(traced_data: TracedData) -> str:
             for block in traced_data.output_blocks.values():
                 block_dict = model_as_dict(block)
                 if block_dict.get("type") in (
-                    "function_call", "file_search_call", "web_search_call",
-                    "computer_call", "code_interpreter_call",
+                    "function_call",
+                    "file_search_call",
+                    "web_search_call",
+                    "computer_call",
+                    "code_interpreter_call",
                 ):
                     return "tool_call"
         return "stop"
@@ -392,15 +400,19 @@ def _set_responses_json_messages(traced_response: TracedData, span: Span):
     # Build input messages
     input_messages = []
     if traced_response.instructions:
-        input_messages.append({
-            "role": "system",
-            "parts": [{"type": "text", "content": traced_response.instructions}],
-        })
+        input_messages.append(
+            {
+                "role": "system",
+                "parts": [{"type": "text", "content": traced_response.instructions}],
+            }
+        )
     if isinstance(traced_response.input, str):
-        input_messages.append({
-            "role": "user",
-            "parts": [{"type": "text", "content": traced_response.input}],
-        })
+        input_messages.append(
+            {
+                "role": "user",
+                "parts": [{"type": "text", "content": traced_response.input}],
+            }
+        )
     elif traced_response.input:
         for block in traced_response.input:
             block_dict = model_as_dict(block)
@@ -424,39 +436,51 @@ def _set_responses_json_messages(traced_response: TracedData, span: Span):
                                 elif item.get("file_id"):
                                     parts.append({"type": "file", "modality": "image", "file_id": item.get("file_id")})
                             elif item_type in ("file", "input_file", "output_file"):
-                                parts.append({
-                                    "type": "file",
-                                    "file_id": item.get("file_id"),
-                                    "filename": item.get("filename"),
-                                })
+                                parts.append(
+                                    {
+                                        "type": "file",
+                                        "file_id": item.get("file_id"),
+                                        "filename": item.get("filename"),
+                                    }
+                                )
                             else:
                                 # GenericPart for unrecognized types — preserve type, wrap content
                                 parts.append({"type": item_type or "unknown", "content": item})
                         else:
                             parts.append({"type": "text", "content": str(item)})
-                input_messages.append({
-                    "role": block_dict.get("role", "user"),
-                    "parts": parts,
-                })
+                input_messages.append(
+                    {
+                        "role": block_dict.get("role", "user"),
+                        "parts": parts,
+                    }
+                )
             elif block_type == "function_call":
-                input_messages.append({
-                    "role": "assistant",
-                    "parts": [{
-                        "type": "tool_call",
-                        "name": block_dict.get("name"),
-                        "id": block_dict.get("call_id") or block_dict.get("id"),
-                        "arguments": _parse_arguments(block_dict.get("arguments")),
-                    }],
-                })
+                input_messages.append(
+                    {
+                        "role": "assistant",
+                        "parts": [
+                            {
+                                "type": "tool_call",
+                                "name": block_dict.get("name"),
+                                "id": block_dict.get("call_id") or block_dict.get("id"),
+                                "arguments": _parse_arguments(block_dict.get("arguments")),
+                            }
+                        ],
+                    }
+                )
             elif block_type == "function_call_output":
-                input_messages.append({
-                    "role": "tool",
-                    "parts": [{
-                        "type": "tool_call_response",
-                        "id": block_dict.get("call_id"),
-                        "response": block_dict.get("output", ""),
-                    }],
-                })
+                input_messages.append(
+                    {
+                        "role": "tool",
+                        "parts": [
+                            {
+                                "type": "tool_call_response",
+                                "id": block_dict.get("call_id"),
+                                "response": block_dict.get("output", ""),
+                            }
+                        ],
+                    }
+                )
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_INPUT_MESSAGES, json_dumps(input_messages))
 
@@ -470,13 +494,15 @@ def _set_responses_json_messages(traced_response: TracedData, span: Span):
             block_dict = model_as_dict(block)
             block_type = block_dict.get("type")
             if block_type == "function_call":
-                parts.append({
-                    "type": "tool_call",
-                    "name": block_dict.get("name"),
-                    # call_id, not the item id: function_call_output refers to the call by call_id
-                    "id": block_dict.get("call_id") or block_dict.get("id"),
-                    "arguments": _parse_arguments(block_dict.get("arguments")),
-                })
+                parts.append(
+                    {
+                        "type": "tool_call",
+                        "name": block_dict.get("name"),
+                        # call_id, not the item id: function_call_output refers to the call by call_id
+                        "id": block_dict.get("call_id") or block_dict.get("id"),
+                        "arguments": _parse_arguments(block_dict.get("arguments")),
+                    }
+                )
             elif block_type == "reasoning":
                 summary = block_dict.get("summary")
                 if summary is not None and summary != []:
@@ -485,20 +511,19 @@ def _set_responses_json_messages(traced_response: TracedData, span: Span):
                     else:
                         parts.append({"type": "reasoning", "content": summary})
         if parts:
-            output_messages.append({
-                "role": "assistant",
-                "parts": parts,
-                "finish_reason": _derive_finish_reason(traced_response),
-            })
+            output_messages.append(
+                {
+                    "role": "assistant",
+                    "parts": parts,
+                    "finish_reason": _derive_finish_reason(traced_response),
+                }
+            )
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES, json_dumps(output_messages))
 
     # Tool definitions as JSON
     if traced_response.tools:
-        tool_defs = [
-            d for tp in traced_response.tools
-            if (d := _build_tool_def_dict(model_as_dict(tp)))
-        ]
+        tool_defs = [d for tp in traced_response.tools if (d := _build_tool_def_dict(model_as_dict(tp)))]
         _set_tool_definitions_json(span, tool_defs)
 
 
@@ -524,12 +549,14 @@ def set_data_attributes(traced_response: TracedData, span: Span):
 
         reasoning_tokens = None
         tokens_details = (
-            usage.get("output_tokens_details") if isinstance(usage, dict)
+            usage.get("output_tokens_details")
+            if isinstance(usage, dict)
             else getattr(usage, "output_tokens_details", None)
         )
         if tokens_details:
             reasoning_tokens = (
-                tokens_details.get("reasoning_tokens") if isinstance(tokens_details, dict)
+                tokens_details.get("reasoning_tokens")
+                if isinstance(tokens_details, dict)
                 else getattr(tokens_details, "reasoning_tokens", None)
             )
         _set_span_attribute(span, SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS, reasoning_tokens)
@@ -586,9 +613,31 @@ def _record_metrics(
         duration_histogram.record((time.time_ns() - start_time) / 1e9, attributes=attributes)
     if usage and token_histogram:
         for token_type, count in (("input", usage.input_tokens), ("output", usage.output_tokens)):
-            token_histogram.record(
-                count, attributes={**attributes, GenAIAttributes.GEN_AI_TOKEN_TYPE: token_type}
-            )
+            token_histogram.record(count, attributes={**attributes, GenAIAttributes.GEN_AI_TOKEN_TYPE: token_type})
+
+
+def _extract_native_response_model(response, requested_model):
+    try:
+        if isinstance(response, (LegacyAPIResponse, APIResponse)):
+            response = parse_response(response)
+        response_model = getattr(response, "model", None)
+        if response_model:
+            return _extract_model_name_from_provider_format(response_model)
+    except Exception:
+        pass
+    return requested_model
+
+
+async def _extract_native_async_response_model(response, requested_model):
+    try:
+        if isinstance(response, (LegacyAPIResponse, APIResponse, AsyncAPIResponse)):
+            response = await async_parse_response(response)
+        response_model = getattr(response, "model", None)
+        if response_model:
+            return _extract_model_name_from_provider_format(response_model)
+    except Exception:
+        pass
+    return requested_model
 
 
 @dont_throw
@@ -601,6 +650,42 @@ def responses_get_or_create_wrapper(
     ):
         return wrapped(*args, **kwargs)
     start_time = time.time_ns()
+    if _is_pydantic_ai_chat_span_active():
+        _propagate_pydantic_ai_trace_context(kwargs)
+        try:
+            response = wrapped(*args, **kwargs)
+        except Exception as e:
+            _record_metrics(
+                None,
+                duration_histogram,
+                instance,
+                start_time,
+                kwargs.get("model"),
+                is_streaming=bool(kwargs.get("stream")),
+                error_type=e.__class__.__name__,
+            )
+            raise
+        if isinstance(response, Stream):
+            return ResponseStream(
+                span=None,
+                response=response,
+                start_time=start_time,
+                request_kwargs=kwargs,
+                tracer=tracer,
+                started_here=not is_poll,
+                metric_only=True,
+                duration_histogram=duration_histogram,
+                instance=instance,
+            )
+        _record_metrics(
+            None,
+            duration_histogram,
+            instance,
+            start_time,
+            _extract_native_response_model(response, kwargs.get("model")),
+            is_streaming=bool(kwargs.get("stream")),
+        )
+        return response
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
@@ -635,21 +720,13 @@ def responses_get_or_create_wrapper(
             traced_data = TracedData(
                 start_time=existing_data.get("start_time", start_time),
                 response_id=response_id or "",
-                input=process_input(
-                    non_sentinel_kwargs.get("input", existing_data.get("input", []))
-                ),
-                instructions=non_sentinel_kwargs.get(
-                    "instructions", existing_data.get("instructions")
-                ),
+                input=process_input(non_sentinel_kwargs.get("input", existing_data.get("input", []))),
+                instructions=non_sentinel_kwargs.get("instructions", existing_data.get("instructions")),
                 tools=get_tools_from_kwargs(non_sentinel_kwargs) or existing_data.get("tools", []),
                 output_blocks=existing_data.get("output_blocks", {}),
                 usage=existing_data.get("usage"),
-                output_text=non_sentinel_kwargs.get(
-                    "output_text", existing_data.get("output_text", "")
-                ),
-                request_model=non_sentinel_kwargs.get(
-                    "model", existing_data.get("request_model", "")
-                ),
+                output_text=non_sentinel_kwargs.get("output_text", existing_data.get("output_text", "")),
+                request_model=non_sentinel_kwargs.get("model", existing_data.get("request_model", "")),
                 response_model=existing_data.get("response_model", ""),
                 # Reasoning attributes
                 request_reasoning_summary=(
@@ -672,14 +749,11 @@ def responses_get_or_create_wrapper(
             traced_data = None
 
         # Restore the original trace context to maintain trace continuity
-        ctx = (traced_data.trace_context if traced_data and traced_data.trace_context
-               else context_api.get_current())
+        ctx = traced_data.trace_context if traced_data and traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
             SPAN_NAME,
             kind=SpanKind.CLIENT,
-            start_time=(
-                start_time if traced_data is None else int(traced_data.start_time)
-            ),
+            start_time=(start_time if traced_data is None else int(traced_data.start_time)),
             context=ctx,
         )
         _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
@@ -753,14 +827,10 @@ def responses_get_or_create_wrapper(
             response_model=existing_data.get("response_model", parsed_response.model),
             # Reasoning attributes
             request_reasoning_summary=(
-                non_sentinel_kwargs.get("reasoning", {}).get(
-                    "summary", existing_data.get("request_reasoning_summary")
-                )
+                non_sentinel_kwargs.get("reasoning", {}).get("summary", existing_data.get("request_reasoning_summary"))
             ),
             request_reasoning_effort=(
-                non_sentinel_kwargs.get("reasoning", {}).get(
-                    "effort", existing_data.get("request_reasoning_effort")
-                )
+                non_sentinel_kwargs.get("reasoning", {}).get("effort", existing_data.get("request_reasoning_effort"))
             ),
             response_reasoning_effort=non_sentinel_kwargs.get("reasoning", {}).get("effort"),
             request_service_tier=existing_data.get("request_service_tier", non_sentinel_kwargs.get("service_tier")),
@@ -768,7 +838,8 @@ def responses_get_or_create_wrapper(
             response_status=parsed_response.status,
             incomplete_reason=(
                 getattr(parsed_response.incomplete_details, "reason", None)
-                if getattr(parsed_response, "incomplete_details", None) else None
+                if getattr(parsed_response, "incomplete_details", None)
+                else None
             ),
             # Capture trace context to maintain continuity across async operations
             trace_context=existing_data.get("trace_context", context_api.get_current()),
@@ -814,6 +885,42 @@ async def async_responses_get_or_create_wrapper(
     ):
         return await wrapped(*args, **kwargs)
     start_time = time.time_ns()
+    if _is_pydantic_ai_chat_span_active():
+        _propagate_pydantic_ai_trace_context(kwargs)
+        try:
+            response = await wrapped(*args, **kwargs)
+        except Exception as e:
+            _record_metrics(
+                None,
+                duration_histogram,
+                instance,
+                start_time,
+                kwargs.get("model"),
+                is_streaming=bool(kwargs.get("stream")),
+                error_type=e.__class__.__name__,
+            )
+            raise
+        if isinstance(response, (Stream, AsyncStream)):
+            return ResponseStream(
+                span=None,
+                response=response,
+                start_time=start_time,
+                request_kwargs=kwargs,
+                tracer=tracer,
+                started_here=not is_poll,
+                metric_only=True,
+                duration_histogram=duration_histogram,
+                instance=instance,
+            )
+        _record_metrics(
+            None,
+            duration_histogram,
+            instance,
+            start_time,
+            await _extract_native_async_response_model(response, kwargs.get("model")),
+            is_streaming=bool(kwargs.get("stream")),
+        )
+        return response
 
     # Remove OpenAI sentinel values (NOT_GIVEN, Omit) to allow chained .get() calls
     non_sentinel_kwargs = _sanitize_sentinel_values(kwargs)
@@ -848,12 +955,8 @@ async def async_responses_get_or_create_wrapper(
             traced_data = TracedData(
                 start_time=existing_data.get("start_time", start_time),
                 response_id=response_id or "",
-                input=process_input(
-                    non_sentinel_kwargs.get("input", existing_data.get("input", []))
-                ),
-                instructions=non_sentinel_kwargs.get(
-                    "instructions", existing_data.get("instructions", "")
-                ),
+                input=process_input(non_sentinel_kwargs.get("input", existing_data.get("input", []))),
+                instructions=non_sentinel_kwargs.get("instructions", existing_data.get("instructions", "")),
                 tools=get_tools_from_kwargs(non_sentinel_kwargs) or existing_data.get("tools", []),
                 output_blocks=existing_data.get("output_blocks", {}),
                 usage=existing_data.get("usage"),
@@ -881,14 +984,11 @@ async def async_responses_get_or_create_wrapper(
             traced_data = None
 
         # Restore the original trace context to maintain trace continuity
-        ctx = (traced_data.trace_context if traced_data and traced_data.trace_context
-               else context_api.get_current())
+        ctx = traced_data.trace_context if traced_data and traced_data.trace_context else context_api.get_current()
         span = tracer.start_span(
             SPAN_NAME,
             kind=SpanKind.CLIENT,
-            start_time=(
-                start_time if traced_data is None else int(traced_data.start_time)
-            ),
+            start_time=(start_time if traced_data is None else int(traced_data.start_time)),
             context=ctx,
         )
         _set_request_attributes(span, prepare_kwargs_for_shared_attributes(non_sentinel_kwargs), instance)
@@ -964,14 +1064,10 @@ async def async_responses_get_or_create_wrapper(
             response_model=existing_data.get("response_model", parsed_response.model),
             # Reasoning attributes
             request_reasoning_summary=(
-                non_sentinel_kwargs.get("reasoning", {}).get(
-                    "summary", existing_data.get("request_reasoning_summary")
-                )
+                non_sentinel_kwargs.get("reasoning", {}).get("summary", existing_data.get("request_reasoning_summary"))
             ),
             request_reasoning_effort=(
-                non_sentinel_kwargs.get("reasoning", {}).get(
-                    "effort", existing_data.get("request_reasoning_effort")
-                )
+                non_sentinel_kwargs.get("reasoning", {}).get("effort", existing_data.get("request_reasoning_effort"))
             ),
             response_reasoning_effort=non_sentinel_kwargs.get("reasoning", {}).get("effort"),
             request_service_tier=existing_data.get("request_service_tier", non_sentinel_kwargs.get("service_tier")),
@@ -979,7 +1075,8 @@ async def async_responses_get_or_create_wrapper(
             response_status=parsed_response.status,
             incomplete_reason=(
                 getattr(parsed_response.incomplete_details, "reason", None)
-                if getattr(parsed_response, "incomplete_details", None) else None
+                if getattr(parsed_response, "incomplete_details", None)
+                else None
             ),
             # Capture trace context to maintain continuity across async operations
             trace_context=existing_data.get("trace_context", context_api.get_current()),
@@ -1133,6 +1230,9 @@ class ResponseStream(ObjectProxy):
         tracer=None,
         traced_data=None,
         started_here=False,
+        metric_only=False,
+        duration_histogram=None,
+        instance=None,
     ):
         super().__init__(response)
         self._span = span
@@ -1140,6 +1240,9 @@ class ResponseStream(ObjectProxy):
         # Filter sentinel values (defensive, in case called directly without prior filtering)
         self._request_kwargs = _sanitize_sentinel_values(request_kwargs or {})
         self._tracer = tracer
+        self._metric_only = metric_only
+        self._duration_histogram = duration_histogram
+        self._instance = instance
         self._traced_data = traced_data or TracedData(
             start_time=start_time,
             response_id="",
@@ -1151,12 +1254,8 @@ class ResponseStream(ObjectProxy):
             output_text="",
             request_model=self._request_kwargs.get("model", ""),
             response_model="",
-            request_reasoning_summary=self._request_kwargs.get("reasoning", {}).get(
-                "summary"
-            ),
-            request_reasoning_effort=self._request_kwargs.get("reasoning", {}).get(
-                "effort"
-            ),
+            request_reasoning_summary=self._request_kwargs.get("reasoning", {}).get("summary"),
+            request_reasoning_effort=self._request_kwargs.get("reasoning", {}).get("effort"),
             response_reasoning_effort=None,
             request_service_tier=self._request_kwargs.get("service_tier"),
             response_service_tier=None,
@@ -1166,6 +1265,8 @@ class ResponseStream(ObjectProxy):
 
         self._complete_response_data = None
         self._output_text = ""
+        if self._metric_only and not self._traced_data.response_model:
+            self._traced_data.response_model = self._request_kwargs.get("model")
 
         self._cleanup_completed = False
         self._cleanup_lock = threading.Lock()
@@ -1275,6 +1376,19 @@ class ResponseStream(ObjectProxy):
         if hasattr(chunk, "response") and chunk.response:
             self._complete_response_data = chunk.response
 
+    def _record_stream_duration(self):
+        if self._metric_only and self._duration_histogram and self._start_time:
+            attributes = metric_shared_attributes(
+                response_model=self._traced_data.response_model or None,
+                operation="chat",
+                server_address=_get_openai_base_url(self._instance),
+                is_streaming=True,
+            )
+            self._duration_histogram.record(
+                (time.time_ns() - self._start_time) / 1e9,
+                attributes=attributes,
+            )
+
     @dont_throw
     def _process_complete_response(self):
         """Process the complete response and emit span"""
@@ -1292,27 +1406,27 @@ class ResponseStream(ObjectProxy):
                     self._traced_data.response_status = parsed_response.status
                     self._traced_data.incomplete_reason = (
                         getattr(parsed_response.incomplete_details, "reason", None)
-                        if getattr(parsed_response, "incomplete_details", None) else None
+                        if getattr(parsed_response, "incomplete_details", None)
+                        else None
                     )
 
                     if parsed_response.usage:
                         self._traced_data.usage = parsed_response.usage
 
                     if parsed_response.output:
-                        self._traced_data.output_blocks = {
-                            block.id: block for block in parsed_response.output
-                        }
+                        self._traced_data.output_blocks = {block.id: block for block in parsed_response.output}
 
                     # Only an unfinished background stream keeps its entry, so a later retrieve() can merge
                     # the original request; nothing can resume any other stream.
-                    finished = (
-                        parsed_response.status in _TERMINAL_STATUSES
-                        or not self._request_kwargs.get("background")
+                    finished = parsed_response.status in _TERMINAL_STATUSES or not self._request_kwargs.get(
+                        "background"
                     )
                     _record_traced_data(parsed_response.id, self._traced_data, finished)
 
-                set_data_attributes(self._traced_data, self._span)
-                self._span.end()
+                self._record_stream_duration()
+                if self._span:
+                    set_data_attributes(self._traced_data, self._span)
+                    self._span.end()
                 self._cleanup_completed = True
 
             except Exception as e:
@@ -1345,6 +1459,7 @@ class ResponseStream(ObjectProxy):
                 return
 
             try:
+                self._record_stream_duration()
                 if self._span and self._span.is_recording():
                     set_data_attributes(self._traced_data, self._span)
                     self._span.end()

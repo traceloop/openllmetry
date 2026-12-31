@@ -596,6 +596,9 @@ def init_instrumentations(
         elif instrument == Instruments.PINECONE:
             if init_pinecone_instrumentor():
                 instrument_set = True
+        elif instrument == Instruments.PYDANTIC_AI:
+            if init_pydantic_ai_instrumentor():
+                instrument_set = True
         elif instrument == Instruments.PYMYSQL:
             if init_pymysql_instrumentor():
                 instrument_set = True
@@ -1208,6 +1211,22 @@ def init_openai_agents_instrumentor():
             return True
     except Exception as e:
         logging.error(f"Error initializing OpenAI Agents instrumentor: {e}")
+    return False
+
+
+def init_pydantic_ai_instrumentor():
+    try:
+        if is_package_installed("pydantic-ai") or is_package_installed("pydantic-ai-slim"):
+            from opentelemetry.instrumentation.pydantic_ai import (
+                PydanticAIInstrumentor,
+            )
+
+            instrumentor = PydanticAIInstrumentor()
+            if not instrumentor.is_instrumented_by_opentelemetry:
+                instrumentor.instrument()
+            return instrumentor.is_instrumented_by_opentelemetry
+    except Exception as e:
+        logging.error(f"Error initializing Pydantic AI instrumentor: {e}")
     return False
 
 
