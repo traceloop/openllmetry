@@ -195,13 +195,14 @@ async def _handle_request(span, event_logger, args, kwargs, llm_model):
 
 @dont_throw
 def _handle_response(span, event_logger, response, llm_model):
-    set_model_response_attributes(span, llm_model, response.usage_metadata)
+    set_model_response_attributes(span, llm_model, getattr(response, "usage_metadata", None))
     if should_emit_events():
         emit_response_events(response, event_logger)
     else:
-        set_response_attributes(
-            span, llm_model, response.candidates[0].text if response.candidates else ""
-        )
+        # A text model response has no candidates, and a blocked Gemini response has an
+        # empty list, so read the response itself in the first case and "" in the second.
+        candidates = getattr(response, "candidates", [response])
+        set_response_attributes(span, llm_model, candidates[0].text if candidates else "")
 
 
 def _frames_without_content(error):
