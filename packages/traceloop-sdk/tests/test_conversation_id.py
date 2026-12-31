@@ -1,4 +1,7 @@
+from contextvars import copy_context
+
 import pytest
+from opentelemetry import trace
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_CONVERSATION_ID,
 )
@@ -151,3 +154,380 @@ def test_conversation_decorator_standalone(exporter):
 
     # Should have conversation_id
     assert spans[0].attributes[GEN_AI_CONVERSATION_ID] == "conv-standalone"
+
+
+def test_conversation_decorator_sync_generator(exporter):
+    """@conversation on a generator must apply the id to spans produced during
+    iteration, not detach it before the body runs."""
+
+    @conversation(conversation_id="conv-gen")
+    def streaming_chat():
+        yield inner_task("a")
+        yield inner_task("b")
+
+    @task(name="inner_task")
+    def inner_task(msg: str):
+        return msg
+
+    # Fully consume the generator so its body (and the task spans) actually run.
+    assert list(streaming_chat()) == ["a", "b"]
+
+    task_spans = [s for s in exporter.get_finished_spans() if "task" in s.name]
+    assert len(task_spans) == 2
+    for span in task_spans:
+        assert span.attributes[GEN_AI_CONVERSATION_ID] == "conv-gen"
+
+
+@pytest.mark.asyncio
+async def test_conversation_decorator_async_generator(exporter):
+    """Same guarantee for async generators (which are NOT coroutine functions, so
+    they must not fall into a branch that detaches before iteration)."""
+
+    @conversation(conversation_id="conv-agen")
+    async def streaming_chat():
+        yield await inner_task("a")
+        yield await inner_task("b")
+
+    @task(name="inner_task")
+    async def inner_task(msg: str):
+        return msg
+
+    collected = [item async for item in streaming_chat()]
+    assert collected == ["a", "b"]
+
+    task_spans = [s for s in exporter.get_finished_spans() if "task" in s.name]
+    assert len(task_spans) == 2
+    for span in task_spans:
+        assert span.attributes[GEN_AI_CONVERSATION_ID] == "conv-agen"
+
+
+@pytest.mark.asyncio
+async def test_conversation_decorator_async_detach_does_not_crash(exporter, monkeypatch):
+    """Detach on the @conversation async path must not crash user code when the
+    coroutine resumes on a different context (the cross-Context ValueError case)."""
+    from opentelemetry import context as context_api
+
+    # Simulate the cross-task/thread resume: detach raises the ValueError that OTel
+    # raises for a token created in a different Context.
+    def raising_detach(token):
+        raise ValueError("was created in a different Context")
+
+    monkeypatch.setattr(context_api, "detach", raising_detach)
+
+    @conversation(conversation_id="conv-crash")
+    async def handler():
+        return "ok"
+
+    # Must return normally, not surface the detach ValueError.
+    assert await handler() == "ok"
+
+
+def test_conversation_id_does_not_leak_to_later_sibling(exporter):
+    """conversation_id is scoped to the decorated function, not the rest of the thread.
+
+    The @conversation decorator attaches conversation_id to the OTel context. If the
+    token is never detached, the id sticks after the decorated function returns and
+    leaks onto unrelated work that runs later on the same thread.
+    """
+
+    @conversation(conversation_id="conv-scoped")
+    @workflow(name="chat_session")
+    def chat_session():
+        return "answer"
+
+    @workflow(name="unrelated_later")
+    def unrelated_later():
+        return "other"
+
+    chat_session()
+    unrelated_later()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+
+    # The decorated function's own span carries the id (that is the contract).
+    assert (
+        by_name["chat_session.workflow"].attributes[GEN_AI_CONVERSATION_ID]
+        == "conv-scoped"
+    )
+    # The crux: work that runs AFTER the @conversation function returned must not
+    # inherit its conversation_id.
+    assert (
+        GEN_AI_CONVERSATION_ID not in by_name["unrelated_later.workflow"].attributes
+    )
+
+
+def _record_task(name):
+    @task(name=name)
+    def run():
+        return name
+
+    return run()
+
+
+def _conversation_spans(exporter):
+    return [
+        (span.name, span.attributes.get(GEN_AI_CONVERSATION_ID))
+        for span in exporter.get_finished_spans()
+    ]
+
+
+def _assert_interleaved_conversations(exporter):
+    _record_task("sibling")
+    assert _conversation_spans(exporter) == [
+        ("a.task", "a"),
+        ("b.task", "b"),
+        ("a.task", "a"),
+        ("b.task", "b"),
+        ("sibling.task", None),
+    ]
+
+
+@pytest.mark.parametrize("close_early", [False, True])
+def test_interleaved_conversation_generators(exporter, close_early):
+    def stream(label):
+        @conversation(label)
+        def items():
+            yield _record_task(label)
+            yield _record_task(label)
+
+        return items()
+
+    a, b = stream("a"), stream("b")
+    assert [next(it) for it in (a, b, a, b)] == ["a", "b", "a", "b"]
+    if close_early:
+        a.close()
+        b.close()
+    else:
+        assert list(a) == list(b) == []
+    _assert_interleaved_conversations(exporter)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close_early", [False, True])
+async def test_interleaved_async_conversation_generators(exporter, close_early):
+    def stream(label):
+        @conversation(label)
+        async def items():
+            yield _record_task(label)
+            yield _record_task(label)
+
+        return items()
+
+    a, b = stream("a"), stream("b")
+    assert [await anext(it) for it in (a, b, a, b)] == ["a", "b", "a", "b"]
+    if close_early:
+        await a.aclose()
+        await b.aclose()
+    else:
+        assert [x async for x in a] == [x async for x in b] == []
+    _assert_interleaved_conversations(exporter)
+
+
+def test_conversation_generator_in_fresh_context_copies(exporter):
+    @conversation("stream")
+    def items():
+        yield _record_task("first")
+        yield _record_task("second")
+
+    gen = items()
+    # A streaming response can run each next() in a new context copy.
+    assert [copy_context().run(next, gen) for _ in range(2)] == ["first", "second"]
+    gen.close()
+    _record_task("after")
+    assert _conversation_spans(exporter) == [
+        ("first.task", "stream"),
+        ("second.task", "stream"),
+        ("after.task", None),
+    ]
+
+
+def _assert_open_span_stays_in_generator(exporter):
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert spans["inside.task"].parent == spans["nested"].get_span_context()
+    assert spans["inside.task"].attributes[GEN_AI_CONVERSATION_ID] == "stream"
+    assert spans["between.task"].parent is None
+    assert GEN_AI_CONVERSATION_ID not in spans["between.task"].attributes
+
+
+def test_conversation_generator_keeps_open_span_across_yield(exporter):
+    @conversation("stream")
+    def items():
+        with trace.get_tracer(__name__).start_as_current_span("nested"):
+            yield 1
+            yield _record_task("inside")
+
+    gen = items()
+    assert next(gen) == 1
+    _record_task("between")
+    assert list(gen) == ["inside"]
+    _assert_open_span_stays_in_generator(exporter)
+
+
+@pytest.mark.asyncio
+async def test_async_conversation_generator_keeps_open_span_across_yield(exporter):
+    @conversation("stream")
+    async def items():
+        with trace.get_tracer(__name__).start_as_current_span("nested"):
+            yield 1
+            yield _record_task("inside")
+
+    gen = items()
+    assert await anext(gen) == 1
+    _record_task("between")
+    assert [item async for item in gen] == ["inside"]
+    _assert_open_span_stays_in_generator(exporter)
+
+
+def test_conversation_factory_keeps_new_generator_unstarted(exporter):
+    def items():
+        yield _record_task("inside")
+
+    @conversation("stream")
+    def factory():
+        return items()
+
+    gen = factory()
+    with pytest.raises(TypeError):
+        gen.send(42)
+    _record_task("outside")
+    assert list(gen) == ["inside"]
+    assert _conversation_spans(exporter) == [("outside.task", None), ("inside.task", "stream")]
+
+
+def test_conversation_generator_delegates_send_and_throw(exporter):
+    @conversation("stream")
+    def items():
+        value = yield "ready"
+        try:
+            yield value
+        except ValueError:
+            yield _record_task("handled")
+
+    gen = items()
+    assert next(gen) == "ready"
+    _record_task("outside")
+    assert gen.send(42) == 42
+    assert gen.throw(ValueError()) == "handled"
+    gen.close()
+    assert _conversation_spans(exporter) == [("outside.task", None), ("handled.task", "stream")]
+
+
+def test_conversation_preserves_suppression_set_by_generator_factory():
+    from opentelemetry import context as context_api
+    from opentelemetry.semconv_ai import SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+
+    key = SUPPRESS_LANGUAGE_MODEL_INSTRUMENTATION_KEY
+
+    @conversation("stream")
+    def factory():
+        context_api.attach(context_api.set_value(key, True))
+        return (context_api.get_value(key) for _ in range(2))
+
+    gen = factory()
+    assert context_api.get_value(key) is None
+    assert list(gen) == [True, True]
+    assert context_api.get_value(key) is None
+
+
+def test_conversation_close_restores_outer_context(exporter):
+    @conversation("stream")
+    def items():
+        try:
+            yield 1
+        finally:
+            _record_task("cleanup")
+
+    @conversation("outer")
+    def run():
+        gen = items()
+        assert next(gen) == 1
+        _record_task("before")
+        gen.close()
+        _record_task("after")
+
+    run()
+    assert _conversation_spans(exporter) == [
+        ("before.task", "outer"),
+        ("cleanup.task", "stream"),
+        ("after.task", "outer"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_async_conversation_close_restores_outer_context(exporter):
+    @conversation("stream")
+    async def items():
+        try:
+            yield 1
+        finally:
+            _record_task("cleanup")
+
+    @conversation("outer")
+    async def run():
+        gen = items()
+        assert await anext(gen) == 1
+        _record_task("before")
+        await gen.aclose()
+        _record_task("after")
+
+    await run()
+    assert _conversation_spans(exporter) == [
+        ("before.task", "outer"),
+        ("cleanup.task", "stream"),
+        ("after.task", "outer"),
+    ]
+
+
+def test_conversation_id_survives_generator_returned_by_inner_decorator(exporter):
+    """@conversation above @workflow on a GENERATOR function keeps the id attached.
+
+    inspect.isgeneratorfunction is False for base.sync_wrap -- it is a plain
+    function that RETURNS a generator -- so @conversation takes its sync branch.
+    The returned iterator needs its own conversation context after the
+    wrapper has restored the caller's context.
+    """
+
+    @task(name="first_step")
+    def first_step():
+        return "1"
+
+    @task(name="second_step")
+    def second_step():
+        return "2"
+
+    @conversation(conversation_id="conv-generator")
+    @workflow(name="streaming_chat")
+    def streaming_chat():
+        first_step()
+        yield "a"
+        second_step()
+        yield "b"
+
+    assert list(streaming_chat()) == ["a", "b"]
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    # Spans created DURING iteration must carry the conversation id.
+    assert (
+        by_name["first_step.task"].attributes[GEN_AI_CONVERSATION_ID]
+        == "conv-generator"
+    )
+    assert (
+        by_name["second_step.task"].attributes[GEN_AI_CONVERSATION_ID]
+        == "conv-generator"
+    )
+
+
+def test_conversation_id_released_when_generator_abandoned(exporter):
+    """Stopping early must leave the caller outside the conversation."""
+    from opentelemetry import context as context_api
+
+    @conversation(conversation_id="conv-abandoned")
+    @workflow(name="abandoned_stream")
+    def abandoned_stream():
+        yield "a"
+        yield "b"
+
+    for _ in abandoned_stream():
+        break
+
+    assert context_api.get_value("conversation_id") is None

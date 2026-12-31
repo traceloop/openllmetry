@@ -1,6 +1,42 @@
 import pytest
 import tempfile
 import os
+from unittest.mock import patch
+
+from traceloop.sdk.client.http import HTTPClient
+from traceloop.sdk.datasets.dataset import Dataset
+from traceloop.sdk.datasets.row import Row
+
+
+@pytest.fixture
+def local_dataset():
+    http = HTTPClient("https://example.invalid", "test", "1.0.0")
+    dataset = Dataset(http)
+    dataset.slug = "evaluation"
+    row = Row(http, dataset, "row-1", {"question": "What is 2 + 2?"})
+    dataset.rows = [row]
+    return dataset, row
+
+
+def test_row_delete_failure_keeps_local_state(local_dataset):
+    dataset, row = local_dataset
+
+    with patch.object(HTTPClient, "delete", return_value=False):
+        with pytest.raises(Exception, match="Failed to delete row"):
+            row.delete()
+
+    assert row.deleted is False
+    assert row in dataset.rows
+
+
+def test_row_delete_success_removes_local_state(local_dataset):
+    dataset, row = local_dataset
+
+    with patch.object(HTTPClient, "delete", return_value=True):
+        row.delete()
+
+    assert row.deleted is True
+    assert row not in dataset.rows
 
 
 @pytest.mark.vcr

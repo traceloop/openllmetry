@@ -7,7 +7,6 @@ from opentelemetry.instrumentation.voyageai.utils import (
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
-from opentelemetry.trace.status import Status, StatusCode
 
 
 # Operation name constants
@@ -76,7 +75,6 @@ def set_response_content_attributes(span, operation_name, response):
     if should_send_prompts():
         if operation_name == OPERATION_RERANK:
             _set_span_rerank_response(span, response)
-    span.set_status(Status(StatusCode.OK))
 
 
 @dont_throw

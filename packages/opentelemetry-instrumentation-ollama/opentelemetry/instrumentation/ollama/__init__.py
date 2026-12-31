@@ -7,7 +7,7 @@ import time
 from typing import Collection
 
 from opentelemetry import context as context_api
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.ollama._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.ollama.config import Config
 from opentelemetry.instrumentation.ollama.event_emitter import (
@@ -365,8 +365,6 @@ def _wrap(
         _handle_response(
             span, event_logger, llm_request_type, token_histogram, response
         )
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
 
     span.end()
     return response
@@ -446,8 +444,6 @@ async def _awrap(
         _handle_response(
             span, event_logger, llm_request_type, token_histogram, response
         )
-        if span.is_recording():
-            span.set_status(Status(StatusCode.OK))
 
     span.end()
     return response
