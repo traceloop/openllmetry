@@ -268,8 +268,6 @@ class _AgentRunWrapper:
                                 SpanAttributes.LLM_USAGE_TOTAL_TOKENS, metrics.total_tokens
                             )
 
-                    span.set_status(Status(StatusCode.OK))
-
                     self._duration_histogram.record(
                         duration,
                         attributes={
@@ -418,8 +416,6 @@ class _AgentARunWrapper:
                                     SpanAttributes.LLM_USAGE_TOTAL_TOKENS, metrics.total_tokens
                                 )
 
-                        span.set_status(Status(StatusCode.OK))
-
                         self._duration_histogram.record(
                             duration,
                             attributes={
@@ -493,8 +489,6 @@ class _TeamRunWrapper:
                 if hasattr(result, "run_id"):
                     span.set_attribute("agno.run.id", result.run_id)
 
-                span.set_status(Status(StatusCode.OK))
-
                 self._duration_histogram.record(
                     duration,
                     attributes={
@@ -565,8 +559,6 @@ class _TeamARunWrapper:
 
                 if hasattr(result, "run_id"):
                     span.set_attribute("agno.run.id", result.run_id)
-
-                span.set_status(Status(StatusCode.OK))
 
                 self._duration_histogram.record(
                     duration,

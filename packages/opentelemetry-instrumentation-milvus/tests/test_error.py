@@ -1,12 +1,11 @@
-import os
 import random
 
 import pymilvus
 import pytest
 from opentelemetry.trace.status import StatusCode
+from .utils import MILVUS_DB
 
-path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "milvus.db")
-milvus = pymilvus.MilvusClient(uri=path)
+milvus = pymilvus.MilvusClient(uri=MILVUS_DB)
 
 
 @pytest.fixture

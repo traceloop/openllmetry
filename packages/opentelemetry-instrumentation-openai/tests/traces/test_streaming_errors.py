@@ -2,8 +2,7 @@
 
 The OpenAI SDK re-raises the error out of the iterator, so the caller sees the
 failure; the span has to agree. ChatStream ends its span from the cleanup path
-whenever iteration stops, and that path marks the span OK -- on an error that
-must not be the last word.
+whenever iteration stops, so the error status must be set before the span ends.
 """
 
 import time

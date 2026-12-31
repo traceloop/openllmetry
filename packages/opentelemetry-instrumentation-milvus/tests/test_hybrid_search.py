@@ -1,11 +1,10 @@
-import os
 import random
 import pytest
 from pymilvus import MilvusClient, AnnSearchRequest, RRFRanker, DataType
 from opentelemetry.semconv_ai import Events, SpanAttributes, EventAttributes
+from .utils import MILVUS_DB
 
-path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "milvus.db")
-client = MilvusClient(uri=path)
+client = MilvusClient(uri=MILVUS_DB)
 
 
 @pytest.fixture
@@ -41,10 +40,14 @@ def collection():
         },  # The ratio of small vector values to be dropped during indexing
     )
 
+    # milvus.db persists between runs; start from a clean collection
+    if client.has_collection(collection_name):
+        client.drop_collection(collection_name)
     client.create_collection(
         collection_name=collection_name, schema=schema, index_params=index_params
     )
-    return collection_name
+    yield collection_name
+    client.drop_collection(collection_name)
 
 
 def insert_data(collection):

@@ -1,0 +1,272 @@
+interactions:
+- request:
+    body: '{"include":[],"input":[{"content":"What is the weather and the local time
+      in London? Call both tools at once.","role":"user"}],"instructions":"Answer
+      using the tools. Call every tool you need in a single turn.","model":"gpt-4.1","parallel_tool_calls":true,"prompt_cache_key":"agents-sdk:run:49b9bc2de4664db6ab3649cbb1e32d31","temperature":0.0,"tools":[{"name":"get_weather","parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_weather_args","type":"object","additionalProperties":false},"strict":true,"type":"function","description":"Gets
+      the current weather for a city."},{"name":"get_time","parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_time_args","type":"object","additionalProperties":false},"strict":true,"type":"function","description":"Gets
+      the current local time in a city."}]}'
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '889'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      user-agent:
+      - Agents/Python 0.14.2
+      x-stainless-arch:
+      - arm64
+      x-stainless-async:
+      - async:asyncio
+      x-stainless-lang:
+      - python
+      x-stainless-os:
+      - MacOS
+      x-stainless-package-version:
+      - 2.32.0
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '0'
+      x-stainless-runtime:
+      - CPython
+      x-stainless-runtime-version:
+      - 3.11.15
+    method: POST
+    uri: https://api.openai.com/v1/responses
+  response:
+    body:
+      string: !!binary |
+        H4sIAAAAAAAA/+VWS2/jNhC+51cIOieBJMu2nNsi2+2lC7Rouz00C4EixzY3FKnlI4k38H/vkHpY
+        UpygLYr20Ishz0fO4+PMRz5fRFHMWXwTxRpMUyaU0CRbsXRFsw1LaZKsqpTkS0hXRZYUa5YVRV6w
+        xWJVZQlbbItNfOldqOoLUNu7UdJAa6caiAVWEo+l682qKBabxTpgxhLrjN9DVd0IwHXtJkIpGFM2
+        Wu00qf0K6YQIUEXo/U4rJ33KWyIMtGYuBJc7tD3jXzQ05ADau2bwAEI1+AeBY5tTH22WVRFQ0Frp
+        ccithq8OJD2UDUgi7AHB5DoJGK/JDk5RqZIWnmzpIyAPhisZcuCGVAKrG1Lgsk+iZGAJF5MiuWyc
+        La0m0myVrolFP37B75872FjtaG+N30nzCDpyBhmI7B4iq5Qw19EtESLC8vUhWKKDcpEEYBGXEYn8
+        aoFrnZbXLe01eSqVsyG2ugc5ycmD3ktJ0esUUQyEz2PX2Kv8Or3Kkmx5leRXaR4PC3QoYrytjeSr
+        Cty1DA7NuKWvt2IGaxpaccOqimQsTZYpW6dZEsIFJ/bQQHDjZOApZH2CX+u8ABK9czVIG/Dnu5hy
+        e7iLb+7iH5RkSt7Fx9Na77ZsMw6fv9plffvefvi0+vbLz+8/1QeyLtRCjLxLUofMdmDLR5yNfduZ
+        XWP8VR5Y7nkgkFGap7BMFgkrYP3f8/Ax/Wn39eE3/vDlKbff3tmP35liB/sP53mwHL9bEvC3bfKG
+        aHQEYtp02PftwPvxwpmEMzOJ0ANXzpS9ErWJDY2HslI3OKOE7qG8B781xinGQq8Mu7/RTt7km2pT
+        0YxBvlrlrFqRarHKN7SqUlhkbJHGLx1pJE92PY4TWtZQK31oF6IGGiUn+tQpxSgvLz1bHPeZzbi6
+        JvrQGQcBMWQL9oCV+aBbDhPFMqAfOHJjea+BW+KEjTvVVRrGVFqoGz+fLph7FrvsunRbGRr+jzor
+        rBs3cIyCUynDw5nENTDu6pPwtae5V5he4N1ZFZ8AZyZyGtS1xKMZB+7EsReo5PIcMFLVfuPg7+XW
+        rtwR0gHHwflcF5PzyD8e1ypLxHxBz/QjVKUBoul+TJB0dRmuLGNHWyYnYF7K7lwpTpPKwFDNm763
+        vwdrwi1DndbYfVGnYhH2CF4rXiWu35a7OXUG56cmk7bvBKDGodIzMnHqsF2xtad2P1Ntz41tvjBu
+        RUjh1sOXM7CrGi9UP54j8Dh8H0fH5XnlGtjA3zj0YPg8PuA+/IiBEqXVxONFXRrdK2qEEMa4Z56I
+        H8d1h5fPi2bxVYRHmJ/ts5fK3z9loVCDI6/U7fPhjXMOcv7/PWRf/r94wsONaVVTCrVD6qpBZYKx
+        8Y/cXtbxeqP9W+z0MA3YXH2nQpum+eXFnxHauL0QHzW350TvDHxeNa0VZZrtX9FNBBdJ/ZZ0hjjs
+        Ne2cC3q+PAecK2+4zV9zPdPsdLkZxNeZ6U2NvU8YsX4uno8Xxz8AeXJpGo4NAAA=
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason
+      - CF-Ray
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      content-encoding:
+      - gzip
+      content-type:
+      - application/json
+      date:
+      - Thu, 10 Dec 2026 06:25:39 GMT
+      openai-processing-ms:
+      - '1974'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      transfer-encoding:
+      - chunked
+      x-content-type-options:
+      - nosniff
+      x-ratelimit-limit-requests:
+      - '10000'
+      x-ratelimit-limit-tokens:
+      - '30000000'
+      x-ratelimit-remaining-requests:
+      - '9999'
+      x-ratelimit-remaining-tokens:
+      - '30000000'
+      x-ratelimit-reset-requests:
+      - 6ms
+      x-ratelimit-reset-tokens:
+      - 0s
+    status:
+      code: 200
+      message: OK
+- request:
+    body: '{"data":[{"object":"trace","id":"trace_dc0570b85f524858807680c0611c4a15","workflow_name":"Agent
+      workflow","group_id":null,"metadata":null},{"object":"trace.span","id":"span_a6caed3b84884a09a1a1a15c","trace_id":"trace_dc0570b85f524858807680c0611c4a15","parent_id":"span_0f8831d64e76415cb8f4d918","started_at":"2026-12-10T06:25:35.262877+00:00","ended_at":"2026-12-10T06:25:39.555736+00:00","span_data":{"type":"response","response_id":"resp_0cac026d16c29d1c006b1a45e1682087d28848d336b20d3f89"},"error":null},{"object":"trace.span","id":"span_7d314934387e4a49901098f5","trace_id":"trace_dc0570b85f524858807680c0611c4a15","parent_id":"span_0f8831d64e76415cb8f4d918","started_at":"2026-12-10T06:25:39.556454+00:00","ended_at":"2026-12-10T06:25:39.557347+00:00","span_data":{"type":"function","name":"get_weather","input":"{\"city\":\"London\"}","output":"Cloudy,
+      15C","mcp_data":null},"error":null},{"object":"trace.span","id":"span_231445180beb4f96a9d86ca1","trace_id":"trace_dc0570b85f524858807680c0611c4a15","parent_id":"span_0f8831d64e76415cb8f4d918","started_at":"2026-12-10T06:25:39.556591+00:00","ended_at":"2026-12-10T06:25:39.557385+00:00","span_data":{"type":"function","name":"get_time","input":"{\"city\":\"London\"}","output":"14:05","mcp_data":null},"error":null},{"object":"trace.span","id":"span_0f8831d64e76415cb8f4d918","trace_id":"trace_dc0570b85f524858807680c0611c4a15","parent_id":"span_c154a433dc58498b98f7a5f7","started_at":"2026-12-10T06:25:35.258278+00:00","ended_at":"2026-12-10T06:25:39.557607+00:00","span_data":{"type":"custom","name":"turn","data":{"sdk_span_type":"turn","turn":1,"agent_name":"ParallelToolsAgent","usage":{"input_tokens":114,"output_tokens":45,"cached_input_tokens":0}}},"error":null}]}'
+    headers:
+      accept:
+      - '*/*'
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '1730'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      openai-beta:
+      - traces=v1
+      user-agent:
+      - python-httpx/0.28.1
+    method: POST
+    uri: https://api.openai.com/v1/traces/ingest
+  response:
+    body:
+      string: ''
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      date:
+      - Thu, 10 Dec 2026 06:25:41 GMT
+      openai-processing-ms:
+      - '540'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      x-content-type-options:
+      - nosniff
+      x-openai-proxy-wasm:
+      - v0.1
+    status:
+      code: 204
+      message: No Content
+- request:
+    body: '{"include":[],"input":[{"content":"What is the weather and the local time
+      in London? Call both tools at once.","role":"user"},{"arguments":"{\"city\":\"London\"}","call_id":"call_Ut5mCDtFV6zTSDVmya78o3ld","name":"get_weather","type":"function_call","id":"fc_0cac026d16c29d1c006b1a45e2e7c087d29dbba2d1051d7120","status":"completed"},{"arguments":"{\"city\":\"London\"}","call_id":"call_M1QgqvWivjx4tzAtMEs8gehF","name":"get_time","type":"function_call","id":"fc_0cac026d16c29d1c006b1a45e2e7d487d2ae2cc41e5030d8e7","status":"completed"},{"call_id":"call_Ut5mCDtFV6zTSDVmya78o3ld","output":"Cloudy,
+      15C","type":"function_call_output"},{"call_id":"call_M1QgqvWivjx4tzAtMEs8gehF","output":"14:05","type":"function_call_output"}],"instructions":"Answer
+      using the tools. Call every tool you need in a single turn.","model":"gpt-4.1","parallel_tool_calls":true,"prompt_cache_key":"agents-sdk:run:49b9bc2de4664db6ab3649cbb1e32d31","temperature":0.0,"tools":[{"name":"get_weather","parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_weather_args","type":"object","additionalProperties":false},"strict":true,"type":"function","description":"Gets
+      the current weather for a city."},{"name":"get_time","parameters":{"properties":{"city":{"title":"City","type":"string"}},"required":["city"],"title":"get_time_args","type":"object","additionalProperties":false},"strict":true,"type":"function","description":"Gets
+      the current local time in a city."}]}'
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      content-length:
+      - '1486'
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+      user-agent:
+      - Agents/Python 0.14.2
+      x-stainless-arch:
+      - arm64
+      x-stainless-async:
+      - async:asyncio
+      x-stainless-lang:
+      - python
+      x-stainless-os:
+      - MacOS
+      x-stainless-package-version:
+      - 2.32.0
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '0'
+      x-stainless-runtime:
+      - CPython
+      x-stainless-runtime-version:
+      - 3.11.15
+    method: POST
+    uri: https://api.openai.com/v1/responses
+  response:
+    body:
+      string: !!binary |
+        H4sIAAAAAAAA/+VWO3PjNhDu/Ss4rG0NSVEvdxkXaVKkSJfccEBgKSEGAQYP+zg3+u9ZgA+BtHxz
+        xU2adBK+xb6+3Q/89pAkKWfpc5JqMF2VUUKzYs/yPS1OLKdZtq9zUu5gl7PyeDyw4tjU2W633R4A
+        oG6yIn30LlT9N1A7uVHSwHBONRALrCIeyw+n/fG4PZV5wIwl1hl/h6q2E4B2wyVCKRhTdVqdNWm9
+        hXRCBKgm9PWslZM+5YYIA8MxF4LLM559w7940JEetHfN4A2E6vAPAtchpynaKqsioKC10nHIRsM/
+        DiTtqw4kEbZHMNtkAeMtOcMtKlXSwldb+QjYB8OVDDlwQ2qB1c0pcDklUTGwhItFkVx2zlZWE2ka
+        pVti0Y83+PPLCBurHZ1O01+keQedOIMdSOwFEquUMJvkhQiRYPm6DydJr1wiAVjCZUISby3Q1mm5
+        Gdrekq+VcjbEVq8gFzl50HupKHpdIoqB8HmcO/tUbvKnIit2T1n5lJfpbKBDEfG1IZKvKvRu6OA8
+        jK05fz6L+zo7ZH4WT7A/7nZZCYccoDySEC94sX0HwQ+y4Cmagc+G7safvCUVJ7ZwO7UJyZ5vBwMi
+        pbIrwmZQqDPOdH0HCY7Q7x/IHnVaYxLJO27OBXlFtn5TkimZcJNQoRzrk3duL8ihhbbzrXUaEtUk
+        +e4vl2V19rJJvCOhkKvE8haWPvLyOdtt0jn+dfw1p5RqJUKZBEcYG4YdeZgMhxHsiMYxALEcCZzK
+        YR398OPGwJ2NQeiNK2eqSSeqQPg8FtigtsMNIvQC1Sv0IY0z9sM8Gfb6rJ18Lk/1qaYFg3K/L1m9
+        J/V2X55oXeewLdg2Tz860uB5HdeRy6qFVul+MESFMkou1GPc4ygvLwwNLuPqzLi2JbofD+f1NqQB
+        22NlPmjDYaEnBvQbx95YPilUQ5wY5gjHU2mIWxlRHHVxzG5MdxCJ+X80p8Fu4G7MGOWgVoYHTnA7
+        GHftTZYGNi8K0wt9d1alN8CZhdgF7auQmjjwKF2TfGSP94BI827bNfr7eHUsN0JG4Do7X6tWdh/5
+        6XEt7rpYG0ydfoe6MkA0vcQNkq6twoNibHRlwYD5KIoTn42TQfdvksXAUM27abZ/BWvCG7BWEZwR
+        FAyKxG9ulyVpg9sz2Go0TNetM7g/LVmM/SgALS6VXjUTtw7HFUd7ee53api5+MwXxu0gNS8eflyB
+        Y9X43Pn1jMDrTbwiunxfuQa20O8p9HzwJSZ4Ch91oCL6bNLYaBL94RsnQghj3HeeiN/jusN3yYdh
+        8VWETyS/2/Gk/ASWl1L/XZ690f+YZF/+f8jw/GJa1VXR+5/Nh53/BJ1kHZ83On0p3T4bA7ZW36XQ
+        5vvT48OPCG06PIjvmtt7oncHvq+a1ooqLy6f6CaC26z9nnSGOOwz7VwLenG8B9wrb37NP3O90uz8
+        dJjF15nlS42zTxixfi++XR+u/wJ3rGhpLA0AAA==
+    headers:
+      access-control-expose-headers:
+      - X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason
+      - CF-Ray
+      - CF-Ray
+      alt-svc:
+      - h3=":443"; ma=86400
+      cf-cache-status:
+      - DYNAMIC
+      connection:
+      - keep-alive
+      content-encoding:
+      - gzip
+      content-type:
+      - application/json
+      date:
+      - Thu, 10 Dec 2026 06:25:43 GMT
+      openai-processing-ms:
+      - '2310'
+      openai-version:
+      - '2020-10-01'
+      server:
+      - cloudflare
+      strict-transport-security:
+      - max-age=31536000; includeSubDomains; preload
+      transfer-encoding:
+      - chunked
+      x-content-type-options:
+      - nosniff
+      x-ratelimit-limit-requests:
+      - '10000'
+      x-ratelimit-limit-tokens:
+      - '30000000'
+      x-ratelimit-remaining-requests:
+      - '9999'
+      x-ratelimit-remaining-tokens:
+      - '30000000'
+      x-ratelimit-reset-requests:
+      - 6ms
+      x-ratelimit-reset-tokens:
+      - 0s
+    status:
+      code: 200
+      message: OK
+version: 1

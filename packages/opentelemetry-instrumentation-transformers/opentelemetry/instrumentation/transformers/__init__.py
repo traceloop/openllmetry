@@ -3,7 +3,7 @@
 import logging
 from typing import Collection
 
-from opentelemetry._logs import get_logger
+from opentelemetry.instrumentation.transformers._logs_compat import get_logger
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.instrumentation.transformers.config import Config
 from opentelemetry.instrumentation.transformers.text_generation_pipeline_wrapper import (

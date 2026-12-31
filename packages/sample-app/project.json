@@ -45,7 +45,7 @@
     "lint": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "uv run ruff check .",
+        "command": "uv run --only-group dev ruff check .",
         "cwd": "packages/sample-app"
       }
     },
