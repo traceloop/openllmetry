@@ -6,6 +6,7 @@ from opentelemetry.instrumentation.cohere.utils import (
     should_emit_events,
 )
 from opentelemetry.instrumentation.cohere.span_utils import set_span_response_attributes, _set_span_chat_response
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
 from opentelemetry.semconv_ai import SpanAttributes
 from opentelemetry.trace.status import Status, StatusCode
 
@@ -137,6 +138,11 @@ async def aprocess_chat_v2_streaming_response(span, event_logger, llm_request_ty
         if final_response.get("error"):
             span.set_status(Status(StatusCode.ERROR, final_response.get("error")))
             span.record_exception(final_response.get("error"))
+    except Exception as e:
+        span.set_attribute(ERROR_TYPE, type(e).__name__)
+        span.set_status(Status(StatusCode.ERROR, str(e)))
+        span.record_exception(e)
+        raise
     finally:
         span.end()
 

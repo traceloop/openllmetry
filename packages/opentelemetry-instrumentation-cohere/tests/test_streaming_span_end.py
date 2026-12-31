@@ -5,6 +5,8 @@ import json
 import cohere
 import httpx
 import pytest
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.trace import StatusCode
 
 MESSAGE_START = {
     "type": "message-start",
@@ -101,8 +103,11 @@ async def test_async_v2_chat_stream_ends_span_when_connection_drops(
             async for _ in stream:
                 pass
 
-    spans = span_exporter.get_finished_spans()
-    assert [span.name for span in spans] == ["cohere.chat"]
+    (span,) = span_exporter.get_finished_spans()
+    assert span.name == "cohere.chat"
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes[ERROR_TYPE] == "ReadError"
+    assert [event.name for event in span.events if event.name == "exception"] == ["exception"]
 
 
 @pytest.mark.asyncio
