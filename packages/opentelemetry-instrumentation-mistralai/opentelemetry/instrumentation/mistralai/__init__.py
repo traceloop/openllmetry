@@ -69,6 +69,12 @@ WRAPPED_METHODS = [
         "span_name": "mistralai.embeddings",
         "streaming": False,
     },
+    {
+        "method": "process",
+        "module": "ocr",
+        "span_name": "mistralai.ocr",
+        "streaming": False,
+    },
 ]
 
 
@@ -82,6 +88,8 @@ def _set_span_attribute(span, name, value):
 @dont_throw
 def _set_input_attributes(span, llm_request_type, to_wrap, kwargs):
     if not span.is_recording():
+        return
+    if llm_request_type == LLMRequestTypeValues.UNKNOWN:
         return
     if should_send_prompts():
         if llm_request_type == LLMRequestTypeValues.CHAT:
@@ -184,7 +192,7 @@ def _content_as_str(content):
 
 @dont_throw
 def _set_response_attributes(span, llm_request_type, response):
-    if llm_request_type == LLMRequestTypeValues.EMBEDDING or not span.is_recording():
+    if llm_request_type != LLMRequestTypeValues.CHAT or not span.is_recording():
         return
 
     if should_send_prompts():
@@ -210,6 +218,21 @@ def _set_response_attributes(span, llm_request_type, response):
 @dont_throw
 def _set_model_response_attributes(span, llm_request_type, response):
     if not span.is_recording():
+        return
+
+    if llm_request_type == LLMRequestTypeValues.UNKNOWN:
+        _set_span_attribute(
+            span,
+            GenAIAttributes.GEN_AI_RESPONSE_MODEL,
+            getattr(response, "model", None),
+        )
+        usage_info = getattr(response, "usage_info", None)
+        if usage_info is not None:
+            _set_span_attribute(
+                span,
+                "mistralai.ocr.pages_processed",
+                getattr(usage_info, "pages_processed", None),
+            )
         return
 
     _set_span_attribute(span, GenAIAttributes.GEN_AI_RESPONSE_ID, response.id)
