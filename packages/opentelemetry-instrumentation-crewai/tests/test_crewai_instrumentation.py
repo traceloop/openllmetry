@@ -135,8 +135,7 @@ def test_wrap_crew_planning_creates_plan_span():
     assert "gen_ai.agent.id" not in kwargs["attributes"]
     assert "gen_ai.agent.name" not in kwargs["attributes"]
     planner._create_planning_agent.assert_not_called()
-    span.set_status.assert_called_once()
-    assert span.set_status.call_args.args[0].status_code == StatusCode.OK
+    span.set_status.assert_not_called()
     assert _crew_planning_span.get() is None
 
 
@@ -230,6 +229,7 @@ def test_crewai_planner_instrumentation_creates_plan_span_without_state_mutation
     ]
     assert len(plan_spans) == 1
     assert plan_spans[0].name == "plan Task Execution Planner"
+    assert plan_spans[0].status.status_code == StatusCode.UNSET
     assert plan_spans[0].attributes["gen_ai.provider.name"] == "crewai"
     assert plan_spans[0].attributes["gen_ai.agent.name"] == "Task Execution Planner"
     assert "gen_ai.agent.id" in plan_spans[0].attributes

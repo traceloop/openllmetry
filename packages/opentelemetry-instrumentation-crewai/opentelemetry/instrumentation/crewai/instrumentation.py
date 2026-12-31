@@ -253,9 +253,7 @@ def wrap_crew_planning(tracer, duration_histogram, token_histogram, wrapped, ins
     ) as span:
         token = _crew_planning_span.set(span)
         try:
-            result = wrapped(*args, **kwargs)
-            span.set_status(Status(StatusCode.OK))
-            return result
+            return wrapped(*args, **kwargs)
         except Exception as ex:
             span.set_status(Status(StatusCode.ERROR, str(ex)))
             raise
