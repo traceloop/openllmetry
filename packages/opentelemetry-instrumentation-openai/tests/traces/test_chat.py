@@ -50,8 +50,7 @@ def _mock_chat_transport(requests):
 def test_chat(instrument_legacy, span_exporter, log_exporter, openai_client):
     openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
     )
 
     spans = span_exporter.get_finished_spans()
@@ -68,27 +67,13 @@ def test_chat(instrument_legacy, span_exporter, log_exporter, openai_client):
     assert len(output_messages) == 1
     assert output_messages[0]["role"] == "assistant"
     assert output_messages[0]["finish_reason"] == "stop"
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
-    assert (
-        open_ai_span.attributes.get(
-            GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
-        )
-        == "fp_2b778c6b35"
-    )
-    assert open_ai_span.attributes.get(
-        SpanAttributes.GEN_AI_IS_STREAMING) is False
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT) == "fp_2b778c6b35"
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is False
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
 
     logs = log_exporter.get_finished_logs()
-    assert (
-        len(logs) == 0
-    ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+    assert len(logs) == 0, "Assert that it doesn't emit logs when use_legacy_attributes is True"
 
 
 def test_chat_inside_pydantic_ai_span_is_not_duplicated(instrument_legacy, tracer_provider, span_exporter):
@@ -125,10 +110,69 @@ def test_chat_inside_pydantic_ai_span_is_not_duplicated(instrument_legacy, trace
     assert requests[0].headers["traceparent"].split("-")[1] == f"{pydantic_ai_span.context.trace_id:032x}"
 
 
+def test_chat_native_bypass_keeps_non_token_metrics(instrument_legacy, tracer_provider, span_exporter):
+    client = OpenAI(
+        api_key="test-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(_mock_chat_response)),
+    )
+    native_attributes = {
+        GenAIAttributes.GEN_AI_OPERATION_NAME: "chat",
+        GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS: 3,
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS: 2,
+    }
+    try:
+        with patch("opentelemetry.instrumentation.openai.shared.chat_wrappers._set_chat_metrics") as set_metrics:
+            with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+                "chat gpt-4o-mini", attributes=native_attributes
+            ):
+                client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[{"role": "user", "content": "test prompt"}],
+                )
+    finally:
+        client.close()
+
+    set_metrics.assert_called_once()
+    args = set_metrics.call_args.args
+    assert args[1] is None
+    assert args[2] is not None
+    assert args[3] is not None
+    assert args[5] is not None
+
+
 @pytest.mark.asyncio
-async def test_async_chat_inside_pydantic_ai_span_is_not_duplicated(
-    instrument_legacy, tracer_provider, span_exporter
-):
+async def test_async_chat_native_bypass_keeps_non_token_metrics(instrument_legacy, tracer_provider, span_exporter):
+    client = AsyncOpenAI(
+        api_key="test-key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(_mock_chat_response)),
+    )
+    native_attributes = {
+        GenAIAttributes.GEN_AI_OPERATION_NAME: "chat",
+        GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS: 3,
+        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS: 2,
+    }
+    try:
+        with patch("opentelemetry.instrumentation.openai.shared.chat_wrappers._set_chat_metrics") as set_metrics:
+            with tracer_provider.get_tracer("pydantic-ai").start_as_current_span(
+                "chat gpt-4o-mini", attributes=native_attributes
+            ):
+                await client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[{"role": "user", "content": "test prompt"}],
+                )
+    finally:
+        await client.close()
+
+    set_metrics.assert_called_once()
+    args = set_metrics.call_args.args
+    assert args[1] is None
+    assert args[2] is not None
+    assert args[3] is not None
+    assert args[5] is not None
+
+
+@pytest.mark.asyncio
+async def test_async_chat_inside_pydantic_ai_span_is_not_duplicated(instrument_legacy, tracer_provider, span_exporter):
     requests = []
     client = AsyncOpenAI(
         api_key="test-key",
@@ -163,13 +207,10 @@ async def test_async_chat_inside_pydantic_ai_span_is_not_duplicated(
 
 
 @pytest.mark.vcr
-def test_chat_with_events_with_content(
-    instrument_with_content, span_exporter, log_exporter, openai_client
-):
+def test_chat_with_events_with_content(instrument_with_content, span_exporter, log_exporter, openai_client):
     response = openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
     )
 
     spans = span_exporter.get_finished_spans()
@@ -179,22 +220,10 @@ def test_chat_with_events_with_content(
     ]
     open_ai_span = spans[0]
 
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
-    assert (
-        open_ai_span.attributes.get(
-            GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
-        )
-        == "fp_2b778c6b35"
-    )
-    assert open_ai_span.attributes.get(
-        SpanAttributes.GEN_AI_IS_STREAMING) is False
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT) == "fp_2b778c6b35"
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is False
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -219,13 +248,10 @@ def test_chat_with_events_with_content(
 
 
 @pytest.mark.vcr
-def test_chat_with_events_with_no_content(
-    instrument_with_no_content, span_exporter, log_exporter, openai_client
-):
+def test_chat_with_events_with_no_content(instrument_with_no_content, span_exporter, log_exporter, openai_client):
     openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
     )
 
     spans = span_exporter.get_finished_spans()
@@ -234,22 +260,10 @@ def test_chat_with_events_with_no_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
-    assert (
-        open_ai_span.attributes.get(
-            GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT
-        )
-        == "fp_2b778c6b35"
-    )
-    assert open_ai_span.attributes.get(
-        SpanAttributes.GEN_AI_IS_STREAMING) is False
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OPENAI_RESPONSE_SYSTEM_FINGERPRINT) == "fp_2b778c6b35"
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is False
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-908MD9ivBBLb6EaIjlqwFokntayQK"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -308,21 +322,14 @@ def test_chat_tool_calls(instrument_legacy, span_exporter, log_exporter, openai_
     assert input_messages[1]["parts"][0]["type"] == "tool_call_response"
     assert input_messages[1]["parts"][0]["id"] == "1"
     assert input_messages[1]["parts"][0]["response"] == "The weather in San Francisco is 70 degrees and sunny."
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9gKNZbUWSC4s2Uh2QfVV7PYiqWIuH"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9gKNZbUWSC4s2Uh2QfVV7PYiqWIuH"
 
     logs = log_exporter.get_finished_logs()
-    assert (
-        len(logs) == 0
-    ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+    assert len(logs) == 0, "Assert that it doesn't emit logs when use_legacy_attributes is True"
 
 
 @pytest.mark.vcr
-def test_chat_tool_calls_with_events_with_content(
-    instrument_with_content, span_exporter, log_exporter, openai_client
-):
+def test_chat_tool_calls_with_events_with_content(instrument_with_content, span_exporter, log_exporter, openai_client):
     openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
         messages=[
@@ -354,10 +361,7 @@ def test_chat_tool_calls_with_events_with_content(
     ]
     open_ai_span = spans[0]
 
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9gKNZbUWSC4s2Uh2QfVV7PYiqWIuH"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9gKNZbUWSC4s2Uh2QfVV7PYiqWIuH"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -376,8 +380,7 @@ def test_chat_tool_calls_with_events_with_content(
             }
         ],
     }
-    assert_message_in_logs(
-        logs[0], "gen_ai.assistant.message", assistant_event)
+    assert_message_in_logs(logs[0], "gen_ai.assistant.message", assistant_event)
 
     # Validate the tool message Event
     tool_event = {
@@ -431,10 +434,7 @@ def test_chat_tool_calls_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
 
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9gKNZbUWSC4s2Uh2QfVV7PYiqWIuH"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9gKNZbUWSC4s2Uh2QfVV7PYiqWIuH"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -449,8 +449,7 @@ def test_chat_tool_calls_with_events_with_no_content(
             }
         ]
     }
-    assert_message_in_logs(
-        logs[0], "gen_ai.assistant.message", assistant_event)
+    assert_message_in_logs(logs[0], "gen_ai.assistant.message", assistant_event)
 
     # Validate the tool message Event
     tool_event = {}
@@ -462,9 +461,7 @@ def test_chat_tool_calls_with_events_with_no_content(
 
 
 @pytest.mark.vcr
-def test_chat_pydantic_based_tool_calls(
-    instrument_legacy, span_exporter, log_exporter, openai_client
-):
+def test_chat_pydantic_based_tool_calls(instrument_legacy, span_exporter, log_exporter, openai_client):
     try:
         from openai.types.chat.chat_completion_message_function_tool_call import Function
     except (ImportError, ModuleNotFoundError, AttributeError):
@@ -515,15 +512,10 @@ def test_chat_pydantic_based_tool_calls(
     assert input_messages[1]["parts"][0]["type"] == "tool_call_response"
     assert input_messages[1]["parts"][0]["id"] == "1"
     assert input_messages[1]["parts"][0]["response"] == "The weather in San Francisco is 70 degrees and sunny."
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
 
     logs = log_exporter.get_finished_logs()
-    assert (
-        len(logs) == 0
-    ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+    assert len(logs) == 0, "Assert that it doesn't emit logs when use_legacy_attributes is True"
 
 
 @pytest.mark.vcr
@@ -569,10 +561,7 @@ def test_chat_pydantic_based_tool_calls_with_events_with_content(
     ]
     open_ai_span = spans[0]
 
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -591,8 +580,7 @@ def test_chat_pydantic_based_tool_calls_with_events_with_content(
             }
         ],
     }
-    assert_message_in_logs(
-        logs[0], "gen_ai.assistant.message", assistant_event)
+    assert_message_in_logs(logs[0], "gen_ai.assistant.message", assistant_event)
 
     # Validate the tool message Event
     tool_event = {
@@ -654,10 +642,7 @@ def test_chat_pydantic_based_tool_calls_with_events_with_no_content(
     ]
     open_ai_span = spans[0]
 
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9lvGJKrBUPeJjHi3KKSEbGfcfomOP"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 3
@@ -672,8 +657,7 @@ def test_chat_pydantic_based_tool_calls_with_events_with_no_content(
             }
         ]
     }
-    assert_message_in_logs(
-        logs[0], "gen_ai.assistant.message", assistant_event)
+    assert_message_in_logs(logs[0], "gen_ai.assistant.message", assistant_event)
 
     # Validate the tool message Event
     tool_event = {}
@@ -688,8 +672,7 @@ def test_chat_pydantic_based_tool_calls_with_events_with_no_content(
 def test_chat_streaming(instrument_legacy, span_exporter, log_exporter, mock_openai_client):
     response = mock_openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         stream=True,
     )
 
@@ -710,10 +693,7 @@ def test_chat_streaming(instrument_legacy, span_exporter, log_exporter, mock_ope
     output_messages = get_output_messages(open_ai_span)
     assert len(output_messages) == 1
     assert output_messages[0]["role"] == "assistant"
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "http://localhost:5002/v1/"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "http://localhost:5002/v1/"
     assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
@@ -727,25 +707,17 @@ def test_chat_streaming(instrument_legacy, span_exporter, log_exporter, mock_ope
     assert completion_tokens and prompt_tokens and total_tokens
     # When OpenAI API provides token usage, check that the sum of completion and prompt tokens equals total tokens
     assert completion_tokens + prompt_tokens == total_tokens
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-7UR4UcvmeD79Xva3UxkKkL2es6b5W"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-7UR4UcvmeD79Xva3UxkKkL2es6b5W"
 
     logs = log_exporter.get_finished_logs()
-    assert (
-        len(logs) == 0
-    ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+    assert len(logs) == 0, "Assert that it doesn't emit logs when use_legacy_attributes is True"
 
 
 @pytest.mark.vcr
-def test_chat_streaming_with_events_with_content(
-    instrument_with_content, span_exporter, log_exporter, openai_client
-):
+def test_chat_streaming_with_events_with_content(instrument_with_content, span_exporter, log_exporter, openai_client):
     response = openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         stream=True,
     )
 
@@ -759,10 +731,7 @@ def test_chat_streaming_with_events_with_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
     assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
@@ -775,10 +744,7 @@ def test_chat_streaming_with_events_with_content(
     # Only assert token usage if API provides it (modern OpenAI API includes usage in streaming)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-908MECg5dMyTTbJEltubwQXeeWlBA"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-908MECg5dMyTTbJEltubwQXeeWlBA"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -811,8 +777,7 @@ def test_chat_streaming_with_events_with_no_content(
 ):
     response = openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         stream=True,
     )
 
@@ -826,10 +791,7 @@ def test_chat_streaming_with_events_with_no_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
     assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
@@ -841,10 +803,7 @@ def test_chat_streaming_with_events_with_no_content(
     total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-908MECg5dMyTTbJEltubwQXeeWlBA"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-908MECg5dMyTTbJEltubwQXeeWlBA"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -860,13 +819,10 @@ def test_chat_streaming_with_events_with_no_content(
 
 @pytest.mark.vcr
 @pytest.mark.asyncio
-async def test_chat_async_streaming(
-    instrument_legacy, span_exporter, log_exporter, async_openai_client
-):
+async def test_chat_async_streaming(instrument_legacy, span_exporter, log_exporter, async_openai_client):
     response = await async_openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         stream=True,
     )
 
@@ -887,32 +843,22 @@ async def test_chat_async_streaming(
     output_messages = get_output_messages(open_ai_span)
     assert len(output_messages) == 1
     assert output_messages[0]["role"] == "assistant"
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
     assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     assert len(events) == chunk_count
 
     # check token usage attributes for stream
-    completion_tokens = open_ai_span.attributes.get(
-        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS
-    )
+    completion_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS)
     prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
     total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9AGW3t9akkLW9f5f93B7mOhiqhNMC"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9AGW3t9akkLW9f5f93B7mOhiqhNMC"
 
     logs = log_exporter.get_finished_logs()
-    assert (
-        len(logs) == 0
-    ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+    assert len(logs) == 0, "Assert that it doesn't emit logs when use_legacy_attributes is True"
 
 
 @pytest.mark.vcr
@@ -922,8 +868,7 @@ async def test_chat_async_streaming_with_events_with_content(
 ):
     response = await async_openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         stream=True,
     )
 
@@ -937,27 +882,19 @@ async def test_chat_async_streaming_with_events_with_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
     assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     assert len(events) == chunk_count
 
     # check token usage attributes for stream
-    completion_tokens = open_ai_span.attributes.get(
-        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS
-    )
+    completion_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS)
     prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
     total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9AGW3t9akkLW9f5f93B7mOhiqhNMC"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9AGW3t9akkLW9f5f93B7mOhiqhNMC"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -989,8 +926,7 @@ async def test_chat_async_streaming_with_events_with_no_content(
 ):
     response = await async_openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         stream=True,
     )
 
@@ -1004,27 +940,19 @@ async def test_chat_async_streaming_with_events_with_no_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
     assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     events = open_ai_span.events
     assert len(events) == chunk_count
 
     # check token usage attributes for stream
-    completion_tokens = open_ai_span.attributes.get(
-        GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS
-    )
+    completion_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS)
     prompt_tokens = open_ai_span.attributes.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)
     total_tokens = open_ai_span.attributes.get(SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS)
     if completion_tokens and prompt_tokens and total_tokens:
         assert completion_tokens + prompt_tokens == total_tokens
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-9AGW3t9akkLW9f5f93B7mOhiqhNMC"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-9AGW3t9akkLW9f5f93B7mOhiqhNMC"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -1039,15 +967,11 @@ async def test_chat_async_streaming_with_events_with_no_content(
 
 
 @pytest.mark.vcr
-def test_with_asyncio_run(
-    instrument_legacy, span_exporter, log_exporter, async_openai_client
-):
+def test_with_asyncio_run(instrument_legacy, span_exporter, log_exporter, async_openai_client):
     asyncio.run(
         async_openai_client.chat.completions.create(
             model="gpt-3.5-turbo",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     )
 
@@ -1056,15 +980,10 @@ def test_with_asyncio_run(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-ANnyEsyt6uxfIIA7lcPLH95lKcEeK"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-ANnyEsyt6uxfIIA7lcPLH95lKcEeK"
 
     logs = log_exporter.get_finished_logs()
-    assert (
-        len(logs) == 0
-    ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+    assert len(logs) == 0, "Assert that it doesn't emit logs when use_legacy_attributes is True"
 
 
 @pytest.mark.vcr
@@ -1074,9 +993,7 @@ def test_with_asyncio_run_with_events_with_content(
     asyncio.run(
         async_openai_client.chat.completions.create(
             model="gpt-3.5-turbo",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     )
 
@@ -1085,10 +1002,7 @@ def test_with_asyncio_run_with_events_with_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-ANnyEsyt6uxfIIA7lcPLH95lKcEeK"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-ANnyEsyt6uxfIIA7lcPLH95lKcEeK"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -1122,9 +1036,7 @@ def test_with_asyncio_run_with_events_with_no_content(
     asyncio.run(
         async_openai_client.chat.completions.create(
             model="gpt-3.5-turbo",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     )
 
@@ -1133,10 +1045,7 @@ def test_with_asyncio_run_with_events_with_no_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chatcmpl-ANnyEsyt6uxfIIA7lcPLH95lKcEeK"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chatcmpl-ANnyEsyt6uxfIIA7lcPLH95lKcEeK"
 
     logs = log_exporter.get_finished_logs()
     assert len(logs) == 2
@@ -1151,16 +1060,12 @@ def test_with_asyncio_run_with_events_with_no_content(
 
 
 @pytest.mark.vcr
-def test_chat_context_propagation(
-    instrument_legacy, span_exporter, log_exporter, vllm_openai_client
-):
+def test_chat_context_propagation(instrument_legacy, span_exporter, log_exporter, vllm_openai_client):
     send_spy = spy_decorator(httpx.Client.send)
     with patch.object(httpx.Client, "send", send_spy):
         vllm_openai_client.chat.completions.create(
             model="meta-llama/Llama-3.2-1B-Instruct",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     send_spy.mock.assert_called_once()
 
@@ -1169,19 +1074,14 @@ def test_chat_context_propagation(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chat-43f4347c3299481e9704ab77439fbdb8"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chat-43f4347c3299481e9704ab77439fbdb8"
     args, kwargs = send_spy.mock.call_args
     request = args[0]
 
     assert_request_contains_tracecontext(request, open_ai_span)
 
     logs = log_exporter.get_finished_logs()
-    assert (
-        len(logs) == 0
-    ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+    assert len(logs) == 0, "Assert that it doesn't emit logs when use_legacy_attributes is True"
 
 
 @pytest.mark.vcr
@@ -1192,9 +1092,7 @@ def test_chat_context_propagation_with_events_with_content(
     with patch.object(httpx.Client, "send", send_spy):
         vllm_openai_client.chat.completions.create(
             model="meta-llama/Llama-3.2-1B-Instruct",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     send_spy.mock.assert_called_once()
 
@@ -1203,10 +1101,7 @@ def test_chat_context_propagation_with_events_with_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chat-43f4347c3299481e9704ab77439fbdb8"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chat-43f4347c3299481e9704ab77439fbdb8"
     args, kwargs = send_spy.mock.call_args
     request = args[0]
 
@@ -1245,9 +1140,7 @@ def test_chat_context_propagation_with_events_with_no_content(
     with patch.object(httpx.Client, "send", send_spy):
         vllm_openai_client.chat.completions.create(
             model="meta-llama/Llama-3.2-1B-Instruct",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     send_spy.mock.assert_called_once()
 
@@ -1256,10 +1149,7 @@ def test_chat_context_propagation_with_events_with_no_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chat-43f4347c3299481e9704ab77439fbdb8"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chat-43f4347c3299481e9704ab77439fbdb8"
     args, kwargs = send_spy.mock.call_args
     request = args[0]
 
@@ -1279,16 +1169,12 @@ def test_chat_context_propagation_with_events_with_no_content(
 
 @pytest.mark.vcr
 @pytest.mark.asyncio
-async def test_chat_async_context_propagation(
-    instrument_legacy, span_exporter, log_exporter, async_vllm_openai_client
-):
+async def test_chat_async_context_propagation(instrument_legacy, span_exporter, log_exporter, async_vllm_openai_client):
     send_spy = spy_decorator(httpx.AsyncClient.send)
     with patch.object(httpx.AsyncClient, "send", send_spy):
         await async_vllm_openai_client.chat.completions.create(
             model="meta-llama/Llama-3.2-1B-Instruct",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     send_spy.mock.assert_called_once()
 
@@ -1297,19 +1183,14 @@ async def test_chat_async_context_propagation(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chat-4db07f02ecae49cbafe1d359db1650df"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chat-4db07f02ecae49cbafe1d359db1650df"
     args, kwargs = send_spy.mock.call_args
     request = args[0]
 
     assert_request_contains_tracecontext(request, open_ai_span)
 
     logs = log_exporter.get_finished_logs()
-    assert (
-        len(logs) == 0
-    ), "Assert that it doesn't emit logs when use_legacy_attributes is True"
+    assert len(logs) == 0, "Assert that it doesn't emit logs when use_legacy_attributes is True"
 
 
 @pytest.mark.vcr
@@ -1321,9 +1202,7 @@ async def test_chat_async_context_propagation_with_events_with_content(
     with patch.object(httpx.AsyncClient, "send", send_spy):
         await async_vllm_openai_client.chat.completions.create(
             model="meta-llama/Llama-3.2-1B-Instruct",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     send_spy.mock.assert_called_once()
 
@@ -1332,10 +1211,7 @@ async def test_chat_async_context_propagation_with_events_with_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chat-4db07f02ecae49cbafe1d359db1650df"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chat-4db07f02ecae49cbafe1d359db1650df"
     args, kwargs = send_spy.mock.call_args
     request = args[0]
 
@@ -1375,9 +1251,7 @@ async def test_chat_async_context_propagation_with_events_with_no_content(
     with patch.object(httpx.AsyncClient, "send", send_spy):
         await async_vllm_openai_client.chat.completions.create(
             model="meta-llama/Llama-3.2-1B-Instruct",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}
-            ],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
     send_spy.mock.assert_called_once()
 
@@ -1386,10 +1260,7 @@ async def test_chat_async_context_propagation_with_events_with_no_content(
         "openai.chat",
     ]
     open_ai_span = spans[0]
-    assert (
-        open_ai_span.attributes.get("gen_ai.response.id")
-        == "chat-4db07f02ecae49cbafe1d359db1650df"
-    )
+    assert open_ai_span.attributes.get("gen_ai.response.id") == "chat-4db07f02ecae49cbafe1d359db1650df"
     args, kwargs = send_spy.mock.call_args
     request = args[0]
 
@@ -1526,18 +1397,11 @@ def test_chat_history_message_pydantic(instrument_legacy, span_exporter, openai_
 
 
 @pytest.mark.vcr
-@pytest.mark.skipif(not is_reasoning_supported(),
-                    reason="Reasoning is not supported in older OpenAI library versions")
-def test_chat_reasoning(instrument_legacy, span_exporter,
-                        log_exporter, openai_client):
+@pytest.mark.skipif(not is_reasoning_supported(), reason="Reasoning is not supported in older OpenAI library versions")
+def test_chat_reasoning(instrument_legacy, span_exporter, log_exporter, openai_client):
     openai_client.chat.completions.create(
         model="gpt-5-nano",
-        messages=[
-            {
-                "role": "user",
-                "content": "Count r's in strawberry"
-            }
-        ],
+        messages=[{"role": "user", "content": "Count r's in strawberry"}],
         reasoning_effort="low",
     )
 
@@ -1553,12 +1417,7 @@ def test_chat_reasoning(instrument_legacy, span_exporter,
 def test_chat_with_service_tier(instrument_legacy, span_exporter, openai_client):
     openai_client.chat.completions.create(
         model="gpt-5",
-        messages=[
-            {
-                "role": "user",
-                "content": "Say hello"
-            }
-        ],
+        messages=[{"role": "user", "content": "Say hello"}],
         service_tier="priority",
     )
 
@@ -1576,8 +1435,7 @@ def test_chat_exception(instrument_legacy, span_exporter, openai_client):
     with pytest.raises(Exception):
         openai_client.chat.completions.create(
             model="gpt-3.5-turbo",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
 
     spans = span_exporter.get_finished_spans()
@@ -1589,12 +1447,8 @@ def test_chat_exception(instrument_legacy, span_exporter, openai_client):
     input_messages = get_input_messages(open_ai_span)
     assert input_messages[0]["role"] == "user"
     assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
-    assert open_ai_span.attributes.get(
-        SpanAttributes.GEN_AI_IS_STREAMING) is False
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is False
     assert open_ai_span.status.status_code == StatusCode.ERROR
     assert open_ai_span.status.description.startswith("Error code: 401")
     events = open_ai_span.events
@@ -1616,8 +1470,7 @@ async def test_chat_async_exception(instrument_legacy, span_exporter, async_open
     with pytest.raises(Exception):
         await async_openai_client.chat.completions.create(
             model="gpt-3.5-turbo",
-            messages=[
-                {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+            messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         )
 
     spans = span_exporter.get_finished_spans()
@@ -1629,12 +1482,8 @@ async def test_chat_async_exception(instrument_legacy, span_exporter, async_open
     input_messages = get_input_messages(open_ai_span)
     assert input_messages[0]["role"] == "user"
     assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
-    assert (
-        open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE)
-        == "https://api.openai.com/v1/"
-    )
-    assert open_ai_span.attributes.get(
-        SpanAttributes.GEN_AI_IS_STREAMING) is False
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_OPENAI_API_BASE) == "https://api.openai.com/v1/"
+    assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is False
     assert open_ai_span.status.status_code == StatusCode.ERROR
     assert open_ai_span.status.description.startswith("Error code: 401")
     events = open_ai_span.events
@@ -1656,8 +1505,7 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
     # Create streaming response but don't consume it
     response = openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         stream=True,
     )
 
@@ -1666,6 +1514,7 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
 
     # Force garbage collection to trigger cleanup
     import gc
+
     gc.collect()
 
     spans = span_exporter.get_finished_spans()
@@ -1679,11 +1528,9 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
     assert open_ai_span.end_time is not None
     assert open_ai_span.end_time > open_ai_span.start_time
 
-    assert open_ai_span.attributes.get(
-        GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-3.5-turbo"
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-3.5-turbo"
     assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
-    assert open_ai_span.attributes.get(
-        GenAIAttributes.GEN_AI_OPERATION_NAME) == "chat"
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == "chat"
 
     input_messages = get_input_messages(open_ai_span)
     assert input_messages[0]["parts"][0]["content"] == "Tell me a joke about opentelemetry"
@@ -1699,8 +1546,7 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
 
     # Find duration metric
     duration_metrics = [
-        metric for metric in scope_metrics[0].metrics
-        if metric.name == "gen_ai.client.operation.duration"
+        metric for metric in scope_metrics[0].metrics if metric.name == "gen_ai.client.operation.duration"
     ]
 
     assert len(duration_metrics) == 1, "Duration metric should be recorded"
@@ -1710,8 +1556,7 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
     # (session-scoped reader may contain data points from Azure tests)
     assert duration_metric.data.data_points
     openai_data_points = [
-        dp for dp in duration_metric.data.data_points
-        if dp.attributes.get("gen_ai.provider.name") == "openai"
+        dp for dp in duration_metric.data.data_points if dp.attributes.get("gen_ai.provider.name") == "openai"
     ]
     assert len(openai_data_points) >= 1, (
         f"Expected at least one openai data point, got data points with attributes: "
@@ -1731,7 +1576,8 @@ def test_chat_streaming_not_consumed(instrument_legacy, span_exporter, log_expor
     assert operation == "chat", f"Expected operation=chat, got {operation}"
 
     streaming_data_points = [
-        dp for dp in duration_metric.data.data_points
+        dp
+        for dp in duration_metric.data.data_points
         if dp.attributes.get("stream") is True and dp.attributes.get("gen_ai.provider.name") == "openai"
     ]
     assert len(streaming_data_points) >= 1, (
@@ -1757,6 +1603,7 @@ def test_chat_streaming_partial_consumption(instrument_legacy, span_exporter, lo
     del response
 
     import gc
+
     gc.collect()
 
     spans = span_exporter.get_finished_spans()
@@ -1768,8 +1615,7 @@ def test_chat_streaming_partial_consumption(instrument_legacy, span_exporter, lo
     assert open_ai_span.status.status_code == StatusCode.UNSET
     assert open_ai_span.end_time is not None
 
-    assert open_ai_span.attributes.get(
-        GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-3.5-turbo"
+    assert open_ai_span.attributes.get(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-3.5-turbo"
     assert open_ai_span.attributes.get(SpanAttributes.GEN_AI_IS_STREAMING) is True
 
     # Should have at least one event from the consumed chunk
@@ -1785,13 +1631,11 @@ def test_chat_streaming_partial_consumption(instrument_legacy, span_exporter, lo
 
     # Find duration metric
     duration_metrics = [
-        metric for metric in scope_metrics[0].metrics
-        if metric.name == "gen_ai.client.operation.duration"
+        metric for metric in scope_metrics[0].metrics if metric.name == "gen_ai.client.operation.duration"
     ]
 
     assert len(duration_metrics) == 1, (
-        f"Duration metric should be recorded, found metrics: "
-        f"{[m.name for m in scope_metrics[0].metrics]}"
+        f"Duration metric should be recorded, found metrics: {[m.name for m in scope_metrics[0].metrics]}"
     )
     duration_metric = duration_metrics[0]
 
@@ -1806,10 +1650,7 @@ def test_chat_streaming_partial_consumption(instrument_legacy, span_exporter, lo
     operation = attributes.get("gen_ai.operation.name")
     assert operation == "chat", f"Expected operation=chat, got {operation}"
 
-    streaming_data_points = [
-        dp for dp in duration_metric.data.data_points
-        if dp.attributes.get("stream") is True
-    ]
+    streaming_data_points = [dp for dp in duration_metric.data.data_points if dp.attributes.get("stream") is True]
     assert len(streaming_data_points) >= 1, (
         f"Expected at least one streaming data point, got data points with attributes: "
         f"{[dict(dp.attributes) for dp in duration_metric.data.data_points]}"
@@ -1837,6 +1678,7 @@ def test_chat_streaming_exception_during_consumption(instrument_legacy, span_exp
         # Force cleanup by deleting the response object
         del response
         import gc
+
         gc.collect()
         # Re-raise to verify the exception was caught
         assert "Simulated interruption" in str(e)
@@ -1867,8 +1709,7 @@ def test_chat_streaming_memory_leak_prevention(instrument_legacy, span_exporter,
     # Create a stream without consuming it
     response = openai_client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": "user", "content": "Tell me a joke about opentelemetry"}],
+        messages=[{"role": "user", "content": "Tell me a joke about opentelemetry"}],
         stream=True,
     )
 
