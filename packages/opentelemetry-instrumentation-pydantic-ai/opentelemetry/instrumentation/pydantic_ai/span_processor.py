@@ -70,13 +70,20 @@ class PydanticAISpanProcessor(SpanProcessor):
         if operation is None:
             return
 
-        send_prompts = should_send_prompts()
-        if operation == GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value:
-            self._enrich_invoke_agent(attributes, send_prompts)
-        elif operation == GenAIAttributes.GenAiOperationNameValues.CHAT.value:
-            self._enrich_chat(attributes)
-        elif operation == GenAIAttributes.GenAiOperationNameValues.EXECUTE_TOOL.value:
-            self._enrich_execute_tool(attributes, send_prompts)
+        was_immutable = getattr(attributes, "_immutable", False)
+        if was_immutable:
+            attributes._immutable = False
+        try:
+            send_prompts = should_send_prompts()
+            if operation == GenAIAttributes.GenAiOperationNameValues.INVOKE_AGENT.value:
+                self._enrich_invoke_agent(attributes, send_prompts)
+            elif operation == GenAIAttributes.GenAiOperationNameValues.CHAT.value:
+                self._enrich_chat(attributes)
+            elif operation == GenAIAttributes.GenAiOperationNameValues.EXECUTE_TOOL.value:
+                self._enrich_execute_tool(attributes, send_prompts)
+        finally:
+            if was_immutable:
+                attributes._immutable = True
 
     def _enrich_invoke_agent(self, attrs: dict[str, Any], send_prompts: bool) -> None:
         _set_if_missing(attrs, SpanAttributes.TRACELOOP_SPAN_KIND, TraceloopSpanKindValues.AGENT.value)

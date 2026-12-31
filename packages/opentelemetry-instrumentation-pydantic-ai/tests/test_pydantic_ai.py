@@ -135,15 +135,32 @@ def test_enrichment_precedes_concurrent_export():
     chat_exports = [
         attributes
         for attributes in exporter.exported_attributes
-        if attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME)
-        == GenAIAttributes.GenAiOperationNameValues.CHAT.value
+        if attributes.get(GenAIAttributes.GEN_AI_OPERATION_NAME) == GenAIAttributes.GenAiOperationNameValues.CHAT.value
     ]
     assert len(chat_exports) == 1
     chat = chat_exports[0]
     assert chat[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == (
-        chat[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS]
-        + chat[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
+        chat[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] + chat[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS]
     )
+
+
+def test_enrichment_restores_frozen_span_attributes(tracer_provider):
+    tracer = tracer_provider.get_tracer(PYDANTIC_AI_SCOPE_NAME)
+    span = tracer.start_span(
+        "chat gpt-4o-mini",
+        attributes={
+            GenAIAttributes.GEN_AI_OPERATION_NAME: GenAIAttributes.GenAiOperationNameValues.CHAT.value,
+            GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS: 3,
+            GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS: 2,
+        },
+    )
+    attributes = span._attributes
+    attributes._immutable = True
+
+    PydanticAISpanProcessor()._on_ending(span)
+
+    assert attributes[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == 5
+    assert attributes._immutable is True
 
 
 @pytest.mark.asyncio
