@@ -979,6 +979,18 @@ def _converse_content_to_parts(content_blocks):
                 if name:
                     part["name"] = name
                 parts.append(part)
+            elif "reasoningContent" in block:
+                # Like the streaming path: reasoningText becomes a reasoning part,
+                # redactedContent (opaque bytes) is not recorded.
+                reasoning = block.get("reasoningContent") or {}
+                reasoning_text = reasoning.get("reasoningText")
+                text = (
+                    reasoning_text.get("text")
+                    if isinstance(reasoning_text, dict)
+                    else None
+                )
+                if text:
+                    parts.append({"type": "reasoning", "content": text})
             elif "guardContent" in block:
                 parts.append({"type": "text", "content": json.dumps(block, default=str)})
             else:
