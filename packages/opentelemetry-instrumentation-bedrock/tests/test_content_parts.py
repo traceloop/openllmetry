@@ -306,6 +306,41 @@ class TestConverseContentToParts:
         parts = _converse_content_to_parts(blocks)
         assert parts == [{"type": "text", "content": "plain string"}]
 
+    def test_reasoning_text_block_maps_to_reasoning_part(self):
+        """Verify reasoningText blocks (e.g. from gpt-oss or Claude extended thinking)
+        map to a reasoning part containing the extracted text."""
+        blocks = [
+            {"reasoningContent": {"reasoningText": {"text": "391 = 17 * 23", "signature": "sig"}}},
+            {"text": "No."},
+        ]
+        parts = _converse_content_to_parts(blocks)
+        assert parts == [
+            {"type": "reasoning", "content": "391 = 17 * 23"},
+            {"type": "text", "content": "No."},
+        ]
+
+    def test_redacted_reasoning_block_is_not_recorded(self):
+        """Verify redactedContent blocks (e.g. from GPT-6 Sol/Luna/Astra)
+        are omitted rather than dumped as opaque binary bytes or text."""
+        blocks = [
+            {"reasoningContent": {"redactedContent": b"rsn_opaque"}},
+            {"text": "No."},
+        ]
+        parts = _converse_content_to_parts(blocks)
+        assert parts == [{"type": "text", "content": "No."}]
+
+    def test_empty_or_missing_reasoning_text_is_omitted(self):
+        """Verify reasoningContent blocks with empty text, missing text, or non-dict
+        reasoningText are omitted without raising errors."""
+        blocks = [
+            {"reasoningContent": {"reasoningText": {"text": ""}}},
+            {"reasoningContent": {"reasoningText": None}},
+            {"reasoningContent": {}},
+            {"text": "Done."},
+        ]
+        parts = _converse_content_to_parts(blocks)
+        assert parts == [{"type": "text", "content": "Done."}]
+
     def test_mixed_content(self):
         blocks = [
             {"text": "Here's what I found:"},
