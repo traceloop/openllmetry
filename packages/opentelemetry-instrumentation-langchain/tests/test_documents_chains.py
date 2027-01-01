@@ -4,7 +4,7 @@ import pytest
 from langchain_classic.chains.summarize import load_summarize_chain
 from langchain_text_splitters import CharacterTextSplitter
 from langchain_cohere import ChatCohere
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )

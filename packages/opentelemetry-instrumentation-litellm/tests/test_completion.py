@@ -17,6 +17,7 @@ from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
 from opentelemetry.semconv_ai import LLMRequestTypeValues, SpanAttributes
+from opentelemetry.trace.status import StatusCode
 
 MESSAGES = [{"role": "user", "content": "What is the capital of France?"}]
 
@@ -39,6 +40,7 @@ def test_completion(instrument_legacy, span_exporter):
     spans = span_exporter.get_finished_spans()
     assert [span.name for span in spans] == ["litellm.chat"]
     span = spans[0]
+    assert span.status.status_code == StatusCode.UNSET
     attrs = span.attributes
 
     assert attrs[GenAIAttributes.GEN_AI_PROVIDER_NAME] == "openai"
@@ -66,6 +68,58 @@ def test_completion(instrument_legacy, span_exporter):
     assert attrs[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] > 0
     assert attrs[SpanAttributes.LLM_USAGE_TOTAL_TOKENS] > 0
     assert response.choices[0].message.content == "The capital of France is Paris."
+
+
+# (stop passed to litellm, stop_sequences expected on the span; None = attribute absent)
+STOP_CASES = [
+    (["END"], ("END",)),
+    ("END", ("END",)),
+    ("", None),
+    ([], None),
+]
+
+
+def _assert_request_attributes(span_exporter, expected_stop):
+    attrs = span_exporter.get_finished_spans()[0].attributes
+
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_SEED] == 3
+    if expected_stop is None:
+        assert GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES not in attrs
+    else:
+        assert attrs[GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES] == expected_stop
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_FREQUENCY_PENALTY] == 0.1
+    assert attrs[GenAIAttributes.GEN_AI_REQUEST_PRESENCE_PENALTY] == 0.2
+
+
+@pytest.mark.parametrize("stop,expected_stop", STOP_CASES)
+def test_completion_request_attributes(instrument_legacy, span_exporter, stop, expected_stop):
+    litellm.completion(
+        model="gpt-3.5-turbo",
+        messages=MESSAGES,
+        mock_response="Paris.",
+        seed=3,
+        stop=stop,
+        frequency_penalty=0.1,
+        presence_penalty=0.2,
+    )
+
+    _assert_request_attributes(span_exporter, expected_stop)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop,expected_stop", STOP_CASES)
+async def test_acompletion_request_attributes(instrument_legacy, span_exporter, stop, expected_stop):
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=MESSAGES,
+        mock_response="Paris.",
+        seed=3,
+        stop=stop,
+        frequency_penalty=0.1,
+        presence_penalty=0.2,
+    )
+
+    _assert_request_attributes(span_exporter, expected_stop)
 
 
 @pytest.mark.asyncio
@@ -165,6 +219,28 @@ def test_completion_emits_metrics(instrument_legacy, span_exporter, metric_reade
     }
     assert Meters.LLM_TOKEN_USAGE in metric_names
     assert Meters.LLM_OPERATION_DURATION in metric_names
+
+
+def test_token_usage_metric_carries_token_type(instrument_legacy, metric_reader):
+    from opentelemetry.semconv_ai import Meters
+
+    litellm.completion(
+        model="gpt-3.5-turbo",
+        messages=MESSAGES,
+        mock_response="The capital of France is Paris.",
+    )
+
+    points = [
+        point
+        for rm in metric_reader.get_metrics_data().resource_metrics
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+        if metric.name == Meters.LLM_TOKEN_USAGE
+        for point in metric.data.data_points
+    ]
+    token_types = {p.attributes.get(GenAIAttributes.GEN_AI_TOKEN_TYPE) for p in points}
+    assert token_types == {"input", "output"}
+    assert all(SpanAttributes.GEN_AI_USAGE_TOKEN_TYPE not in p.attributes for p in points)
 
 
 def test_completion_no_content_when_disabled(instrument_legacy, span_exporter, monkeypatch):

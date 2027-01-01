@@ -65,7 +65,7 @@ async def test_fastmcp_comprehensive_attributes(span_exporter, tracer_provider) 
     assert tool_span.attributes.get("traceloop.workflow.name") == "attribute-test-server.mcp"
 
     # Test 3: Verify span status
-    assert tool_span.status.status_code.name == "OK"
+    assert tool_span.status.status_code.name == "UNSET"
 
     # Test 4: Verify input format (actual format from FastMCP)
     input_attr = tool_span.attributes.get("traceloop.entity.input")
@@ -111,7 +111,7 @@ async def test_fastmcp_comprehensive_attributes(span_exporter, tracer_provider) 
         # Verify resource attributes
         assert resource_span.attributes.get("fastmcp.span.kind") == "server.resource"
         assert "config://test-settings" in resource_span.attributes.get("fastmcp.resource.uri", "")
-        assert resource_span.status.status_code.name == "OK"
+        assert resource_span.status.status_code.name == "UNSET"
 
         # Verify resource output (string format, not JSON)
         resource_output = resource_span.attributes.get("fastmcp.resource.output")
@@ -156,12 +156,10 @@ async def test_fastmcp_error_handling(span_exporter, tracer_provider) -> None:
         # Verify error attributes - let's check what's actually there
         print(f"Error span attributes: {dict(error_span.attributes)}")
 
-        # The error might be in a different attribute or the error might be handled differently
-        # Let's be more flexible in checking for error indication
-        assert (
-            error_span.attributes.get("error.type") == "ToolError" or
-            "error" in error_span.attributes.get("traceloop.entity.output", "").lower()
-        )
+        # fastmcp 3 spans the tool's own run, so error.type is the exception the
+        # tool raised; fastmcp 2 spans ToolManager.call_tool, which wraps it in
+        # ToolError.
+        assert error_span.attributes.get("error.type") in ("ValueError", "ToolError")
 
         # Verify span still has correct traceloop attributes
         assert error_span.attributes.get("traceloop.span.kind") == "tool"

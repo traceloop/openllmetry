@@ -137,7 +137,7 @@ class PromptRegistryClient:
                                 }
                             )
                         elif content.type == "image_url":
-                            rendered_msg.append(content.dict())
+                            rendered_msg.append(content.model_dump())
 
                 rendered_messages.append({"role": msg.role, "content": rendered_msg})
 
