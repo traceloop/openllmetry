@@ -86,8 +86,10 @@ def test_v2_chat_stream_ends_span_when_closed_early(instrument_legacy, span_expo
             break
         stream.close()
 
-    spans = span_exporter.get_finished_spans()
-    assert [span.name for span in spans] == ["cohere.chat"]
+    (span,) = span_exporter.get_finished_spans()
+    assert span.name == "cohere.chat"
+    assert span.status.status_code is StatusCode.UNSET
+    assert not [event for event in span.events if event.name == "exception"]
 
 
 @pytest.mark.asyncio
@@ -123,5 +125,7 @@ async def test_async_v2_chat_stream_ends_span_when_closed_early(
             break
         await stream.aclose()
 
-    spans = span_exporter.get_finished_spans()
-    assert [span.name for span in spans] == ["cohere.chat"]
+    (span,) = span_exporter.get_finished_spans()
+    assert span.name == "cohere.chat"
+    assert span.status.status_code is StatusCode.UNSET
+    assert not [event for event in span.events if event.name == "exception"]
